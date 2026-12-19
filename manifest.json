@@ -1,13 +1,13 @@
 {
   "manifest_version": "0.3",
   "name": "site-signal-relay",
-  "display_name": "Site Signal Relay",
+  "display_name": "tether",
   "version": "0.2.0",
   "description": "Hand a local agent one temporary Chrome window, with watch-only access, optional action review and a stop button.",
   "author": {
-    "name": "Site Signal Relay contributors"
+    "name": "tether contributors"
   },
-  "homepage": "https://github.com/dclaze/site-signal-relay",
+  "homepage": "https://github.com/dclaze/tether",
   "server": {
     "type": "node",
     "entry_point": "browser/mcp.mjs",

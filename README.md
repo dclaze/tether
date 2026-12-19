@@ -1,6 +1,6 @@
-# Site Signal Relay
+# tether
 
-[Download the desktop extension](https://github.com/dclaze/site-signal-relay/releases/latest/download/site-signal-relay.mcpb) · [Release notes](https://github.com/dclaze/site-signal-relay/releases) · [HTTP integration](#connect-a-site-you-control)
+[Download the desktop extension](https://github.com/dclaze/tether/releases/latest/download/site-signal-relay.mcpb) · [Release notes](https://github.com/dclaze/tether/releases) · [HTTP integration](#connect-a-site-you-control)
 
 Hand an agent a single website for ten minutes. You choose the site in a fresh Chrome window, decide what the agent sees and keep a separate **Stop sharing** button. The website needs no changes.
 
@@ -8,13 +8,12 @@ Hand an agent a single website for ten minutes. You choose the site in a fresh C
 | --- | --- |
 | Work on an existing website | The local MCP server and control desk |
 | Share a website you build, with site-defined agent actions and safe reload | The opt-in website SDK |
+| Let an authenticated owner approve a specific client through a link | The sender-constrained pairing API |
 | Connect another client or send precise application events | The HTTP relay in your site's backend |
 
 ## Use an existing website
 
-Open the [MCPB bundle](https://github.com/dclaze/site-signal-relay/releases/latest/download/site-signal-relay.mcpb) in a compatible desktop agent with Node 22.13+ and installed Google Chrome. Ask the agent to open Site Signal Relay. In the control desk, open your site and choose **Watch only** or **Hand over control**. The browser starts with an empty profile. You can sign in yourself before sharing. Leave individual review on to approve each operation.
-
-![The local approval panel asks whether to let an agent click Show recent deliveries. The example uses synthetic inventory data.](browser/approval.png)
+Open the [MCPB bundle](https://github.com/dclaze/tether/releases/latest/download/site-signal-relay.mcpb) in a compatible desktop agent with Node 22.13+ and installed Google Chrome. Ask the agent to open tether. In the control desk, open your site and choose **Watch only** or **Hand over control**. The browser starts with an empty profile. You can sign in yourself before sharing. Leave individual review on to approve each operation.
 
 ### What crosses the boundary
 
@@ -42,13 +41,100 @@ Read the resulting page before taking another action. An applied result records 
 
 Use Node 22.13+ and Chrome. `npm ci --ignore-scripts` installs locked dependencies. `npm test` runs the protocol suite and browser tests. `npm start` runs an in-memory HTTP exchange. `npm run bundle` builds a desktop extension in a temporary staging directory on a POSIX host. Tests use an isolated browser and synthetic fixtures.
 
+## Approval links and sender-constrained sessions
+
+The reusable pairing API supports a site-first flow. A website can display a persistent tether button that offers its public approval landing URL. The owner copies that URL to the assistant. The assistant creates a fresh pairing request, sends back the returned approval URL, and keeps its private key and PKCE verifier. The owner opens the link, signs in to the site, reviews the provider-verified requester and exact rights, and clicks Approve or Deny. Opening the link alone never grants access. The assistant can redeem the approved request once, with the original authenticated requester identity, verifier, and signing key.
+
+### Host setup
+
+For an existing database, apply [pairing-schema.sql](pairing-schema.sql) once after the original schema; newly initialized databases already receive these statements via [schema.sql](schema.sql). The additive migration installs the pairing and DPoP replay tables and atomic grant-issuance/revocation triggers. There is no runtime table creation. Mount a JSON POST pairing endpoint and a separate sender-constrained agent endpoint.
+
+```js
+import {createPairing, createPairingEndpoint} from './pairing.mjs'
+import {createDPoPHandler} from './dpop.mjs'
+
+const pairing = createPairing(db, {
+  rights: ['observe','highlight'],
+  requestTtl: 5 * 60 * 1000,
+  grantTtl: 30 * 60 * 1000
+})
+const pairingEndpoint = createPairingEndpoint(pairing, {
+  db,
+  origin: 'https://your-site.example',
+  approvalPath: '/pair',
+  // Trusted host functions; substitute your authentication infrastructure.
+  authenticateRequester: request => providerVerifiedRequester(request),
+  authenticateOwner: request => authenticatedOwnerId(request),
+  canApprove: (owner, info, request) => ownerMayShareResource(owner, info.resource, request)
+})
+const agentEndpoint = createDPoPHandler(relay, db)
+```
+
+`authenticateRequester` returns an identity object `{issuer,subject,label,kind}` only from trusted server-side authentication, or null. The `kind` is `service`, `account`, or `client`. The label shown to the owner is taken only from that provider result; a caller cannot declare itself verified through the request body. `authenticateOwner` returns the trusted, opaque owner ID or null, and `canApprove` checks whether that owner may share the requested resource. The application controls all resource eligibility and scope definitions. It must not trust raw HTTP identity claims or a caller-supplied subject. Do not label a service identity as a verified model, conversation, or person without actual provider attestation of that property. Key possession establishes that the same cryptographic client requested and redeemed the permission. A provider may verify only the service or account, and exact model/conversation attestation is unavailable unless the provider supplies it.
+
+Display `/pair` as the initial copyable URL. The landing page's `request` query value is just a request identifier. Render it through the authenticated same-origin `inspect` operation and show the trusted issuer, identity kind, display label, requested resource, rights and expiry using escaped text. Do not grant anything on GET, from a query string, or simply because the page was opened. Bind the explicit Approve button to an authenticated same-origin `approve` POST with the exact selected subset of rights. Deny uses `deny`; after approval Stop uses `revoke`. The host can use its own authenticated route and the corresponding server-only methods instead of the adapter if it needs to persist the resulting application session binding.
+
+```js
+// In your trusted owner approval route, after authentication and resource policy:
+const binding = await pairing.approve(requestId, {owner: ownerId, rights: selectedRights})
+await saveSharingSession(ownerId, resource, {
+  pairId: binding.id, room: binding.room, label: binding.label
+})
+// Resume only after pairing.inspect(pairId).status === 'redeemed' and
+// relay.siteStatus(binding.room, binding.label) verifies the active grant.
+```
+
+The `approve` response has room/label but no token. The owner can recover its approved binding using `pairing.getBinding(id,{owner})` if the host loses the approval response. Keep browser-to-site binding behind the existing authenticated site/session lookup used by `createSiteEndpoint`. The host must never issue independent additional grants for a paired room, and must disable bypass routes that offer the same privileged control without pairing. Ordinary independent bearer grants continue to work for legacy uses; the sender-constrained handler rejects them. The pairing grant is created and removed atomically by the schema triggers. On stop use `pairing.revoke(id,{owner})` so pairing state and grant revocation remain consistent. An expired grant fails access checks; the host should also remove stale sharing UI records.
+
+### Requesting client
+
+Use the standard PKCE S256 challenge and DPoP ES256 sender constraint. The private signing key remains in the requesting process's memory. The client authenticates to the host's trusted identity provider separately. Never place the verifier, service credentials, DPoP proofs, private key or grant token in URLs, source, logs or screenshots.
+
+```js
+import {createPairingChallenge} from './pairing.mjs'
+import {createDPoPKey} from './dpop.mjs'
+
+const {verifier,challenge} = await createPairingChallenge()
+const key = await createDPoPKey()
+const pairingURL = 'https://your-site.example/api/pairing'
+const serviceHeaders = await getTrustedServiceHeaders() // host-specific, private
+async function exchange(body) {
+  const response = await fetch(pairingURL, {
+    method:'POST', redirect:'error', cache:'no-store',
+    headers:{...serviceHeaders,'Content-Type':'application/json',
+      DPoP:await key.proof('POST',pairingURL)},
+    body:JSON.stringify(body)
+  })
+  if(!response.ok)throw Error('Pairing HTTP '+response.status)
+  return response.json()
+}
+const pending = await exchange({op:'start',resource:'my-study-tab',
+  rights:['observe','highlight'],challenge})
+// Send pending.approvalUrl to the human. Wait for explicit approval.
+const grant = await exchange({op:'redeem',id:pending.id,verifier})
+// A pending status means approval has not occurred; retry only with a fresh proof.
+```
+
+Once redeemed, call the sender-constrained agent endpoint with a new DPoP proof for every request. Use `Authorization: DPoP <token>` and a `DPoP` proof signed over the request method, URL (without query), timestamp, unique ID and access-token hash. There is no reusable bearer-only access path for pairing grants.
+
+```js
+const endpoint = 'https://your-site.example/api/agent?after=0&wait=15000'
+const response = await fetch(endpoint,{redirect:'error',headers:{
+  ...serviceHeaders,
+  Authorization:'DPoP '+grant.token,
+  DPoP:await key.proof('GET',endpoint,grant.token)
+}})
+```
+
+The verifier uses the maintained `jose` library and native WebCrypto. It validates the JWS, public JWK thumbprint, method, URI, timestamp, token hash, and atomically records each proof ID to prevent replay. A copied URL or a copied token alone is insufficient, even on the legacy bearer endpoint. Retrying a lost redemption response cannot issue a second grant; initiate and explicitly approve a new request if the one-time response is unrecoverable. Revocation or expiry ends future access, including queued browser dispatch; already-delivered information and actions already in flight cannot be recalled. The trusted host remains responsible for HTTPS, authenticated identity, per-resource authorization, rate limits, private logging, data retention, and application-level action review.
+
 ## Opt-in website SDK
 
 Use the browser-compatible `site.mjs` module and the `site-endpoint.mjs` server adapter in any site you control. Existing browser tabs must load the integrated page before this SDK can operate. The server's existing owner/session authentication supplies the authority to share; the SDK uses the human's same-origin session cookie without receiving the agent's grant token.
 
 ### Server integration
 
-Apply the updated `schema.sql` (the new claim table is additive). Define narrow server-side validators for each event and action. When the authenticated owner explicitly authorizes an agent, issue a dedicated room and bind it to the owner's authorized session. Include an expiry and display the granted agent label and rights in the site UI.
+Apply the updated `schema.sql`. Define narrow server-side validators for each event and action. For sites using the approval-link flow, follow the pairing integration above. For an existing independently authorized trusted client, issue a dedicated room and bind it to the owner's authorized session. Include an expiry and display the granted agent label and rights in the site UI.
 
 ```js
 import {createRelay} from './relay.mjs'
@@ -163,6 +249,6 @@ await a.watch(async event => {
 }, {after:await loadCursor(),signal:abortController.signal})
 ```
 
-Send `X-Relay-Grant: Bearer <token>` or `Authorization: Bearer <token>` over HTTPS. GET with `?after=0&wait=15000` returns up to 64 ordered events, each containing seq, id, kind, data and sent (epoch milliseconds). An empty array means the bounded wait elapsed. Reconnect with the last processed sequence. The adapter uses long polling with a 20 second maximum, so it works behind ordinary HTTP gateways. Keep a listener running to receive events. This library never starts a model or wakes a closed chat.
+For legacy bearer grants, send `X-Relay-Grant: Bearer <token>` or `Authorization: Bearer <token>` over HTTPS. Pairing grants require the DPoP endpoint and fresh proof described above. GET with `?after=0&wait=15000` returns up to 64 ordered events, each containing seq, id, kind, data and sent (epoch milliseconds). An empty array means the bounded wait elapsed. Reconnect with the last processed sequence. The adapter uses long polling with a 20 second maximum, so it works behind ordinary HTTP gateways. Keep a listener running to receive events. This library never starts a model or wakes a closed chat.
 
 POST JSON `{"id":"note-1","kind":"annotate","data":{"text":"Check the units."}}` to the same endpoint. Its response is a storage receipt. Have your app publish a distinct acknowledgment after it applies the change. Retry with the same ID and payload after uncertain delivery. Conflicting reuse returns 409. Invalid input returns 400, missing or expired permission 401, missing scope 403. Treat all inbound data as untrusted. Allow only named operations and validate their arguments again where they execute. Avoid passing secrets or unrestricted page content. Arbitrary script execution and third-party site access are outside the protocol.

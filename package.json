@@ -8,10 +8,12 @@
     "./client": "./client.mjs",
     "./sqlite": "./sqlite.mjs",
     "./site": "./site.mjs",
-    "./site-endpoint": "./site-endpoint.mjs"
+    "./site-endpoint": "./site-endpoint.mjs",
+    "./pairing": "./pairing.mjs",
+    "./dpop": "./dpop.mjs"
   },
   "scripts": {
-    "test": "node --test test.mjs site.test.mjs browser/*.test.mjs",
+    "test": "node --test test.mjs site.test.mjs pairing.test.mjs browser/*.test.mjs",
     "start": "node example.mjs",
     "mcp": "node browser/mcp.mjs",
     "bundle": "sh browser/pack.sh"
@@ -21,6 +23,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.3",
+    "jose": "6.3.1",
     "playwright-core": "1.60.0",
     "zod": "4.6.7"
   }

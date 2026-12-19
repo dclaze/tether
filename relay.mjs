@@ -18,10 +18,14 @@ export function createRelay(db,{events={},actions={},clock=Date.now}={}){
     check(validId(room)&&validId(label));
     await db.prepare('DELETE FROM signal_grants WHERE room=? AND label=?').bind(room,label).run();
   }
-  async function resolve(token,right){
+  async function resolve(token,right,sender,pairedOnly=false){
     check(typeof token==='string'&&token.length===72,401);
     const row=await db.prepare('SELECT * FROM signal_grants WHERE digest=?').bind(await fingerprint(token)).first();
-    check(row&&row.until_ms>clock(),401);check(JSON.parse(row.rights).includes(right),403);return row;
+    check(row&&row.until_ms>clock(),401);
+    const paired=await db.prepare('SELECT status,sender_jkt FROM signal_pair_requests WHERE redeem_digest=?').bind(row.digest).first();
+    check(!pairedOnly||paired,401);
+    check(!paired||(paired.status==='redeemed'&&typeof sender==='string'&&sender===paired.sender_jkt),401);
+    check(JSON.parse(row.rights).includes(right),403);return row;
   }
   async function put(room,side,msg,defs){
     check(validId(room)&&validId(msg?.id)&&validId(msg.kind)&&Object.hasOwn(defs,msg.kind));
@@ -123,33 +127,33 @@ export function createRelay(db,{events={},actions={},clock=Date.now}={}){
   }
   const commands=(room,after,limit)=>read(room,'agent',after,limit);
   const history=(room,after,limit)=>read(room,'site',after,limit);
-  async function send(token,msg){
-    const g=await resolve(token,msg?.kind);
+  async function send(token,msg,sender,pairedOnly){
+    const g=await resolve(token,msg?.kind,sender,pairedOnly);
     return put(g.room,'agent',msg,actions);
   }
-  async function receive(token,after=0,wait=0,signal){
+  async function receive(token,after=0,wait=0,signal,sender,pairedOnly){
     check(Number.isFinite(wait)&&wait>=0&&wait<=20000);
     const end=Date.now()+wait;
     while(true){
       if(signal?.aborted)throw Object.assign(new Error('Disconnected'),{status:408});
-      const g=await resolve(token,'observe');
+      const g=await resolve(token,'observe',sender,pairedOnly);
       const batch=await history(g.room,after);
-      if(batch.length||Date.now()>=end){await resolve(token,'observe');return batch}
+      if(batch.length||Date.now()>=end){await resolve(token,'observe',sender,pairedOnly);return batch}
       await delay(Math.min(700,end-Date.now()));
     }
   }
-  async function handle(req){
+  async function handle(req,{sender,pairedOnly=false}={}){
     const reply=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store'}});
     try{
       const auth=req.headers.get('authorization')||req.headers.get('x-relay-grant')||'';
-      const token=auth.startsWith('Bearer ')?auth.slice(7):'';
+      const token=auth.startsWith('Bearer ')?auth.slice(7):auth.startsWith('DPoP ')&&sender?auth.slice(5):'';
       const u=new URL(req.url);
-      if(req.method==='GET')return reply(await receive(token,Number(u.searchParams.get('after')||0),Number(u.searchParams.get('wait')||0),req.signal));
+      if(req.method==='GET')return reply(await receive(token,Number(u.searchParams.get('after')||0),Number(u.searchParams.get('wait')||0),req.signal,sender,pairedOnly));
       check(req.method==='POST',405);check(req.headers.get('content-type')?.startsWith('application/json'),415);
       check(Number(req.headers.get('content-length')||0)<=16384,413);
       const raw=await req.text();check(raw.length<=16384,413);
       let msg;try{msg=JSON.parse(raw)}catch{check(false)}
-      return reply(await send(token,msg));
+      return reply(await send(token,msg,sender,pairedOnly));
     }catch(e){return reply({error:'Relay request rejected'},e.status||500)}
   }
   return {grant,revoke,resolve,publish,commands,history,send,receive,handle,grantSite,siteStatus,sitePoll,siteClaim,siteCheck,siteFinish};
