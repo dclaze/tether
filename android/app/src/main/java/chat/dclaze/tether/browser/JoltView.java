@@ -44,6 +44,8 @@ final class JoltView extends View {
 
     JoltView(Context context) {
         super(context);
+        setDefaultFocusHighlightEnabled(false);
+        setBackgroundColor(Color.TRANSPARENT);
         setContentDescription("Jolt. Tap to open tether, drag to move, or hold and release to dismiss.");
         motionAllowed = android.provider.Settings.Global.getFloat(context.getContentResolver(), android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f;
         if (Build.VERSION.SDK_INT >= 33) {
