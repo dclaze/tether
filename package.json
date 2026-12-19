@@ -10,7 +10,8 @@
     "./site": "./site.mjs",
     "./site-endpoint": "./site-endpoint.mjs",
     "./pairing": "./pairing.mjs",
-    "./dpop": "./dpop.mjs"
+    "./dpop": "./dpop.mjs",
+    "./permission-card": "./permission-card.mjs"
   },
   "scripts": {
     "test": "node --test test.mjs site.test.mjs pairing.test.mjs browser/*.test.mjs",

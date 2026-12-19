@@ -86,6 +86,75 @@ await saveSharingSession(ownerId, resource, {
 
 The `approve` response has room/label but no token. The owner can recover its approved binding using `pairing.getBinding(id,{owner})` if the host loses the approval response. Keep browser-to-site binding behind the existing authenticated site/session lookup used by `createSiteEndpoint`. The host must never issue independent additional grants for a paired room, and must disable bypass routes that offer the same privileged control without pairing. Ordinary independent bearer grants continue to work for legacy uses; the sender-constrained handler rejects them. The pairing grant is created and removed atomically by the schema triggers. On stop use `pairing.revoke(id,{owner})` so pairing state and grant revocation remain consistent. An expired grant fails access checks; the host should also remove stale sharing UI records.
 
+### Optional permission card
+
+The browser-only [permission-card.mjs](permission-card.mjs) module renders a reusable tether permission card with no dependencies or network calls. It accepts the authenticated pairing `inspect` result and uses text nodes for all supplied values.
+
+```js
+import {createPermissionCard} from './permission-card.mjs'
+
+const card = createPermissionCard(inspectedRequest, {
+  resourceLabel: 'Optional human-readable resource name',
+  requestCode: 'Optional display code', // defaults to the request ID
+  rightLabel: right => right // optional host-provided human-readable label
+})
+document.querySelector('#permission').replaceChildren(card)
+
+for (const [event, op] of [['tether-approve','approve'], ['tether-deny','deny']]) {
+  card.addEventListener(event, async ({detail}) => {
+    card.tetherSetBusy(true)
+    try {
+      // Your authenticated host operation, including its authorization checks.
+      const result = await submitDecision(op, detail)
+      renderDecision(result)
+    } catch (error) {
+      showDecisionError(error)
+      card.tetherSetBusy(false)
+    }
+  })
+}
+```
+
+The request object contains `id`, `resource`, `requester: {issuer,label,kind}`, `rights`, `requestUntil` (epoch milliseconds), and `status`. The component shows the verified requester identity supplied by the host, the exact resource, requested rights, expiry, and the conversation verification limit. A human-readable resource label appears alongside its resource identifier. If `rightLabel(right)` returns a different label, the card also shows the original right identifier. The approval event always carries the original right values. Use trusted host authentication results to populate the card.
+
+Both decision events bubble and cross a shadow boundary. `tether-approve` emits `{id, rights}` and `tether-deny` emits `{id}`. Native pointer or keyboard clicks generate decision events, and clicking programmatically or rendering the card does not. The card disables both buttons for busy, expired, or nonpending requests. The host should replace the card with a fresh inspection result when request status changes or the expiry is reached. The card is a presentation component and the host must continue to authenticate and authorize every decision on its server. The component never issues a grant, submits a request, or determines application policy.
+
+#### Custom styling
+
+The default style is scoped to the component's open shadow root. Override it with CSS custom properties and standard `::part()` selectors. Built-in properties include:
+
+| Properties | Defaults |
+| --- | --- |
+| `--tether-font`, `--tether-code-font` | System sans-serif and system monospace |
+| `--tether-text`, `--tether-muted` | Dark teal-gray, muted teal-gray |
+| `--tether-surface`, `--tether-subtle` | White, pale gray-green |
+| `--tether-accent`, `--tether-on-accent`, `--tether-focus` | Deep teal, white, teal focus outline |
+| `--tether-max-width`, `--tether-padding` | 32rem, responsive inner spacing |
+| `--tether-border`, `--tether-radius`, `--tether-shadow`, `--tether-button-radius` | Thin border, rounded corners, subtle shadow, rounded buttons |
+
+The exposed parts are `card`, `brand`, `heading`, `details`, `field-label`, `request`, `request-code`, `identity`, `identity-label`, `identity-detail`, `resource`, `resource-label`, `resource-detail`, `rights`, `scope`, `right`, `right-label`, `right-detail`, `expiry-field`, `expiry`, `note`, `status`, `actions`, `approve` and `deny`.
+
+For example, a site's theme can provide square corners, a dark blue accent and raised buttons without editing tether:
+
+```css
+#permission [data-tether-permission-card] {
+  --tether-font: Tahoma, sans-serif;
+  --tether-surface: #f0f0f0;
+  --tether-accent: #202060;
+  --tether-radius: 0;
+  --tether-button-radius: 0;
+  --tether-shadow: none;
+}
+#permission [data-tether-permission-card]::part(card) {
+  border: 3px double #202060;
+}
+#permission [data-tether-permission-card]::part(approve) {
+  border: 2px outset #7777a0;
+}
+```
+
+Keep custom foreground/background contrast and keyboard focus indicators accessible.
+
 ### Requesting client
 
 Use the standard PKCE S256 challenge and DPoP ES256 sender constraint. The private signing key remains in the requesting process's memory. The client authenticates to the host's trusted identity provider separately. Never place the verifier, service credentials, DPoP proofs, private key or grant token in URLs, source, logs or screenshots.
