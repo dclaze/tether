@@ -6,10 +6,12 @@
   "exports": {
     ".": "./relay.mjs",
     "./client": "./client.mjs",
-    "./sqlite": "./sqlite.mjs"
+    "./sqlite": "./sqlite.mjs",
+    "./site": "./site.mjs",
+    "./site-endpoint": "./site-endpoint.mjs"
   },
   "scripts": {
-    "test": "node --test test.mjs browser/*.test.mjs",
+    "test": "node --test test.mjs site.test.mjs browser/*.test.mjs",
     "start": "node example.mjs",
     "mcp": "node browser/mcp.mjs",
     "bundle": "sh browser/pack.sh"

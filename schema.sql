@@ -11,3 +11,10 @@ CREATE TABLE IF NOT EXISTS signal_grants (
   digest TEXT PRIMARY KEY, room TEXT NOT NULL, rights TEXT NOT NULL,
   until_ms INTEGER NOT NULL, label TEXT NOT NULL
 );
+
+--> statement-breakpoint
+CREATE TABLE IF NOT EXISTS signal_claims (
+  room TEXT NOT NULL, seq INTEGER NOT NULL, claim_id TEXT NOT NULL,
+  outcome TEXT, claim_reported INTEGER NOT NULL DEFAULT 0, finish_reported INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(room,seq)
+);

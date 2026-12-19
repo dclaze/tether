@@ -7,7 +7,8 @@ Hand an agent a single website for ten minutes. You choose the site in a fresh C
 | When you want to… | Use |
 | --- | --- |
 | Work on an existing website | The local MCP server and control desk |
-| Send precise application events and receive named actions | The HTTP relay in your site's backend |
+| Share a website you build, with site-defined agent actions and safe reload | The opt-in website SDK |
+| Connect another client or send precise application events | The HTTP relay in your site's backend |
 
 ## Use an existing website
 
@@ -40,6 +41,93 @@ Read the resulting page before taking another action. An applied result records 
 ## Development
 
 Use Node 22.13+ and Chrome. `npm ci --ignore-scripts` installs locked dependencies. `npm test` runs the protocol suite and browser tests. `npm start` runs an in-memory HTTP exchange. `npm run bundle` builds a desktop extension in a temporary staging directory on a POSIX host. Tests use an isolated browser and synthetic fixtures.
+
+## Opt-in website SDK
+
+Use the browser-compatible `site.mjs` module and the `site-endpoint.mjs` server adapter in any site you control. Existing browser tabs must load the integrated page before this SDK can operate. The server's existing owner/session authentication supplies the authority to share; the SDK uses the human's same-origin session cookie without receiving the agent's grant token.
+
+### Server integration
+
+Apply the updated `schema.sql` (the new claim table is additive). Define narrow server-side validators for each event and action. When the authenticated owner explicitly authorizes an agent, issue a dedicated room and bind it to the owner's authorized session. Include an expiry and display the granted agent label and rights in the site UI.
+
+```js
+import {createRelay} from './relay.mjs'
+import {createSiteEndpoint} from './site-endpoint.mjs'
+
+const number = x => Number.isSafeInteger(x?.index) && x.index >= 0
+  ? {index:x.index} : null
+const relay = createRelay(db, {
+  events: {picked: number},
+  actions: {highlight: number}
+})
+
+// In your authenticated POST authorization handler, following owner approval:
+const grant = await relay.grantSite(['observe','highlight'], 'guide', 15*60*1000)
+await saveSharingSession(ownerSession, {room: grant.room, label: grant.label})
+// Deliver grant.token privately to the selected agent, never to the page.
+
+// Mount this handler at POST /site-relay on your site's own origin:
+const siteEndpoint = createSiteEndpoint(relay, {
+  origin: 'https://your-site.example',
+  authorize: async request => getAuthorizedSharingSession(request),
+  version: () => currentDeployedBuildId()
+})
+// Mount relay.handle(request) at the agent's HTTP endpoint as before.
+```
+
+`getAuthorizedSharingSession()` must authenticate the owner, look up the active sharing record server-side, and return its `{room,label}`, or null. It must not derive either from caller-provided parameters. Issue a fresh room on every new authorization and revoke the old one when sharing is replaced or stopped. Keep the agent endpoint and site endpoint separate. Origin checks on the site endpoint reject cross-origin requests; the host still owns authentication and application authorization, rate limits, and retention. Keep `relay:` event IDs and the `relay.action` event kind reserved for SDK receipts.
+
+### Browser integration
+
+Copy or serve `site.mjs` as an ES module on the site. Wire explicit sharing and revocation controls into the existing UI. Once the owner has authorized a sharing session, start the client. Restore the approved sharing session after reload if it is still active on the server.
+
+```js
+import {createSiteClient} from './site.mjs'
+const sharing = createSiteClient({
+  endpoint: '/site-relay',
+  actions: {
+    highlight: {
+      mode: 'automatic', // explicit allowlist for low-impact UI changes
+      validate: x => Number.isSafeInteger(x?.index) && x.index >= 0 ? x : null,
+      run: ({index}) => highlightCard(index)
+    }
+  },
+  onStatus: ({state, label, rights, until}) => updateSharingUI(state, label, rights, until),
+  refresh: { // omit this option unless safe automatic reload is enabled
+    version: window.APP_BUILD_ID,
+    canReload: async () => !hasUnsavedWork() && await outboxFlushed()
+  }
+})
+sharing.start() // after owner authorization, including a restored active session
+await sharing.publish('picked', {index:3}) // from explicit application interactions
+await sharing.revoke() // from the human's Stop Sharing button
+```
+
+Use the site's normal authorization flow for consequential actions. Each SDK handler must validate its input. Handlers require explicit approval by default; provide `review(data, {id, signal})` that returns true following the human's approval. Implement the review UI within the site, cancel it when the signal aborts, and require any existing server-side approval for high-impact mutations. Only low-impact, explicitly authorized handlers may use `mode: 'automatic'`. Nothing scans the browser's other tabs, cookies, fields or page contents. The browser only emits the events the integration calls `publish()` for and executes the named actions defined by the site.
+
+Each action is atomically claimed before execution and the grant is checked again immediately before dispatch. Replaying agent requests with the same ID, polling multiple tabs, and refreshing the page cannot dispatch the same command again. Site handlers should use the supplied action ID as an idempotency key in their own mutation endpoints. The `relay.action` event contains `id`, `seq`, `kind`, and `state`. `claimed` means dispatch was reserved, while `applied`, `denied`, `invalid`, and `uncertain` are final outcomes. Exceptions after dispatch are reported as `uncertain`. If a page crashes during an action, only `claimed` may be visible; verify the result in the site before issuing a new action ID. Lost final receipts are retried from the same tab's session storage; a crash before the receipt is saved leaves the outcome uncertain. Revocation and expiry prevent further dispatch but cannot undo an in-flight side effect.
+
+### Safe automatic reload
+
+The independent watcher is useful even when no agent session is active. It has no remote control surface. Feed it the loaded build ID, a same-origin version fetcher, and an async safety gate. Enable it explicitly by calling `start()`.
+
+```js
+import {createReloadWatcher} from './site.mjs'
+const watcher = createReloadWatcher({
+  version: window.APP_BUILD_ID,
+  fetchVersion: async () => {
+    const response = await fetch('/api/version', {cache:'no-store'})
+    if (!response.ok) throw Error('Version unavailable')
+    return (await response.json()).version
+  },
+  canReload: async () => !hasUnsavedWork() && await outboxFlushed(),
+  onStatus: state => updateReloadUI(state)
+})
+watcher.start()
+// watcher.stop() disables further automatic checks.
+```
+
+A changed version triggers a refresh only when `canReload` returns true. The check is repeated at the next interval while deferred. Do not supply a safety gate that returns true when a user is editing, reviewing an action, or has unflushed writes. The loaded identifier must be embedded in the HTML or build asset; the endpoint must return the deployed identifier and discourage caching. The watcher remembers an attempted old/new revision in tab session storage to avoid stale-cache reload loops and does not reload when that storage is unavailable. An integrated client pauses new action dispatch while a newer version awaits safe reload. No remote code is evaluated or injected.
 
 ## Connect a site you control
 

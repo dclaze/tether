@@ -42,6 +42,85 @@ export function createRelay(db,{events={},actions={},clock=Date.now}={}){
   }
   // Site-only methods must stay behind the application's own authorization.
   const publish=(room,msg)=>put(room,'site',msg,events);
+  // The website SDK uses a fresh room and a single grant per sharing session.
+  async function grantSite(rights,label,ttl){
+    const room=crypto.randomUUID();
+    return {...await grant(room,rights,label,ttl),room};
+  }
+  async function siteStatus(room,label){
+    check(validId(room)&&validId(label));
+    const row=await db.prepare('SELECT rights,until_ms FROM signal_grants WHERE room=? AND label=? AND until_ms>?')
+      .bind(room,label,clock()).first();
+    check(row,401);
+    return {room,label,rights:JSON.parse(row.rights),until:row.until_ms};
+  }
+  async function claimed(room,seq){
+    return db.prepare(`SELECT c.*,l.uid,l.kind FROM signal_claims c JOIN signal_log l ON l.seq=c.seq
+      WHERE c.room=? AND c.seq=?`).bind(room,seq).first();
+  }
+  async function flushReceipts(room){
+    const pending=await db.prepare(`SELECT c.*,l.uid,l.kind FROM signal_claims c JOIN signal_log l ON l.seq=c.seq
+      WHERE c.room=? AND (c.claim_reported=0 OR (c.outcome IS NOT NULL AND c.finish_reported=0))
+      ORDER BY c.seq LIMIT 64`).bind(room).all();
+    for(const row of pending.results){
+      const receipt=state=>({id:'relay:'+row.seq+':'+state,kind:'relay.action',
+        data:{id:row.uid,seq:row.seq,kind:row.kind,state}});
+      const defs={'relay.action':x=>x};
+      if(!row.claim_reported){
+        await put(room,'site',receipt('claimed'),defs);
+        await db.prepare('UPDATE signal_claims SET claim_reported=1 WHERE room=? AND seq=?').bind(room,row.seq).run();
+      }
+      if(row.outcome&&!row.finish_reported){
+        await put(room,'site',receipt(row.outcome),defs);
+        await db.prepare('UPDATE signal_claims SET finish_reported=1 WHERE room=? AND seq=?').bind(room,row.seq).run();
+      }
+    }
+  }
+  async function sitePoll(room,label){
+    await siteStatus(room,label);
+    await flushReceipts(room);
+    const status=await siteStatus(room,label);
+    const rows=await db.prepare(`SELECT l.seq,l.uid,l.kind,l.payload,l.sent FROM signal_log l
+      WHERE l.room=? AND l.side='agent' AND NOT EXISTS (SELECT 1 FROM signal_claims c WHERE c.room=l.room AND c.seq=l.seq)
+        AND l.kind IN (SELECT value FROM json_each(?)) ORDER BY l.seq LIMIT 64`).bind(room,JSON.stringify(status.rights)).all();
+    return {...status,commands:rows.results.map(({seq,uid,kind,payload,sent})=>({seq,id:uid,kind,data:JSON.parse(payload),sent}))};
+  }
+  function validateClaim(seq,id){check(Number.isSafeInteger(seq)&&seq>0&&validId(id));}
+  async function siteClaim(room,label,seq,id){
+    validateClaim(seq,id);
+    await siteStatus(room,label);
+    // Atomic reservation of the action before any browser side effect. Lost or aborted
+    // owners leave an explicitly uncertain receipt and can never re-dispatch the action.
+    await db.prepare(`INSERT INTO signal_claims (room,seq,claim_id) SELECT ?,l.seq,? FROM signal_log l
+      WHERE l.seq=? AND l.room=? AND l.side='agent' AND EXISTS (
+        SELECT 1 FROM signal_grants g WHERE g.room=l.room AND g.label=? AND g.until_ms>?
+        AND l.kind IN (SELECT value FROM json_each(g.rights))) ON CONFLICT(room,seq) DO NOTHING`)
+      .bind(room,id,seq,room,label,clock()).run();
+    const row=await claimed(room,seq);
+    await flushReceipts(room);
+    const status=await siteStatus(room,label);
+    return {claimed:row?.claim_id===id&&!row.outcome&&status.rights.includes(row.kind),until:status.until};
+  }
+  async function siteCheck(room,label,seq,id){
+    validateClaim(seq,id);
+    const row=await claimed(room,seq);
+    const status=await siteStatus(room,label);
+    check(row?.claim_id===id&&!row.outcome&&status.rights.includes(row.kind),403);
+    return {until:status.until};
+  }
+  async function siteFinish(room,label,seq,id,outcome){
+    validateClaim(seq,id);
+    check(['applied','denied','invalid','failed','uncertain'].includes(outcome));
+    await siteStatus(room,label);
+    const row=await claimed(room,seq);
+    check(row?.claim_id===id,403);
+    await db.prepare('UPDATE signal_claims SET outcome=? WHERE room=? AND seq=? AND claim_id=? AND outcome IS NULL')
+      .bind(outcome,room,seq,id).run();
+    const current=await claimed(room,seq);
+    check(current.outcome===outcome,409);
+    await flushReceipts(room);
+    return {state:outcome};
+  }
   const commands=(room,after,limit)=>read(room,'agent',after,limit);
   const history=(room,after,limit)=>read(room,'site',after,limit);
   async function send(token,msg){
@@ -73,5 +152,5 @@ export function createRelay(db,{events={},actions={},clock=Date.now}={}){
       return reply(await send(token,msg));
     }catch(e){return reply({error:'Relay request rejected'},e.status||500)}
   }
-  return {grant,revoke,resolve,publish,commands,history,send,receive,handle};
+  return {grant,revoke,resolve,publish,commands,history,send,receive,handle,grantSite,siteStatus,sitePoll,siteClaim,siteCheck,siteFinish};
 }
