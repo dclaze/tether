@@ -1,3 +1,9 @@
+# Android browser preview — work in progress
+
+2026-12-19: A minimal Android system-WebView browser preview and GitHub Actions APK workflow are being prepared on `android/browser-preview-ci`. The local debug APK compiled and installed/launched on an Android API 35 emulator; entering example.com loaded the Example Domain content in the WebView accessibility tree. The emulator screenshot was black, so rendered appearance was not verified. This is not a Chromium fork and does not yet include Jolt, floating, OpenUI, or agent connectivity. A physical-phone installation and CI-generated download have not yet been verified. Next: run the hosted workflow, publish its exact APK, verify download, and retain the pending product work.
+
+---
+
 # tether
 
 Version 0.2.0 implementation delivered on 2026-12-19. The [desktop extension](https://github.com/dclaze/tether/releases/tag/v0.2.0) adds a local MCP bridge for unmodified sites. The original HTTP interface remains available for sites that integrate the relay directly.

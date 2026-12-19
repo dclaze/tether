@@ -1,0 +1,46 @@
+name: Android browser preview
+on:
+  push:
+    branches: [main, 'android/**']
+    tags: ['android-preview-*']
+    paths-ignore: ['**/*.md']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build debug APK
+        working-directory: android
+        run: ./gradlew --no-daemon :app:assembleDebug
+      - name: Prepare download and checksum
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk tether-browser-preview.apk
+          sha256sum tether-browser-preview.apk > tether-browser-preview.apk.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tether-browser-preview
+          path: |
+            tether-browser-preview.apk
+            tether-browser-preview.apk.sha256
+          if-no-files-found: error
+          retention-days: 30
+      - name: Publish tagged preview
+        if: startsWith(github.ref, 'refs/tags/android-preview-')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" tether-browser-preview.apk tether-browser-preview.apk.sha256 \
+            --verify-tag --prerelease --title "Android browser preview $TAG" \
+            --notes 'Early debug-signed Android browser preview. Jolt, agent connectivity, OpenUI and the planned full browser are not implemented. This build uses the Android system WebView.'
