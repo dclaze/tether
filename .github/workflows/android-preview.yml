@@ -27,8 +27,18 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Test procedural Jolt geometry
         run: cargo test --manifest-path android/native/Cargo.toml --locked
+      - name: Prepare stable preview signing
+        env:
+          JOLT_KEYSTORE_B64: ${{ secrets.JOLT_PREVIEW_KEYSTORE }}
+        run: |
+          test -n "$JOLT_KEYSTORE_B64"
+          printf '%s' "$JOLT_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/jolt-preview.jks"
+          chmod 600 "$RUNNER_TEMP/jolt-preview.jks"
       - name: Build debug APK
         working-directory: android
+        env:
+          JOLT_KEYSTORE_PATH: ${{ runner.temp }}/jolt-preview.jks
+          JOLT_KEYSTORE_PASSWORD: ${{ secrets.JOLT_PREVIEW_PASSWORD }}
         run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.1.12297006" ./gradlew --no-daemon :app:assembleDebug
       - name: Prepare download and checksum
         run: |
@@ -50,4 +60,4 @@ jobs:
         run: |
           gh release create "$TAG" tether-browser-preview.apk tether-browser-preview.apk.sha256 \
             --verify-tag --prerelease --title "Android browser preview $TAG" \
-            --notes 'Early debug-signed Android preview for 64-bit ARM. Jolt is generated procedurally and floats after the user grants display-over-apps permission. Agent connectivity, OpenUI, iOS and the planned full browser are not implemented. This build uses Android system WebView. Preview signing keys can change between builds.'
+            --notes 'Early debug-signed Android preview for 64-bit ARM. Jolt is generated procedurally and floats after the user grants display-over-apps permission. Agent connectivity, OpenUI, iOS and the planned full browser are not implemented. This build uses Android system WebView. The preview is signed with a dedicated persistent preview key.'

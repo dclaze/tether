@@ -20,9 +20,10 @@ final class JoltView extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path body = new Path();
     private final Path mouth = new Path();
+    private final Path eyeAperture = new Path();
     private final Shader clay = new RadialGradient(.46f, .33f, .68f, new int[]{Color.rgb(225,174,236), Color.rgb(190,126,210), Color.rgb(122,76,151)}, new float[]{0, .55f, 1}, Shader.TileMode.CLAMP);
-    private final Shader eye = new RadialGradient(-.014f, -.025f, .09f, new int[]{Color.rgb(255,251,239), Color.rgb(244,228,218), Color.rgb(192,159,167)}, null, Shader.TileMode.CLAMP);
-    private final Shader pupil = new RadialGradient(-.009f, -.02f, .07f, new int[]{Color.rgb(75,57,77), Color.rgb(22,18,27)}, null, Shader.TileMode.CLAMP);
+    private final Shader eye = new RadialGradient(-.015f, -.016f, .085f, new int[]{Color.rgb(255,254,251), Color.rgb(245,233,228), Color.rgb(176,145,164)}, null, Shader.TileMode.CLAMP);
+    private final Shader pupil = new RadialGradient(-.012f, -.013f, .052f, new int[]{Color.rgb(99,80,93), Color.rgb(37,28,39), Color.rgb(19,15,22)}, null, Shader.TileMode.CLAMP);
     private Shader clayMaterial;
     @android.annotation.TargetApi(33)
     private static final class ProceduralMaterial {
@@ -59,8 +60,8 @@ final class JoltView extends View {
                     "float3 n=normalize(float3(edgeNormal*bevel*1.15, .65+(1.0-bevel)*.9));" +
                     "float light=max(dot(n,normalize(float3(-.4,-.55,1.0))),0.0);" +
                     "float shade=.43+.73*light+.1*(1.0-bevel);" +
-                    "float2 cell=floor(xy*420.0); float noise=fract(sin(dot(cell,float2(127.1,311.7)))*43758.5453);" +
-                    "float grain=(step(.93,noise)-step(noise,.06))*.045;" +
+                    "float2 cell=floor(xy*620.0); float noise=fract(sin(dot(cell,float2(127.1,311.7)))*43758.5453);" +
+                    "float grain=(step(.91,noise)-step(noise,.075))*.073;" +
                     "float3 color=clamp(float3(.73,.48,.81)*shade+grain,0.0,1.0); return half4(color,1.0); }");
             } catch (IllegalArgumentException error) { android.util.Log.w("Jolt", "Procedural shader unavailable; using gradient", error); clayMaterial = null; }
         }
@@ -144,13 +145,22 @@ final class JoltView extends View {
     }
 
     private void drawEye(Canvas c, float x, float y, float dx, float dy, float blink) {
-        float sy = Math.max(.09f, blink);
-        c.save(); c.translate(x,y); c.scale(1,sy);
-        paint.setColor(Color.WHITE); paint.setShader(eye); c.drawOval(-.046f,-.065f,.046f,.065f,paint); paint.setShader(null);
-        if (blink > .3f) {
-            c.save(); c.translate(dx,dy); paint.setColor(Color.WHITE); paint.setShader(pupil); c.drawOval(-.019f,-.039f,.019f,.039f,paint); paint.setShader(null);
-            paint.setColor(Color.argb(200,255,255,255)); c.drawCircle(.008f,-.019f,.006f,paint); c.restore();
-        }
-        c.restore();
+        // The eye remains round behind a closing aperture: it never scales flat.
+        float opening = Math.max(.04f, Math.min(1f, blink));
+        c.save(); c.translate(x, y);
+        paint.setColor(Color.argb(78, 75, 44, 93));
+        c.drawOval(-.059f, -.052f * opening - .008f, .059f, .052f * opening + .012f, paint);
+        eyeAperture.reset();
+        eyeAperture.addOval(-.051f, -.050f * opening, .051f, .050f * opening, Path.Direction.CW);
+        c.clipPath(eyeAperture);
+        paint.setColor(Color.WHITE); paint.setShader(eye);
+        c.drawCircle(0, 0, .051f, paint); paint.setShader(null);
+        c.save();
+        c.translate(.010f + Math.max(-.018f, Math.min(.018f, dx)), -.018f + Math.max(-.014f, Math.min(.014f, dy)));
+        paint.setColor(Color.WHITE); paint.setShader(pupil);
+        c.drawCircle(0, 0, .025f, paint); paint.setShader(null);
+        paint.setColor(Color.argb(240, 255, 255, 255)); c.drawCircle(-.007f, -.009f, .0065f, paint);
+        paint.setColor(Color.argb(125, 226, 204, 216)); c.drawCircle(.008f, .011f, .003f, paint);
+        c.restore(); c.restore();
     }
 }
