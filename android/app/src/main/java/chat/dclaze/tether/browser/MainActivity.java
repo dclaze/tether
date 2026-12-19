@@ -4,6 +4,9 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Color;
+import android.content.res.ColorStateList;
+import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -23,20 +26,26 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.Toast;
+import android.widget.TextView;
 
 public final class MainActivity extends Activity {
     private WebView web;
     private EditText address;
     private ProgressBar progress;
     private boolean awaitingOverlayPermission;
+    private JoltView joltButton;
+    private JoltView homeJolt;
+    private LinearLayout hero;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
         else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        getWindow().setStatusBarColor(Color.rgb(66, 39, 83));
+        getWindow().setNavigationBarColor(Color.rgb(66, 39, 83));
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.rgb(248, 245, 250));
+        root.setBackgroundColor(Color.rgb(239, 224, 247));
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
                 android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
@@ -47,14 +56,19 @@ public final class MainActivity extends Activity {
             return insets;
         });
         LinearLayout toolbar = new LinearLayout(this);
-        toolbar.setPadding(dp(10), dp(6), dp(10), dp(6));
+        toolbar.setPadding(dp(10), dp(8), dp(10), dp(8));
+        toolbar.setGravity(Gravity.CENTER_VERTICAL);
+        toolbar.setBackgroundColor(Color.rgb(91, 56, 111));
         Button back = new Button(this);
-        back.setText("‹"); back.setContentDescription("Back");
+        back.setText("‹"); back.setTextSize(25); back.setTextColor(Color.WHITE); back.setAllCaps(false); back.setPadding(0,0,0,0);
+        back.setBackground(rounded(Color.rgb(117, 76, 136), 14)); back.setContentDescription("Back");
         back.setOnClickListener(v -> goBack());
         toolbar.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
         address = new EditText(this);
         address.setSingleLine(true);
         address.setTextSize(15);
+        address.setTextColor(Color.rgb(60,35,72)); address.setHintTextColor(Color.rgb(120,91,132));
+        address.setBackground(rounded(Color.rgb(249, 241, 252), 16)); address.setPadding(dp(13), 0, dp(10), 0);
         address.setHint("Search or enter a website");
         address.setSelectAllOnFocus(true);
         address.setImeOptions(EditorInfo.IME_ACTION_GO);
@@ -63,18 +77,25 @@ public final class MainActivity extends Activity {
             if (action == EditorInfo.IME_ACTION_GO || event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_UP) { navigate(); return true; }
             return false;
         });
-        toolbar.addView(address, new LinearLayout.LayoutParams(0, dp(48), 1));
-        Button go = new Button(this); go.setText("Go");
+        LinearLayout.LayoutParams addressLayout = new LinearLayout.LayoutParams(0, dp(48), 1); addressLayout.setMargins(dp(7),0,dp(6),0);
+        toolbar.addView(address, addressLayout);
+        Button go = new Button(this); go.setText("Go"); go.setAllCaps(false); go.setTextColor(Color.WHITE); go.setTextSize(15); go.setPadding(0,0,0,0); go.setBackground(rounded(Color.rgb(143, 94, 162), 14));
         go.setOnClickListener(v -> navigate());
-        toolbar.addView(go, new LinearLayout.LayoutParams(dp(60), dp(48)));
-        Button jolt = new Button(this); jolt.setText("✦"); jolt.setContentDescription("Show floating Jolt");
-        jolt.setOnClickListener(v -> requestJolt());
-        toolbar.addView(jolt, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        toolbar.addView(go, new LinearLayout.LayoutParams(dp(46), dp(48)));
+        joltButton = new JoltView(this);
+        joltButton.setContentDescription("Show floating Jolt");
+        joltButton.setOnClickListener(v -> requestJolt());
+        toolbar.addView(joltButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
         root.addView(toolbar);
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        progress.setMax(100); progress.setVisibility(View.GONE);
+        progress.setMax(100); progress.setProgressTintList(ColorStateList.valueOf(Color.rgb(167, 104, 190))); progress.setVisibility(View.GONE);
         root.addView(progress, new LinearLayout.LayoutParams(-1, dp(3)));
+        hero = new LinearLayout(this); hero.setGravity(Gravity.CENTER); hero.setPadding(0, dp(20), 0, 0);
+        homeJolt = new JoltView(this); homeJolt.setContentDescription("Show floating Jolt"); homeJolt.setOnClickListener(v -> requestJolt());
+        hero.addView(homeJolt, new LinearLayout.LayoutParams(dp(164), dp(164)));
+        root.addView(hero, new LinearLayout.LayoutParams(-1, dp(184)));
         web = new WebView(this);
+        web.setBackgroundColor(Color.rgb(239, 224, 247));
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -89,7 +110,9 @@ public final class MainActivity extends Activity {
                 return true;
             }
             @Override public void onPageFinished(WebView view, String url) {
-                if (url != null && !url.startsWith("https://tether.invalid/")) address.setText(url);
+                boolean isHome = url != null && url.startsWith("https://tether.invalid/");
+                hero.setVisibility(isHome ? View.VISIBLE : View.GONE); homeJolt.setAwake(isHome);
+                if (url != null && !isHome) address.setText(url);
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
@@ -101,12 +124,17 @@ public final class MainActivity extends Activity {
         root.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
         if (state == null || web.restoreState(state) == null) showHome();
+        if (state == null && !Settings.canDrawOverlays(this) && !getPreferences(MODE_PRIVATE).getBoolean("joltPromptShown", false)) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("joltPromptShown", true).apply();
+            root.post(this::requestJolt);
+        }
     }
 
     private void showHome() {
+        hero.setVisibility(View.VISIBLE); homeJolt.setAwake(true); address.setText("");
         String html = "<!doctype html><html><meta name='viewport' content='width=device-width, initial-scale=1'>"
-            + "<style>body{font:16px system-ui;margin:0;background:#f8f5fa;color:#2d2532}main{max-width:34em;margin:auto;padding:16vh 28px}h1{font-size:48px;letter-spacing:-.08em;margin:0}p{line-height:1.5;color:#64566b}.tag{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#79568b}</style>"
-            + "<main><span class='tag'>Early browser preview</span><h1>tether</h1><p>Tap the star above to bring Jolt onto your screen.</p><p>Agent connections and OpenUI are still being developed.</p></main></html>";
+            + "<style>*{box-sizing:border-box}body{font:16px system-ui;margin:0;background:#efe0f7;color:#3c2548}main{max-width:34em;margin:auto;padding:12px 28px;text-align:center}h1{font-size:52px;line-height:1;letter-spacing:-.08em;margin:8px 0 12px}p{line-height:1.5;color:#684f76;margin:8px 0}.tag{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#8a5c9e;font-weight:700}.pill{display:inline-block;border:1px solid #c7a8d3;border-radius:100px;padding:9px 16px;margin-top:14px;background:#f8effb}</style>"
+            + "<main><span class='tag'>Your browser companion</span><h1>tether</h1><p>Where do you want to go?</p><p class='pill'>Tap Jolt to make your companion float</p></main></html>";
         web.loadDataWithBaseURL("https://tether.invalid/", html, "text/html", "UTF-8", null);
     }
 
@@ -119,27 +147,37 @@ public final class MainActivity extends Activity {
         else if (input.contains(" ") || !input.contains(".")) url = "https://www.google.com/search?q=" + Uri.encode(input);
         else url = "https://" + input;
         ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(address.getWindowToken(), 0);
-        address.clearFocus(); web.loadUrl(url);
+        address.clearFocus(); hero.setVisibility(View.GONE); homeJolt.setAwake(false); web.loadUrl(url);
     }
 
     private void goBack() { if (web.canGoBack()) web.goBack(); else showHome(); }
     private void requestJolt() {
         if (Settings.canDrawOverlays(this)) { startJolt(); return; }
-        new AlertDialog.Builder(this).setTitle("Let Jolt float")
-            .setMessage("Android requires permission for Jolt to appear over other apps. You can turn it off at any time.")
+        LinearLayout content = new LinearLayout(this); content.setOrientation(LinearLayout.VERTICAL); content.setGravity(Gravity.CENTER); content.setPadding(dp(24), dp(6), dp(24), dp(8));
+        JoltView preview = new JoltView(this); preview.setContentDescription("Jolt preview");
+        content.addView(preview, new LinearLayout.LayoutParams(dp(112), dp(112)));
+        TextView description = new TextView(this); description.setText("Let Jolt stay with you over other apps. Android will ask you to allow this in Settings; you can turn it off anytime.");
+        description.setTextColor(Color.rgb(66, 39, 83)); description.setTextSize(16); description.setGravity(Gravity.CENTER); description.setPadding(0, dp(8), 0, 0); content.addView(description);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Let Jolt float")
+            .setView(content)
             .setNegativeButton("Not now", null)
-            .setPositiveButton("Open permission", (dialog, which) -> {
+            .setPositiveButton("Open permission", (ignored, which) -> {
                 awaitingOverlayPermission = true;
                 startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
             }).show();
+        if (dialog.getWindow() != null) dialog.getWindow().setBackgroundDrawable(rounded(Color.rgb(248, 238, 252), 22));
     }
     @Override protected void onResume() {
         super.onResume();
+        if (joltButton != null) joltButton.setAwake(true);
+        if (homeJolt != null) homeJolt.setAwake(hero.getVisibility() == View.VISIBLE);
         if (awaitingOverlayPermission && Settings.canDrawOverlays(this)) { awaitingOverlayPermission = false; startJolt(); }
     }
+    @Override protected void onPause() { if (joltButton != null) joltButton.setAwake(false); if (homeJolt != null) homeJolt.setAwake(false); super.onPause(); }
     private void startJolt() { startForegroundService(new Intent(this, JoltService.class)); }
     @Override public void onBackPressed() { if (web.canGoBack()) web.goBack(); else super.onBackPressed(); }
     @Override public void onSaveInstanceState(Bundle state) { super.onSaveInstanceState(state); web.saveState(state); }
     @Override public void onDestroy() { web.destroy(); super.onDestroy(); }
+    private GradientDrawable rounded(int color, int radius) { GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(radius)); return d; }
     private int dp(int n) { return (int)(getResources().getDisplayMetrics().density * n + .5f); }
 }
