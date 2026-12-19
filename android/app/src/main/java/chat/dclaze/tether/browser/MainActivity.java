@@ -36,6 +36,7 @@ public final class MainActivity extends Activity {
     private JoltView joltButton;
     private JoltView homeJolt;
     private LinearLayout hero;
+    private Button homeAction;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -91,6 +92,10 @@ public final class MainActivity extends Activity {
         homeJolt = new JoltView(this); homeJolt.setContentDescription("Show floating Jolt"); homeJolt.setOnClickListener(v -> requestJolt());
         hero.addView(homeJolt, new LinearLayout.LayoutParams(dp(164), dp(164)));
         root.addView(hero, new LinearLayout.LayoutParams(-1, dp(184)));
+        homeAction = new Button(this); homeAction.setText("Make Jolt float"); homeAction.setTextSize(16); homeAction.setAllCaps(false);
+        homeAction.setTextColor(Color.rgb(82, 48, 97)); homeAction.setBackground(rounded(Color.rgb(222, 197, 235), 24)); homeAction.setOnClickListener(v -> requestJolt());
+        LinearLayout.LayoutParams homeActionLayout = new LinearLayout.LayoutParams(dp(190), dp(48)); homeActionLayout.gravity = Gravity.CENTER_HORIZONTAL; homeActionLayout.setMargins(0, dp(4), 0, dp(4));
+        root.addView(homeAction, homeActionLayout);
         web = new WebView(this);
         web.setBackgroundColor(Color.rgb(239, 224, 247));
         WebSettings settings = web.getSettings();
@@ -108,7 +113,7 @@ public final class MainActivity extends Activity {
             }
             @Override public void onPageFinished(WebView view, String url) {
                 boolean isHome = url != null && url.startsWith("https://tether.invalid/");
-                hero.setVisibility(isHome ? View.VISIBLE : View.GONE); homeJolt.setAwake(isHome);
+                hero.setVisibility(isHome ? View.VISIBLE : View.GONE); homeAction.setVisibility(isHome ? View.VISIBLE : View.GONE); homeJolt.setAwake(isHome);
                 if (url != null && !isHome) address.setText(url);
             }
         });
@@ -128,10 +133,10 @@ public final class MainActivity extends Activity {
     }
 
     private void showHome() {
-        hero.setVisibility(View.VISIBLE); homeJolt.setAwake(true); address.setText("");
+        hero.setVisibility(View.VISIBLE); homeAction.setVisibility(View.VISIBLE); homeJolt.setAwake(true); address.setText("");
         String html = "<!doctype html><html><meta name='viewport' content='width=device-width, initial-scale=1'>"
-            + "<style>*{box-sizing:border-box}body{font:16px system-ui;margin:0;background:#efe0f7;color:#3c2548}main{max-width:34em;margin:auto;padding:12px 28px;text-align:center}h1{font-size:52px;line-height:1;letter-spacing:-.08em;margin:8px 0 12px}p{line-height:1.5;color:#684f76;margin:8px 0}.tag{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#8a5c9e;font-weight:700}.pill{display:inline-block;border:1px solid #c7a8d3;border-radius:100px;padding:9px 16px;margin-top:14px;background:#f8effb}</style>"
-            + "<main><span class='tag'>Your browser companion</span><h1>tether</h1><p>Where do you want to go?</p><p class='pill'>Tap Jolt to make your companion float</p></main></html>";
+            + "<style>*{box-sizing:border-box}body{font:16px system-ui;margin:0;background:#efe0f7;color:#3c2548}main{max-width:34em;margin:auto;padding:12px 28px;text-align:center}h1{font-size:52px;line-height:1;letter-spacing:-.08em;margin:8px 0 12px}p{line-height:1.5;color:#684f76;margin:8px 0}.tag{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#8a5c9e;font-weight:700}.pill{color:#684f76;text-decoration:none;display:inline-block;border:1px solid #c7a8d3;border-radius:100px;padding:9px 16px;margin-top:14px;background:#f8effb}</style>"
+            + "<main><span class='tag'>Your browser companion</span><h1>tether</h1><p>Where do you want to go?</p></main></html>";
         web.loadDataWithBaseURL("https://tether.invalid/", html, "text/html", "UTF-8", null);
     }
 
@@ -144,7 +149,7 @@ public final class MainActivity extends Activity {
         else if (input.contains(" ") || !input.contains(".")) url = "https://www.google.com/search?q=" + Uri.encode(input);
         else url = "https://" + input;
         ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(address.getWindowToken(), 0);
-        address.clearFocus(); hero.setVisibility(View.GONE); homeJolt.setAwake(false); web.loadUrl(url);
+        address.clearFocus(); hero.setVisibility(View.GONE); homeAction.setVisibility(View.GONE); homeJolt.setAwake(false); web.loadUrl(url);
     }
 
     private void goBack() { if (web.canGoBack()) web.goBack(); else showHome(); }
