@@ -66,10 +66,10 @@ public final class MainActivity extends Activity {
         toolbar.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
         address = new EditText(this);
         address.setSingleLine(true);
-        address.setTextSize(15);
+        address.setTextSize(16);
         address.setTextColor(Color.rgb(60,35,72)); address.setHintTextColor(Color.rgb(120,91,132));
         address.setBackground(rounded(Color.rgb(249, 241, 252), 16)); address.setPadding(dp(13), 0, dp(10), 0);
-        address.setHint("Search or enter a website");
+        address.setHint("Search or type a URL");
         address.setSelectAllOnFocus(true);
         address.setImeOptions(EditorInfo.IME_ACTION_GO);
         address.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
@@ -77,11 +77,8 @@ public final class MainActivity extends Activity {
             if (action == EditorInfo.IME_ACTION_GO || event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_UP) { navigate(); return true; }
             return false;
         });
-        LinearLayout.LayoutParams addressLayout = new LinearLayout.LayoutParams(0, dp(48), 1); addressLayout.setMargins(dp(7),0,dp(6),0);
+        LinearLayout.LayoutParams addressLayout = new LinearLayout.LayoutParams(0, dp(54), 1); addressLayout.setMargins(dp(8),0,dp(7),0);
         toolbar.addView(address, addressLayout);
-        Button go = new Button(this); go.setText("Go"); go.setAllCaps(false); go.setTextColor(Color.WHITE); go.setTextSize(15); go.setPadding(0,0,0,0); go.setBackground(rounded(Color.rgb(143, 94, 162), 14));
-        go.setOnClickListener(v -> navigate());
-        toolbar.addView(go, new LinearLayout.LayoutParams(dp(46), dp(48)));
         joltButton = new JoltView(this);
         joltButton.setContentDescription("Show floating Jolt");
         joltButton.setOnClickListener(v -> requestJolt());
