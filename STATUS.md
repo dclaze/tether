@@ -1,6 +1,8 @@
-# Android browser preview — work in progress
+# Android browser preview — APK pipeline delivered
 
-2026-12-19: A minimal Android system-WebView browser preview and GitHub Actions APK workflow are being prepared on `android/browser-preview-ci`. The local debug APK compiled and installed/launched on an Android API 35 emulator; entering example.com loaded the Example Domain content in the WebView accessibility tree. The emulator screenshot was black, so rendered appearance was not verified. This is not a Chromium fork and does not yet include Jolt, floating, OpenUI, or agent connectivity. A physical-phone installation and CI-generated download have not yet been verified. Next: run the hosted workflow, publish its exact APK, verify download, and retain the pending product work.
+2026-12-19: GitHub Actions built and published the [debug APK](https://github.com/dclaze/tether/releases/download/android-preview-20261219-1/tether-browser-preview.apk) from commit `d8d058ab810ba10372a8bf1b722a0edf90e9ce80`, run `50539030506`, tag `android-preview-20261219-1`. Anonymous release download matched the workflow artifact SHA-256 `4491f6aa9855268c63da9d4225787788038d88fc73a2fbe4f994dba1fa4b7fda`; package `chat.dclaze.tether.browser.preview`, version `0.1.0-preview`, Android 8+. The exact downloaded APK installed and launched on an API 35 emulator; the preceding local build loaded Example Domain in the emulator accessibility tree. The ATD emulator screenshot was black; visual rendering and physical-phone installation remain unverified.
+
+This is a minimal system-WebView navigation preview, not a Chromium fork or the finished browser. Jolt, floating, OpenUI, agent connectivity and real-device proof remain outstanding. Debug signing is per build; a future build with a different signing key may require uninstalling this preview. Immediate next: review/approve Jolt's procedural character and continue the browser/agent integration under a single designated owner.
 
 ---
 
