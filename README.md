@@ -96,7 +96,9 @@ import {createPermissionCard} from './permission-card.mjs'
 const card = createPermissionCard(inspectedRequest, {
   resourceLabel: 'Optional human-readable resource name',
   requestCode: 'Optional display code', // defaults to the request ID
-  rightLabel: right => right // optional host-provided human-readable label
+  rightLabel: right => right, // optional host-provided human-readable label
+  approveLabel: 'Connect', // defaults to Approve
+  denyLabel: 'Deny' // defaults to Deny
 })
 document.querySelector('#permission').replaceChildren(card)
 
@@ -117,7 +119,7 @@ for (const [event, op] of [['tether-approve','approve'], ['tether-deny','deny']]
 
 The request object contains `id`, `resource`, `requester: {issuer,label,kind}`, `rights`, `requestUntil` (epoch milliseconds), and `status`. The component shows the verified requester identity supplied by the host, the exact resource, requested rights, expiry, and the conversation verification limit. A human-readable resource label appears alongside its resource identifier. If `rightLabel(right)` returns a different label, the card also shows the original right identifier. The approval event always carries the original right values. Use trusted host authentication results to populate the card.
 
-Both decision events bubble and cross a shadow boundary. `tether-approve` emits `{id, rights}` and `tether-deny` emits `{id}`. Native pointer or keyboard clicks generate decision events, and clicking programmatically or rendering the card does not. The card disables both buttons for busy, expired, or nonpending requests. The host should replace the card with a fresh inspection result when request status changes or the expiry is reached. The card is a presentation component and the host must continue to authenticate and authorize every decision on its server. The component never issues a grant, submits a request, or determines application policy.
+Optional `approveLabel` and `denyLabel` change the visible and accessible button names without changing their decision events. Both decision events bubble and cross a shadow boundary. `tether-approve` emits `{id, rights}` and `tether-deny` emits `{id}`. Native pointer or keyboard clicks generate decision events, and clicking programmatically or rendering the card does not. The card disables both buttons for busy, expired, or nonpending requests. The host should replace the card with a fresh inspection result when request status changes or the expiry is reached. The card is a presentation component and the host must continue to authenticate and authorize every decision on its server. The component never issues a grant, submits a request, or determines application policy.
 
 #### Custom styling
 

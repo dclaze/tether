@@ -31,7 +31,7 @@ test('permission card renders in Chromium, supports isolated theming and emits e
         const card=createPermissionCard(request,{resourceLabel:'Learner',requestCode:'ABC-123',
           rightLabel:right=>right==='observe'?'<b>View activity</b>':right});
         card.id='default';
-        const themed=createPermissionCard({...request,requestUntil:Date.now()+60000});
+        const themed=createPermissionCard({...request,requestUntil:Date.now()+60000},{approveLabel:'Connect',denyLabel:'Decline'});
         themed.id='themed';
         const expired=createPermissionCard({...request,requestUntil:Date.now()-1000});
         expired.id='expired';
@@ -77,10 +77,10 @@ test('permission card renders in Chromium, supports isolated theming and emits e
   const defaultStyle=await approve.evaluate(el=>getComputedStyle(el).backgroundColor);
   assert.notEqual(defaultStyle,'rgb(255, 105, 180)');
   const themed=page.locator('#themed');
-  assert.equal(await themed.getByRole('button',{name:'Approve'}).evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(32, 32, 96)');
+  assert.equal(await themed.getByRole('button',{name:'Connect'}).evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(32, 32, 96)');
   assert.equal(await themed.locator('[part=card]').evaluate(el=>getComputedStyle(el).borderTopWidth),'3px');
   assert.equal(await themed.locator('[part=card]').evaluate(el=>getComputedStyle(el).borderTopLeftRadius),'0px');
-  assert.equal(await themed.getByRole('button',{name:'Approve'}).evaluate(el=>getComputedStyle(el).fontFamily),'monospace');
+  assert.equal(await themed.getByRole('button',{name:'Connect'}).evaluate(el=>getComputedStyle(el).fontFamily),'monospace');
   assert.equal(await page.locator('#outside').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(255, 105, 180)');
   await card.evaluate(el=>el.tetherSetBusy(true));
   assert.equal(await card.getByRole('status').innerText(),'Processing decision…');
@@ -96,6 +96,12 @@ test('permission card renders in Chromium, supports isolated theming and emits e
   await page.keyboard.press('Enter');
   await deny.click();
   assert.deepEqual(await page.evaluate(()=>events),[
+    ['tether-approve',{id:'a-request',rights:['observe','<script>window.injected=true</script>']}],
+    ['tether-deny',{id:'a-request'}]
+  ]);
+  await themed.getByRole('button',{name:'Connect'}).click();
+  await themed.getByRole('button',{name:'Decline'}).click();
+  assert.deepEqual(await page.evaluate(()=>events.slice(2)),[
     ['tether-approve',{id:'a-request',rights:['observe','<script>window.injected=true</script>']}],
     ['tether-deny',{id:'a-request'}]
   ]);

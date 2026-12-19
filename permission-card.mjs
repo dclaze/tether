@@ -97,7 +97,7 @@ function element(tag,part,text) {
   return node;
 }
 
-export function createPermissionCard(request,{resourceLabel,requestCode,rightLabel=right=>right}={}) {
+export function createPermissionCard(request,{resourceLabel,requestCode,rightLabel=right=>right,approveLabel='Approve',denyLabel='Deny'}={}) {
   const {id,resource,requester,rights,requestUntil,status}=request;
   const scope=[...rights];
   const host=document.createElement('div');
@@ -141,8 +141,8 @@ export function createPermissionCard(request,{resourceLabel,requestCode,rightLab
 
   const statusText=element('p','status');
   statusText.setAttribute('role','status');
-  const approve=element('button','approve','Approve');
-  const deny=element('button','deny','Deny');
+  const approve=element('button','approve',approveLabel);
+  const deny=element('button','deny',denyLabel);
   const actions=element('div','actions');
   actions.setAttribute('aria-label','Permission decisions');
   actions.setAttribute('role','group');
