@@ -1,3 +1,9 @@
+# Jolt sound preview — 2026-12-19
+
+IN PROGRESS. This isolated branch adds a short local attention beep, a persistent mute control, and an internal non-exported Jolt service signal action. The Android debug APK builds; API 35 emulator interaction with synthetic overlay permission reached the service and created a notification audio track. The mute control persisted after app restart. Audible physical-device output and remote agent delivery are not verified. The Android app has no agent connection, so the internal action is not accessible to an assistant yet. Owner: Tether sound signals session; next: validate and deliver a preview build, then connect the existing internal action only through a consented agent transport that honors the mute preference. No microphone is used.
+
+---
+
 # Android Jolt preview — latest installable build, 2026-12-19
 
 [Install tether for Android](https://github.com/dclaze/tether/releases/download/android-preview-20261219-7/tether-browser-preview.apk). Tag `android-preview-20261219-7`; Actions run `50552316236`; source merge `89e69a43710533e3f1a562b9badb16411ac9e8e4`; public download and workflow artifact SHA-256 `0c961a46a156874ac1ab3403477e5f452eec41e49c33675fda2e930fd48797c7`. Package `chat.dclaze.tether.browser.jolt2`, version `0.5.0-jolt-preview`, Android 8+ ARM64, signed with dedicated preview certificate SHA-256 `328f581bb525ca9480eefb34e0f56445ffe12ad9964dc2225ddee205aa668826`. The same signing key allows updates within this preview package; it installs alongside older packages.

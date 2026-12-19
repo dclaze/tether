@@ -7,8 +7,8 @@ android {
         applicationId 'chat.dclaze.tether.browser.jolt2'
         minSdk 26
         targetSdk 35
-        versionCode 5
-        versionName '0.5.0-jolt-preview'
+        versionCode 6
+        versionName '0.6.0-jolt-sound-preview'
         ndk { abiFilters 'arm64-v8a' }
     }
     signingConfigs {

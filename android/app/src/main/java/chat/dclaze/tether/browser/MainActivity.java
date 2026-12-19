@@ -36,10 +36,13 @@ public final class MainActivity extends Activity {
     private JoltView joltButton;
     private JoltView homeJolt;
     private LinearLayout hero;
+    private LinearLayout soundControls;
+    private JoltSound joltSound;
     private Button homeAction;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        joltSound = new JoltSound(this);
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
         else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
         getWindow().setStatusBarColor(Color.rgb(66, 39, 83));
@@ -92,6 +95,26 @@ public final class MainActivity extends Activity {
         homeJolt = new JoltView(this); homeJolt.setContentDescription("Show floating Jolt"); homeJolt.setOnClickListener(v -> requestJolt());
         hero.addView(homeJolt, new LinearLayout.LayoutParams(dp(164), dp(164)));
         root.addView(hero, new LinearLayout.LayoutParams(-1, dp(184)));
+        soundControls = new LinearLayout(this); soundControls.setGravity(Gravity.CENTER);
+        Button soundToggle = new Button(this);
+        soundToggle.setText(getPreferences(MODE_PRIVATE).getBoolean("joltSoundEnabled", true) ? "Jolt sounds on" : "Jolt sounds off");
+        soundToggle.setAllCaps(false);
+        soundToggle.setOnClickListener(v -> {
+            boolean enabled = !getPreferences(MODE_PRIVATE).getBoolean("joltSoundEnabled", true);
+            getPreferences(MODE_PRIVATE).edit().putBoolean("joltSoundEnabled", enabled).apply();
+            soundToggle.setText(enabled ? "Jolt sounds on" : "Jolt sounds off");
+        });
+        Button soundPreview = new Button(this); soundPreview.setText("Try beep"); soundPreview.setAllCaps(false);
+        soundPreview.setOnClickListener(v -> {
+            homeJolt.react();
+            boolean enabled = getPreferences(MODE_PRIVATE).getBoolean("joltSoundEnabled", true);
+            if (enabled && Settings.canDrawOverlays(this)) {
+                startForegroundService(new Intent(this, JoltService.class).setAction(JoltService.SIGNAL).putExtra("soundEnabled", true));
+            } else if (!joltSound.play(JoltSound.Cue.ATTENTION, enabled)) {
+                Toast.makeText(this, "Sound is off, muted, or was just played", Toast.LENGTH_SHORT).show();
+            }
+        });
+        soundControls.addView(soundToggle); soundControls.addView(soundPreview); root.addView(soundControls);
         homeAction = new Button(this); homeAction.setText("Make Jolt float"); homeAction.setTextSize(16); homeAction.setAllCaps(false);
         homeAction.setTextColor(Color.rgb(82, 48, 97)); homeAction.setBackground(rounded(Color.rgb(222, 197, 235), 24)); homeAction.setOnClickListener(v -> requestJolt());
         LinearLayout.LayoutParams homeActionLayout = new LinearLayout.LayoutParams(dp(190), dp(48)); homeActionLayout.gravity = Gravity.CENTER_HORIZONTAL; homeActionLayout.setMargins(0, dp(4), 0, dp(4));
@@ -113,7 +136,7 @@ public final class MainActivity extends Activity {
             }
             @Override public void onPageFinished(WebView view, String url) {
                 boolean isHome = url != null && url.startsWith("https://tether.invalid/");
-                hero.setVisibility(isHome ? View.VISIBLE : View.GONE); homeAction.setVisibility(isHome ? View.VISIBLE : View.GONE); homeJolt.setAwake(isHome);
+                hero.setVisibility(isHome ? View.VISIBLE : View.GONE); homeAction.setVisibility(isHome ? View.VISIBLE : View.GONE); soundControls.setVisibility(isHome ? View.VISIBLE : View.GONE); homeJolt.setAwake(isHome);
                 if (url != null && !isHome) address.setText(url);
             }
         });
@@ -133,7 +156,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showHome() {
-        hero.setVisibility(View.VISIBLE); homeAction.setVisibility(View.VISIBLE); homeJolt.setAwake(true); address.setText("");
+        hero.setVisibility(View.VISIBLE); homeAction.setVisibility(View.VISIBLE); soundControls.setVisibility(View.VISIBLE); homeJolt.setAwake(true); address.setText("");
         String html = "<!doctype html><html><meta name='viewport' content='width=device-width, initial-scale=1'>"
             + "<style>*{box-sizing:border-box}body{font:16px system-ui;margin:0;background:#efe0f7;color:#3c2548}main{max-width:34em;margin:auto;padding:12px 28px;text-align:center}h1{font-size:52px;line-height:1;letter-spacing:-.08em;margin:8px 0 12px}p{line-height:1.5;color:#684f76;margin:8px 0}.tag{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#8a5c9e;font-weight:700}.pill{color:#684f76;text-decoration:none;display:inline-block;border:1px solid #c7a8d3;border-radius:100px;padding:9px 16px;margin-top:14px;background:#f8effb}</style>"
             + "<main><span class='tag'>Your browser companion</span><h1>tether</h1><p>Where do you want to go?</p></main></html>";
@@ -149,7 +172,7 @@ public final class MainActivity extends Activity {
         else if (input.contains(" ") || !input.contains(".")) url = "https://www.google.com/search?q=" + Uri.encode(input);
         else url = "https://" + input;
         ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(address.getWindowToken(), 0);
-        address.clearFocus(); hero.setVisibility(View.GONE); homeAction.setVisibility(View.GONE); homeJolt.setAwake(false); web.loadUrl(url);
+        address.clearFocus(); hero.setVisibility(View.GONE); homeAction.setVisibility(View.GONE); soundControls.setVisibility(View.GONE); homeJolt.setAwake(false); web.loadUrl(url);
     }
 
     private void goBack() { if (web.canGoBack()) web.goBack(); else showHome(); }
@@ -179,7 +202,7 @@ public final class MainActivity extends Activity {
     private void startJolt() { startForegroundService(new Intent(this, JoltService.class)); }
     @Override public void onBackPressed() { if (web.canGoBack()) web.goBack(); else super.onBackPressed(); }
     @Override public void onSaveInstanceState(Bundle state) { super.onSaveInstanceState(state); web.saveState(state); }
-    @Override public void onDestroy() { web.destroy(); super.onDestroy(); }
+    @Override public void onDestroy() { joltSound.close(); web.destroy(); super.onDestroy(); }
     private GradientDrawable rounded(int color, int radius) { GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(radius)); return d; }
     private int dp(int n) { return (int)(getResources().getDisplayMetrics().density * n + .5f); }
 }

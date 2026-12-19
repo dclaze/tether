@@ -30,9 +30,11 @@ import android.view.View;
 /** User-enabled floating companion. The Android system owns overlay permission. */
 public final class JoltService extends Service implements SensorEventListener {
     private static final String STOP = "chat.dclaze.tether.browser.STOP_JOLT";
+    static final String SIGNAL = "chat.dclaze.tether.browser.SIGNAL_JOLT";
     private WindowManager window;
     private WindowManager.LayoutParams layout;
     private JoltView jolt;
+    private JoltSound sound;
     private SensorManager sensors;
     private Sensor accelerometer;
     private boolean registered;
@@ -54,6 +56,7 @@ public final class JoltService extends Service implements SensorEventListener {
 
     @Override public void onCreate() {
         super.onCreate();
+        sound = new JoltSound(this);
         NotificationManager notifications = getSystemService(NotificationManager.class);
         notifications.createNotificationChannel(new NotificationChannel("jolt", "Floating Jolt", NotificationManager.IMPORTANCE_LOW));
         PendingIntent open = PendingIntent.getActivity(this, 1, new Intent(this, MainActivity.class), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
@@ -90,6 +93,10 @@ public final class JoltService extends Service implements SensorEventListener {
 
     @Override public int onStartCommand(Intent intent, int flags, int id) {
         if (intent != null && STOP.equals(intent.getAction())) { stopSelf(); return START_NOT_STICKY; }
+        if (intent != null && SIGNAL.equals(intent.getAction()) && jolt != null) {
+            jolt.react();
+            sound.play(JoltSound.Cue.ATTENTION, intent.getBooleanExtra("soundEnabled", false));
+        }
         return START_STICKY;
     }
 
@@ -137,6 +144,7 @@ public final class JoltService extends Service implements SensorEventListener {
     private void openBrowser() { startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)); }
 
     @Override public void onDestroy() {
+        if (sound != null) sound.close();
         if (sensors != null) sensors.unregisterListener(this);
         if (registered) unregisterReceiver(screen);
         getContentResolver().unregisterContentObserver(motionSettings);
