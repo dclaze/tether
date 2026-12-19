@@ -1,0 +1,148 @@
+package chat.dclaze.tether.browser;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.database.ContentObserver;
+import android.graphics.PixelFormat;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.os.Build;
+import android.os.IBinder;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.os.SystemClock;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.WindowManager;
+import android.view.View;
+
+/** User-enabled floating companion. The Android system owns overlay permission. */
+public final class JoltService extends Service implements SensorEventListener {
+    private static final String STOP = "chat.dclaze.tether.browser.STOP_JOLT";
+    private WindowManager window;
+    private WindowManager.LayoutParams layout;
+    private JoltView jolt;
+    private SensorManager sensors;
+    private Sensor accelerometer;
+    private boolean registered;
+    private float filteredX, filteredY, downX, downY;
+    private int originX, originY;
+    private long downAt, lastSensorAt;
+    private boolean dragged;
+    private final ContentObserver motionSettings = new ContentObserver(new Handler(Looper.getMainLooper())) {
+        @Override public void onChange(boolean selfChange) {
+            if (jolt != null) { jolt.refreshMotionPreference(); refreshAwake(); }
+        }
+    };
+    private final BroadcastReceiver screen = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent intent) {
+            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) setAwake(false);
+            if (Intent.ACTION_SCREEN_ON.equals(intent.getAction())) refreshAwake();
+        }
+    };
+
+    @Override public void onCreate() {
+        super.onCreate();
+        NotificationManager notifications = getSystemService(NotificationManager.class);
+        notifications.createNotificationChannel(new NotificationChannel("jolt", "Floating Jolt", NotificationManager.IMPORTANCE_LOW));
+        PendingIntent open = PendingIntent.getActivity(this, 1, new Intent(this, MainActivity.class), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent stop = PendingIntent.getService(this, 2, new Intent(this, JoltService.class).setAction(STOP), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Notification notification = new Notification.Builder(this, "jolt")
+            .setSmallIcon(android.R.drawable.ic_menu_view).setContentTitle("Jolt is floating")
+            .setContentText("Tap Jolt to open tether, or hold it to dismiss.")
+            .setContentIntent(open).setOngoing(true).addAction(new Notification.Action.Builder(null, "Dismiss", stop).build()).build();
+        startForeground(41, notification);
+        if (!Settings.canDrawOverlays(this)) { stopSelf(); return; }
+        window = getSystemService(WindowManager.class);
+        sensors = (SensorManager)getSystemService(SENSOR_SERVICE);
+        accelerometer = sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+        jolt = new JoltView(this);
+        jolt.setVisibilityChanged(this::refreshAwake);
+        int size = dp(96);
+        layout = new WindowManager.LayoutParams(size, size, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            PixelFormat.TRANSLUCENT);
+        layout.gravity = Gravity.TOP | Gravity.START;
+        layout.x = Math.max(0, getResources().getDisplayMetrics().widthPixels - size - dp(10));
+        layout.y = dp(130);
+        jolt.setOnClickListener(view -> openBrowser());
+        jolt.setOnLongClickListener(view -> { stopSelf(); return true; });
+        jolt.setOnTouchListener((view, event) -> handleTouch(event));
+        window.addView(jolt, layout);
+        IntentFilter filter = new IntentFilter(); filter.addAction(Intent.ACTION_SCREEN_ON); filter.addAction(Intent.ACTION_SCREEN_OFF);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(screen, filter, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(screen, filter);
+        registered = true;
+        getContentResolver().registerContentObserver(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, motionSettings);
+        refreshAwake();
+    }
+
+    @Override public int onStartCommand(Intent intent, int flags, int id) {
+        if (intent != null && STOP.equals(intent.getAction())) { stopSelf(); return START_NOT_STICKY; }
+        return START_STICKY;
+    }
+
+    private void setAwake(boolean awake) {
+        if (jolt == null) return;
+        sensors.unregisterListener(this);
+        jolt.setAwake(awake);
+        if (awake && jolt.acceptsMotion() && accelerometer != null) sensors.registerListener(this, accelerometer, SensorManager.SENSOR_DELAY_UI);
+    }
+    private void refreshAwake() { if (jolt != null) setAwake(getSystemService(PowerManager.class).isInteractive() && jolt.getWindowVisibility() == View.VISIBLE); }
+
+    @Override public void onSensorChanged(SensorEvent event) {
+        long now = SystemClock.uptimeMillis();
+        if (now - lastSensorAt < 65 || jolt == null) return;
+        lastSensorAt = now;
+        filteredX += .12f * (event.values[0] / 9.81f - filteredX);
+        filteredY += .12f * (event.values[1] / 9.81f - filteredY);
+        jolt.setTilt(-filteredX, filteredY);
+    }
+    @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+
+    private boolean handleTouch(MotionEvent event) {
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                downX = event.getRawX(); downY = event.getRawY(); originX = layout.x; originY = layout.y;
+                downAt = SystemClock.uptimeMillis(); dragged = false; jolt.react(); return true;
+            case MotionEvent.ACTION_MOVE:
+                int dx = Math.round(event.getRawX() - downX), dy = Math.round(event.getRawY() - downY);
+                if (Math.abs(dx) + Math.abs(dy) > dp(8)) dragged = true;
+                if (dragged) {
+                    int maxX = Math.max(0, getResources().getDisplayMetrics().widthPixels - layout.width);
+                    int maxY = Math.max(0, getResources().getDisplayMetrics().heightPixels - layout.height);
+                    layout.x = Math.min(maxX, Math.max(0, originX + dx)); layout.y = Math.min(maxY, Math.max(0, originY + dy));
+                    window.updateViewLayout(jolt, layout);
+                }
+                return true;
+            case MotionEvent.ACTION_UP:
+                if (!dragged && SystemClock.uptimeMillis() - downAt > 650) jolt.performLongClick();
+                else if (!dragged) jolt.performClick();
+                return true;
+            default: return true;
+        }
+    }
+
+    private void openBrowser() { startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)); }
+
+    @Override public void onDestroy() {
+        if (sensors != null) sensors.unregisterListener(this);
+        if (registered) unregisterReceiver(screen);
+        getContentResolver().unregisterContentObserver(motionSettings);
+        if (window != null && jolt != null && jolt.isAttachedToWindow()) window.removeView(jolt);
+        super.onDestroy();
+    }
+    @Override public IBinder onBind(Intent intent) { return null; }
+    private int dp(int n) { return (int)(getResources().getDisplayMetrics().density * n + .5f); }
+}

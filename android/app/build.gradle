@@ -4,10 +4,20 @@ android {
     namespace 'chat.dclaze.tether.browser'
     compileSdk 36
     defaultConfig {
-        applicationId 'chat.dclaze.tether.browser.preview'
+        applicationId 'chat.dclaze.tether.browser.jolt'
         minSdk 26
         targetSdk 35
-        versionCode 1
-        versionName '0.1.0-preview'
+        versionCode 2
+        versionName '0.2.0-jolt-preview'
+        ndk { abiFilters 'arm64-v8a' }
     }
+    sourceSets { main { jniLibs.srcDir layout.buildDirectory.dir('generated/joltJniLibs') } }
 }
+
+tasks.register('buildJoltNative', Exec) {
+    workingDir rootProject.projectDir
+    commandLine 'sh', './build-native.sh'
+    inputs.files(fileTree('../native/src'), file('../native/Cargo.toml'), file('../native/Cargo.lock'), file('../build-native.sh'))
+    outputs.dir(layout.buildDirectory.dir('generated/joltJniLibs'))
+}
+tasks.named('preBuild').configure { dependsOn 'buildJoltNative' }

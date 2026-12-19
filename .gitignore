@@ -5,3 +5,4 @@ node_modules/
 android/.gradle/
 android/local.properties
 android/**/build/
+android/native/target/

@@ -20,11 +20,16 @@ jobs:
           java-version: '17'
       - uses: android-actions/setup-android@v3
         with:
-          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;27.1.12297006'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
       - uses: gradle/actions/setup-gradle@v4
+      - name: Test procedural Jolt geometry
+        run: cargo test --manifest-path android/native/Cargo.toml --locked
       - name: Build debug APK
         working-directory: android
-        run: ./gradlew --no-daemon :app:assembleDebug
+        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.1.12297006" ./gradlew --no-daemon :app:assembleDebug
       - name: Prepare download and checksum
         run: |
           cp android/app/build/outputs/apk/debug/app-debug.apk tether-browser-preview.apk
@@ -45,4 +50,4 @@ jobs:
         run: |
           gh release create "$TAG" tether-browser-preview.apk tether-browser-preview.apk.sha256 \
             --verify-tag --prerelease --title "Android browser preview $TAG" \
-            --notes 'Early debug-signed Android browser preview. Jolt, agent connectivity, OpenUI and the planned full browser are not implemented. This build uses the Android system WebView.'
+            --notes 'Early debug-signed Android preview for 64-bit ARM. Jolt is generated procedurally and floats after the user grants display-over-apps permission. Agent connectivity, OpenUI, iOS and the planned full browser are not implemented. This build uses Android system WebView. Preview signing keys can change between builds.'

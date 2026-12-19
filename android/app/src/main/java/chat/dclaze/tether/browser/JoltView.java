@@ -1,0 +1,156 @@
+package chat.dclaze.tether.browser;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RadialGradient;
+import android.graphics.RuntimeShader;
+import android.graphics.Shader;
+import android.os.Build;
+import android.os.SystemClock;
+import android.view.View;
+
+/** Draws Jolt from Rust-generated points and Canvas primitives, without image assets. */
+final class JoltView extends View {
+    private static final int POINTS = 72;
+    private final float[] frame = new float[POINTS * 2 + 4];
+    private final float[] grains = new float[84 * 3];
+    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path body = new Path();
+    private final Path mouth = new Path();
+    private final Shader clay = new RadialGradient(.46f, .33f, .68f, new int[]{Color.rgb(225,174,236), Color.rgb(190,126,210), Color.rgb(122,76,151)}, new float[]{0, .55f, 1}, Shader.TileMode.CLAMP);
+    private final Shader eye = new RadialGradient(-.014f, -.025f, .09f, new int[]{Color.rgb(255,251,239), Color.rgb(244,228,218), Color.rgb(192,159,167)}, null, Shader.TileMode.CLAMP);
+    private final Shader pupil = new RadialGradient(-.009f, -.02f, .07f, new int[]{Color.rgb(75,57,77), Color.rgb(22,18,27)}, null, Shader.TileMode.CLAMP);
+    private Shader clayMaterial;
+    @android.annotation.TargetApi(33)
+    private static final class ProceduralMaterial {
+        static Shader create(String source) { return new RuntimeShader(source); }
+        static void update(Shader material, float time, float energy) {
+            RuntimeShader shader = (RuntimeShader) material;
+            shader.setFloatUniform("time", time);
+            shader.setFloatUniform("energy", energy);
+        }
+    }
+    private final long started = SystemClock.uptimeMillis();
+    private long animateUntil = started + 2500;
+    private boolean awake = true;
+    private boolean motionAllowed;
+    private Runnable visibilityChanged;
+    private float tiltX, tiltY;
+    private final Runnable tick = this::invalidate;
+
+    JoltView(Context context) {
+        super(context);
+        setContentDescription("Jolt. Tap to open tether, drag to move, or hold and release to dismiss.");
+        motionAllowed = android.provider.Settings.Global.getFloat(context.getContentResolver(), android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f;
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                clayMaterial = ProceduralMaterial.create(
+                    "uniform float time; uniform float energy;" +
+                    "half4 main(float2 xy) {" +
+                    "float2 p=(xy-float2(.5))/.49; float r=max(length(p),.0001); float a=atan(p.y,p.x);" +
+                    "float edge=.77+.12*cos(9.0*(a+1.5707963))+.036*energy*sin(3.0*a-4.0*time);" +
+                    "float d=max(edge-r,0.0); float bevel=exp(-d*8.0);" +
+                    "float deriv=-1.08*sin(9.0*(a+1.5707963))+.108*energy*cos(3.0*a-4.0*time);" +
+                    "float2 radial=p/r; float2 tangent=float2(-radial.y,radial.x);" +
+                    "float2 edgeNormal=normalize(radial-tangent*deriv/max(r,.15));" +
+                    "float3 n=normalize(float3(edgeNormal*bevel*1.15, .65+(1.0-bevel)*.9));" +
+                    "float light=max(dot(n,normalize(float3(-.4,-.55,1.0))),0.0);" +
+                    "float shade=.43+.73*light+.1*(1.0-bevel);" +
+                    "float2 cell=floor(xy*420.0); float noise=fract(sin(dot(cell,float2(127.1,311.7)))*43758.5453);" +
+                    "float grain=(step(.93,noise)-step(noise,.06))*.045;" +
+                    "float3 color=clamp(float3(.73,.48,.81)*shade+grain,0.0,1.0); return half4(color,1.0); }");
+            } catch (IllegalArgumentException error) { android.util.Log.w("Jolt", "Procedural shader unavailable; using gradient", error); clayMaterial = null; }
+        }
+        JoltCore.grains(grains);
+    }
+
+    void setTilt(float x, float y) {
+        if (!awake || !motionAllowed || Math.abs(x - tiltX) + Math.abs(y - tiltY) < .045f) return;
+        tiltX = x; tiltY = y;
+        animateUntil = SystemClock.uptimeMillis() + 900;
+        removeCallbacks(tick); post(tick);
+    }
+    boolean acceptsMotion() { return motionAllowed; }
+    void setVisibilityChanged(Runnable callback) { visibilityChanged = callback; }
+    void refreshMotionPreference() {
+        motionAllowed = android.provider.Settings.Global.getFloat(getContext().getContentResolver(), android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f;
+        removeCallbacks(tick); invalidate();
+    }
+    void react() { if (awake && motionAllowed) { animateUntil = SystemClock.uptimeMillis() + 1500; removeCallbacks(tick); post(tick); } }
+
+    void setAwake(boolean value) {
+        awake = value;
+        removeCallbacks(tick);
+        if (awake) { animateUntil = SystemClock.uptimeMillis() + 1200; post(tick); }
+    }
+
+    @Override protected void onDetachedFromWindow() { removeCallbacks(tick); super.onDetachedFromWindow(); }
+    @Override protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        if (visibilityChanged != null) visibilityChanged.run();
+    }
+
+    @Override protected void onDraw(Canvas canvas) {
+        super.onDraw(canvas);
+        if (!awake) return;
+        long now = SystemClock.uptimeMillis(), elapsed = now - started;
+        boolean active = motionAllowed && now < animateUntil;
+        float energy = active ? 0.75f : 0f;
+        JoltCore.frame(frame, motionAllowed ? elapsed / 1000f : .5f, motionAllowed ? tiltX : 0f, motionAllowed ? tiltY : 0f, energy);
+        float w = getWidth(), h = getHeight();
+        canvas.save(); canvas.scale(w, h);
+        body.reset();
+        body.moveTo((frame[2*(POINTS-1)] + frame[0]) * .5f, (frame[2*(POINTS-1)+1] + frame[1]) * .5f);
+        for (int i = 0; i < POINTS; i++) {
+            int next = (i + 1) % POINTS;
+            float x = frame[2*i], y = frame[2*i+1];
+            float mx = (x + frame[2*next]) * .5f, my = (y + frame[2*next+1]) * .5f;
+            body.quadTo(x, y, mx, my);
+        }
+        body.close();
+        paint.setStyle(Paint.Style.FILL);
+        if (Build.VERSION.SDK_INT >= 33 && clayMaterial != null) {
+            ProceduralMaterial.update(clayMaterial, elapsed / 1000f, energy);
+            paint.setShader(clayMaterial);
+        } else paint.setShader(clay);
+        canvas.drawPath(body, paint); paint.setShader(null);
+        canvas.save(); canvas.clipPath(body);
+        for (int i = 0; i < grains.length; i += 3) {
+            paint.setColor(grains[i+2] > .5f ? Color.argb(90,255,230,247) : Color.argb(75,105,54,136));
+            canvas.drawCircle(grains[i], grains[i+1], .0023f, paint);
+        }
+        canvas.restore();
+        float gazeX = frame[POINTS*2], gazeY = frame[POINTS*2+1], blink = frame[POINTS*2+2];
+        drawEye(canvas, .39f, .43f, gazeX, gazeY, blink);
+        drawEye(canvas, .61f, .405f, gazeX, gazeY, blink);
+        float mouthDepth = frame[POINTS*2+3];
+        paint.setColor(Color.rgb(72,34,76)); mouth.reset();
+        mouth.moveTo(.44f,.57f); mouth.quadTo(.5f,.60f,.56f,.55f);
+        mouth.quadTo(.545f,.61f+mouthDepth,.49f,.605f+mouthDepth); mouth.quadTo(.455f,.60f+mouthDepth,.44f,.57f); mouth.close();
+        canvas.drawPath(mouth,paint);
+        paint.setColor(Color.rgb(222,111,157)); canvas.drawOval(.475f,.58f+mouthDepth,.527f,.60f+mouthDepth,paint);
+        paint.setColor(Color.rgb(142,83,163)); paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(.012f); paint.setStrokeCap(Paint.Cap.ROUND);
+        canvas.drawArc(.33f,.31f,.41f,.37f,190,100,false,paint); canvas.drawArc(.57f,.285f,.65f,.345f,250,100,false,paint);
+        paint.setStyle(Paint.Style.FILL); canvas.restore();
+        removeCallbacks(tick);
+        if (awake && motionAllowed) {
+            long phase = elapsed % 5400;
+            long delay = active || phase < 160 ? 33 : Math.max(33, 5400 - phase);
+            postDelayed(tick, delay);
+        }
+    }
+
+    private void drawEye(Canvas c, float x, float y, float dx, float dy, float blink) {
+        float sy = Math.max(.09f, blink);
+        c.save(); c.translate(x,y); c.scale(1,sy);
+        paint.setColor(Color.WHITE); paint.setShader(eye); c.drawOval(-.046f,-.065f,.046f,.065f,paint); paint.setShader(null);
+        if (blink > .3f) {
+            c.save(); c.translate(dx,dy); paint.setColor(Color.WHITE); paint.setShader(pupil); c.drawOval(-.019f,-.039f,.019f,.039f,paint); paint.setShader(null);
+            paint.setColor(Color.argb(200,255,255,255)); c.drawCircle(.008f,-.019f,.006f,paint); c.restore();
+        }
+        c.restore();
+    }
+}

@@ -1,11 +1,16 @@
 package chat.dclaze.tether.browser;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.WebChromeClient;
@@ -23,12 +28,24 @@ public final class MainActivity extends Activity {
     private WebView web;
     private EditText address;
     private ProgressBar progress;
+    private boolean awaitingOverlayPermission;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
+        else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.rgb(248, 245, 250));
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            } else {
+                view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(), insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+            }
+            return insets;
+        });
         LinearLayout toolbar = new LinearLayout(this);
         toolbar.setPadding(dp(10), dp(6), dp(10), dp(6));
         Button back = new Button(this);
@@ -50,6 +67,9 @@ public final class MainActivity extends Activity {
         Button go = new Button(this); go.setText("Go");
         go.setOnClickListener(v -> navigate());
         toolbar.addView(go, new LinearLayout.LayoutParams(dp(60), dp(48)));
+        Button jolt = new Button(this); jolt.setText("✦"); jolt.setContentDescription("Show floating Jolt");
+        jolt.setOnClickListener(v -> requestJolt());
+        toolbar.addView(jolt, new LinearLayout.LayoutParams(dp(48), dp(48)));
         root.addView(toolbar);
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100); progress.setVisibility(View.GONE);
@@ -86,7 +106,7 @@ public final class MainActivity extends Activity {
     private void showHome() {
         String html = "<!doctype html><html><meta name='viewport' content='width=device-width, initial-scale=1'>"
             + "<style>body{font:16px system-ui;margin:0;background:#f8f5fa;color:#2d2532}main{max-width:34em;margin:auto;padding:16vh 28px}h1{font-size:48px;letter-spacing:-.08em;margin:0}p{line-height:1.5;color:#64566b}.tag{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#79568b}</style>"
-            + "<main><span class='tag'>Early browser preview</span><h1>tether</h1><p>A starting point for a new kind of browser. Enter a website or search above.</p><p>Jolt, agent connections, OpenUI and cross-app floating are still being developed.</p></main></html>";
+            + "<main><span class='tag'>Early browser preview</span><h1>tether</h1><p>Tap the star above to bring Jolt onto your screen.</p><p>Agent connections and OpenUI are still being developed.</p></main></html>";
         web.loadDataWithBaseURL("https://tether.invalid/", html, "text/html", "UTF-8", null);
     }
 
@@ -103,6 +123,21 @@ public final class MainActivity extends Activity {
     }
 
     private void goBack() { if (web.canGoBack()) web.goBack(); else showHome(); }
+    private void requestJolt() {
+        if (Settings.canDrawOverlays(this)) { startJolt(); return; }
+        new AlertDialog.Builder(this).setTitle("Let Jolt float")
+            .setMessage("Android requires permission for Jolt to appear over other apps. You can turn it off at any time.")
+            .setNegativeButton("Not now", null)
+            .setPositiveButton("Open permission", (dialog, which) -> {
+                awaitingOverlayPermission = true;
+                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+            }).show();
+    }
+    @Override protected void onResume() {
+        super.onResume();
+        if (awaitingOverlayPermission && Settings.canDrawOverlays(this)) { awaitingOverlayPermission = false; startJolt(); }
+    }
+    private void startJolt() { startForegroundService(new Intent(this, JoltService.class)); }
     @Override public void onBackPressed() { if (web.canGoBack()) web.goBack(); else super.onBackPressed(); }
     @Override public void onSaveInstanceState(Bundle state) { super.onSaveInstanceState(state); web.saveState(state); }
     @Override public void onDestroy() { web.destroy(); super.onDestroy(); }
