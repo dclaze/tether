@@ -141,7 +141,7 @@ final class JoltView extends View {
         removeCallbacks(tick);
         if (awake && motionAllowed) {
             long phase = elapsed % 5400;
-            long delay = active || phase < 160 ? 33 : Math.max(33, 5400 - phase);
+            long delay = active || phase < 300 ? 33 : Math.max(33, 5400 - phase);
             postDelayed(tick, delay);
         }
     }

@@ -30,7 +30,7 @@ fn frame(t: f32, tilt_x: f32, tilt_y: f32, energy: f32) -> [f32; POINTS * 2 + 4]
     data[POINTS * 2] = (tilt_x * 0.018).clamp(-0.035, 0.035);
     data[POINTS * 2 + 1] = (tilt_y * 0.018).clamp(-0.028, 0.028);
     let blink_phase = t.rem_euclid(5.4);
-    data[POINTS * 2 + 2] = if blink_phase < 0.12 { 0.12 + 0.88 * ((blink_phase - 0.06).abs() / 0.06) } else { 1.0 };
+    data[POINTS * 2 + 2] = if blink_phase < 0.24 { 0.12 + 0.88 * ((blink_phase - 0.12).abs() / 0.12) } else { 1.0 };
     data[POINTS * 2 + 3] = 0.055 + energy * 0.018 * (0.5 + 0.5 * (t * 3.0).sin());
     data
 }
@@ -76,6 +76,16 @@ mod tests {
     #[test] fn still_shape_and_grains_are_deterministic() {
         assert_eq!(&frame(0.0, 0.0, 0.0, 0.0)[..POINTS * 2], &frame(2.0, 0.0, 0.0, 0.0)[..POINTS * 2]);
         assert_eq!(grains(), grains());
+    }
+    #[test] fn eyes_blink_and_gaze_follows_tilt() {
+        let start = frame(0.0, -1.0, 1.0, 0.0);
+        let closed = frame(0.12, 1.0, -1.0, 0.0);
+        let open = frame(0.24, 1.0, -1.0, 0.0);
+        assert!(start[POINTS * 2 + 2] > 0.99);
+        assert!(closed[POINTS * 2 + 2] < 0.13);
+        assert!(open[POINTS * 2 + 2] > 0.99);
+        assert!(start[POINTS * 2] < 0.0 && closed[POINTS * 2] > 0.0);
+        assert!(start[POINTS * 2 + 1] > 0.0 && closed[POINTS * 2 + 1] < 0.0);
     }
     #[test] fn cached_geometry_matches_direct_wave_calculation() {
         let t = 1.23;
