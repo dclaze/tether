@@ -1,0 +1,5 @@
+{
+  "name":"site-signal-relay","version":"0.1.0","type":"module","private":true,
+  "exports":{".":"./relay.mjs","./client":"./client.mjs","./sqlite":"./sqlite.mjs"},
+  "scripts":{"test":"node --test test.mjs","start":"node example.mjs"},"engines":{"node":">=22.13"}
+}
