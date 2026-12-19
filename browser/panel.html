@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Site Signal Relay • Control desk</title>
+<style>
+*{box-sizing:border-box} body{background:#eeeae2;color:#192a2c;font:16px/1.4 system-ui,sans-serif;margin:0}
+main{width:min(560px,100%);margin:8vh auto;padding:0 20px} h1{font-size:25px;letter-spacing:-1px;margin:0}
+header,form,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:9px}
+header{border-bottom:3px solid;padding-bottom:13px;margin-bottom:24px}small,output{font:600 12px/1.45 ui-monospace,monospace;letter-spacing:0.03em}output{display:block}
+section{border-top:1px solid #8e948f;margin-top:22px;padding-top:16px}
+button,input{font:inherit;color:inherit;border:1px solid #77817b;border-radius:5px;padding:10px 13px;background:#fff}
+#address{width:0;flex:1}button{cursor:pointer;font-weight:600}button:hover{box-shadow:0 2px 0 #192a2c}button:disabled{opacity:.5;cursor:default;box-shadow:none}
+button.primary{background:#13483f;color:white;border-color:#13483f}button#stop{color:white;background:#b32c16;border-color:#b32c16}
+label{display:block;margin:12px 0}input[type=checkbox]{width:17px;height:17px;vertical-align:middle;margin:0 6px 2px 0;accent-color:#13483f}
+p{margin:10px 0 14px}#site,#request{overflow-wrap:anywhere;white-space:pre-wrap}#site{font:700 18px/1.3 ui-monospace,monospace;margin:14px 0}
+#reviewBox{padding:14px;background:#fff3bd;border:1px solid #cca845}
+footer{color:#52625c;margin-top:22px;font-size:14px}#status{color:#13483f}[hidden]{display:none!important}
+</style></head><body><main>
+<header><h1>Site Signal Relay</h1><small>CONTROL DESK</small></header>
+<div id="pick">
+<label for="address">Open a site in a fresh browser window</label>
+<form><input id="address" type="text" placeholder="https://…" autocomplete="off" required><button id="open">Open</button></form>
+</div>
+<p id="site" dir="ltr">No site selected</p>
+<div id="grant">
+<p>Only share a page you trust with the agent that started this window. It can see control labels and page changes for ten minutes.</p>
+<label><input id="text" type="checkbox">Also share visible page text, including private details</label>
+<label><input id="review" type="checkbox" checked>Review every click, fill and scroll</label>
+<p id="warn" hidden>Without review, the agent may submit forms, make purchases or send messages on this site. Stop sharing before entering sensitive information.</p>
+<div class="row"><button id="watch" disabled>Watch only</button><button id="control" class="primary" disabled>Hand over control</button></div>
+</div>
+<div id="live" hidden>
+<div class="row"><output id="status" aria-live="polite"></output><button id="stop">Stop sharing</button></div>
+<p id="scope"></p>
+<section id="reviewBox" hidden>
+<small>REQUEST FROM THE CONNECTED AGENT</small>
+<p id="request" dir="auto"></p>
+<div class="row"><button id="deny">Deny</button><button class="primary" id="approve">Allow once</button></div>
+</section>
+</div>
+<footer><span id="info" role="status">Your agent has no access yet.</span></footer>
+</main>
+<script>
+const el=id=>document.getElementById(id)
+const send=async (operation,args={})=>{
+ try{await window.dispatchToDesk({operation,...args})}
+ catch{el('info').textContent='Unable to complete that request. Check the website and try again.'}
+}
+document.querySelector('form').onsubmit=e=>{e.preventDefault();send('open',{url:el('address').value})}
+el('review').onchange=()=>el('warn').hidden=el('review').checked
+for(const operation of ['watch','control','approve','deny','stop'])el(operation).onclick=()=>
+ send(operation,{text:el('text').checked,review:el('review').checked,origin:el('site').textContent,id:el('request').dataset.request})
+window.showDesk=s=>{
+ const active=Boolean(s.mode)
+ el('site').textContent=s.origin||'No site selected'
+ el('watch').disabled=el('control').disabled=!s.origin||s.loading
+ el('open').disabled=s.loading
+ el('pick').hidden=el('grant').hidden=active
+ el('live').hidden=!active
+ el('status').textContent=s.mode==='control'?'AGENT CONTROL':'WATCH ONLY'
+ el('scope').textContent=s.scope
+ el('info').textContent=s.info
+ el('request').textContent=s.request||''
+ el('request').dataset.request=s.id||''
+ el('reviewBox').hidden=!s.request
+}
+</script></body></html>

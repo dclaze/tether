@@ -1,5 +1,25 @@
 {
-  "name":"site-signal-relay","version":"0.1.0","type":"module","private":true,
-  "exports":{".":"./relay.mjs","./client":"./client.mjs","./sqlite":"./sqlite.mjs"},
-  "scripts":{"test":"node --test test.mjs","start":"node example.mjs"},"engines":{"node":">=22.13"}
+  "name": "site-signal-relay",
+  "version": "0.2.0",
+  "type": "module",
+  "private": true,
+  "exports": {
+    ".": "./relay.mjs",
+    "./client": "./client.mjs",
+    "./sqlite": "./sqlite.mjs"
+  },
+  "scripts": {
+    "test": "node --test test.mjs browser/*.test.mjs",
+    "start": "node example.mjs",
+    "mcp": "node browser/mcp.mjs",
+    "bundle": "sh browser/pack.sh"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "playwright-core": "1.60.0",
+    "zod": "4.6.7"
+  }
 }

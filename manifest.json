@@ -1,0 +1,53 @@
+{
+  "manifest_version": "0.3",
+  "name": "site-signal-relay",
+  "display_name": "Site Signal Relay",
+  "version": "0.2.0",
+  "description": "Hand a local agent one temporary Chrome window, with watch-only access, optional action review and a stop button.",
+  "author": {
+    "name": "Site Signal Relay contributors"
+  },
+  "homepage": "https://github.com/dclaze/site-signal-relay",
+  "server": {
+    "type": "node",
+    "entry_point": "browser/mcp.mjs",
+    "mcp_config": {
+      "command": "node",
+      "args": [
+        "${__dirname}/browser/mcp.mjs"
+      ]
+    }
+  },
+  "compatibility": {
+    "platforms": [
+      "darwin",
+      "win32",
+      "linux"
+    ],
+    "runtimes": {
+      "node": ">=22.13.0"
+    }
+  },
+  "tools": [
+    {
+      "name": "relay_open",
+      "description": "Open a fresh browser and user-only control panel."
+    },
+    {
+      "name": "relay_status",
+      "description": "Check the current permission."
+    },
+    {
+      "name": "relay_events",
+      "description": "Read changes and results since a cursor."
+    },
+    {
+      "name": "relay_act",
+      "description": "Request a click, fill or scroll."
+    },
+    {
+      "name": "relay_disconnect",
+      "description": "End access and close the browser."
+    }
+  ]
+}
