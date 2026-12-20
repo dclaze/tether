@@ -18,13 +18,13 @@ public final class AgentConnectionUiTest extends ActivityInstrumentationTestCase
             .edit().putBoolean("joltPromptShown", true).apply();
         MainActivity activity = getActivity();
         getInstrumentation().runOnMainSync(() -> {
-            Button button = findButton(activity.getWindow().getDecorView(), "Connect agent");
+            Button button = findButton(activity.getWindow().getDecorView(), "Connect assistant");
             assertNotNull(button);
             assertTrue(button.performClick());
         });
         for (int attempt = 0; attempt < 40; attempt++) {
             AccessibilityNodeInfo root = getInstrumentation().getUiAutomation().getRootInActiveWindow();
-            if (root != null && !root.findAccessibilityNodeInfosByText("Agent connection is not available in this build yet.").isEmpty()) return;
+            if (root != null && !root.findAccessibilityNodeInfosByText("Assistant connection is not available in this build yet.").isEmpty()) return;
             SystemClock.sleep(100);
         }
         fail("Missing unavailable-connection explanation");

@@ -54,6 +54,9 @@ public final class MainActivity extends Activity {
     private LinearLayout hero;
     private JoltSound joltSound;
     private Button connectAgent;
+    private TextView connectionNotice;
+    private AlertDialog agentMenu;
+    private boolean connectionClosed;
     private Button homeMenu;
     private TextView homeTitle;
     private boolean homeMode = true;
@@ -171,11 +174,11 @@ public final class MainActivity extends Activity {
         viewers.setVisibility(View.GONE);
         sharingBar.addView(viewers);
         agentStatus = new Button(this);
-        agentStatus.setText("Agent"); agentStatus.setAllCaps(false);
+        agentStatus.setText("Assistant"); agentStatus.setAllCaps(false);
         agentStatus.setTextColor(Color.rgb(66, 39, 83));
         agentStatus.setBackground(rounded(Color.rgb(222, 197, 235), 18));
         agentStatus.setOnClickListener(view -> showAgentMenu());
-        sharingBar.addView(agentStatus, new LinearLayout.LayoutParams(dp(88), dp(40)));
+        sharingBar.addView(agentStatus, new LinearLayout.LayoutParams(dp(104), dp(40)));
         Button shareButton = new Button(this);
         shareButton.setText("Share"); shareButton.setAllCaps(false);
         shareButton.setTextColor(Color.rgb(66, 39, 83));
@@ -206,11 +209,19 @@ public final class MainActivity extends Activity {
         homeJolt = new JoltView(this); homeJolt.setContentDescription("Jolt settings"); homeJolt.setOnClickListener(v -> showJoltSettings());
         hero.addView(homeJolt, new LinearLayout.LayoutParams(dp(132), dp(132)));
         root.addView(hero, new LinearLayout.LayoutParams(-1, dp(132)));
-        connectAgent = new Button(this); connectAgent.setText("Connect agent"); connectAgent.setTextSize(16); connectAgent.setAllCaps(false);
+        connectAgent = new Button(this); connectAgent.setText("Connect assistant"); connectAgent.setTextSize(16); connectAgent.setAllCaps(false);
         connectAgent.setTextColor(Color.WHITE); connectAgent.setBackground(rounded(Color.rgb(91, 56, 111), 24));
         connectAgent.setOnClickListener(v -> showAgentMenu());
-        LinearLayout.LayoutParams connectLayout = new LinearLayout.LayoutParams(dp(190), dp(48)); connectLayout.gravity = Gravity.CENTER_HORIZONTAL; connectLayout.setMargins(0, dp(4), 0, dp(4));
+        LinearLayout.LayoutParams connectLayout = new LinearLayout.LayoutParams(dp(232), dp(48)); connectLayout.gravity = Gravity.CENTER_HORIZONTAL; connectLayout.setMargins(0, dp(4), 0, dp(4));
         root.addView(connectAgent, connectLayout);
+        connectionNotice = new TextView(this);
+        connectionNotice.setTextSize(14);
+        connectionNotice.setTextColor(Color.rgb(66, 39, 83));
+        connectionNotice.setGravity(Gravity.CENTER);
+        connectionNotice.setText("Connection closed");
+        connectionNotice.setVisibility(View.GONE);
+        connectionNotice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        root.addView(connectionNotice, new LinearLayout.LayoutParams(-1, -2));
         web = new WebView(this);
         web.setBackgroundColor(Color.rgb(239, 224, 247));
         WebSettings settings = web.getSettings();
@@ -253,17 +264,20 @@ public final class MainActivity extends Activity {
         sharing = new SharedBrowsing(this, web, shareButton, viewers, pointers);
         agentListener = new AgentRendezvous.Listener() {
             @Override public void onState(String state) {
+                if (!state.equals(agentState)) {
+                    dismissAgentMenu();
+                    if ("stopped".equals(state) || "failed".equals(state)) connectionClosed = true;
+                    else connectionClosed = false;
+                }
                 agentState = state;
-                String label = state.endsWith(":session") ? "Agent full" : state.startsWith("connected:") ? "Agent on" : "pairing-revoking".equals(state) ? "Revoke pending" : state.startsWith("pairing-") ? "Agent paired" : "Agent";
-                agentStatus.setText(label);
-                connectAgent.setText(("stopped".equals(state) || "failed".equals(state)) ? "Connect agent" : label);
+                updateAgentConnectionAction();
                 if ("stopped".equals(state) || "failed".equals(state) || "pairing-waiting".equals(state) || "pairing-paused".equals(state) || "pairing-revoking".equals(state)) {
                     agentSessionEpoch++;
                     clearAgentMessage();
                     closeInteractiveContent();
                 }
                 if ("approval-pending".equals(state) && !foreground) JoltOverlayControl.showPrompt(MainActivity.this, JoltPrompt.CONNECTION_REVIEW);
-                if ("failed".equals(state) && foreground) Toast.makeText(MainActivity.this, "Agent connection failed", Toast.LENGTH_SHORT).show();
+                if ("failed".equals(state) && foreground) Toast.makeText(MainActivity.this, "Assistant connection failed", Toast.LENGTH_SHORT).show();
             }
             @Override public void onInviteReady() { if (foreground) showAgentMenu(); }
             @Override public void onPairingPermissions() { beginPairingPermissions(); }
@@ -537,11 +551,47 @@ public final class MainActivity extends Activity {
         address.clearFocus(); homeMode = false; updateMode(); web.loadUrl(url);
     }
 
+    private void updateAgentConnectionAction() {
+        String homeLabel;
+        String toolbarLabel;
+        switch (agentState) {
+            case "creating-room": homeLabel = "Preparing invitation…"; toolbarLabel = "Preparing"; break;
+            case "invite-ready": homeLabel = "Copy invitation"; toolbarLabel = "Invite"; break;
+            case "invite-copied": homeLabel = "Waiting for assistant"; toolbarLabel = "Waiting"; break;
+            case "approval-pending": homeLabel = "Review connection"; toolbarLabel = "Review"; break;
+            case "connecting": case "pairing-connecting": homeLabel = "Connecting assistant…"; toolbarLabel = "Connecting"; break;
+            case "pairing-waiting": homeLabel = "Assistant paired · waiting"; toolbarLabel = "Paired"; break;
+            case "pairing-paused": homeLabel = "Assistant pairing paused"; toolbarLabel = "Paused"; break;
+            case "pairing-revoking": homeLabel = "Revocation pending"; toolbarLabel = "Revoking"; break;
+            default:
+                boolean connected = agentState.startsWith("connected:");
+                homeLabel = connected ? "Assistant connected" : "Connect assistant";
+                toolbarLabel = connected ? "Connected" : "Assistant";
+        }
+        connectAgent.setText(homeLabel);
+        agentStatus.setText(toolbarLabel);
+        connectionNotice.setVisibility(homeMode && interactiveSurface == null && connectionClosed ? View.VISIBLE : View.GONE);
+    }
+
+    private void dismissAgentMenu() {
+        if (agentMenu != null) {
+            agentMenu.dismiss();
+            agentMenu = null;
+        }
+    }
+
     private void showAgentMenu() {
-        if (agent == null) return;
-        if ("invite-ready".equals(agentState)) {
-            new AlertDialog.Builder(this).setTitle("Connect agent")
-                .setMessage("Copy the private invitation and send it in a trusted conversation. The pasted invitation may be visible there. Return to Tether to approve the connection before the invitation expires.")
+        if (agent == null || !foreground) return;
+        if ("approval-pending".equals(agentState)) {
+            dismissAgentMenu();
+            agent.reviewPendingConnection();
+            return;
+        }
+        if (agentMenu != null && agentMenu.isShowing()) return;
+        if ("invite-ready".equals(agentState) || "invite-copied".equals(agentState)) {
+            boolean copied = "invite-copied".equals(agentState);
+            agentMenu = new AlertDialog.Builder(this).setTitle(copied ? "Waiting for assistant" : "Invite assistant")
+                .setMessage(copied ? "Invitation copied. Send it in your trusted conversation, then return here to approve the connection before it expires." : "Copy the private invitation and send it in a trusted conversation. The pasted invitation may be visible there. Return to Tether to approve the connection before the invitation expires.")
                 .setNegativeButton("Cancel connection", (dialog, which) -> agent.stopByOwner())
                 .setNeutralButton("Jolt settings", (dialog, which) -> new Handler(Looper.getMainLooper()).post(this::agentJoltSettings))
                 .setPositiveButton("Copy invitation", (dialog, which) -> {
@@ -551,7 +601,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if ("pairing-revoking".equals(agentState)) {
-            new AlertDialog.Builder(this).setTitle("Pairing revocation pending")
+            agentMenu = new AlertDialog.Builder(this).setTitle("Pairing revocation pending")
                 .setMessage(agent.revocationUnresolved() ? "Local agent access ended. The revocation credential could not be saved. Server revocation remains unconfirmed; revoke from the paired machine if needed."
                     : "Local agent access ended. Tether will retry server revocation when connected.")
                 .setNegativeButton("Done", null)
@@ -559,13 +609,14 @@ public final class MainActivity extends Activity {
             return;
         }
         if (!"stopped".equals(agentState) && !"failed".equals(agentState)) {
-            new AlertDialog.Builder(this).setTitle("Agent connection")
+            agentMenu = new AlertDialog.Builder(this).setTitle("Assistant connection")
                 .setMessage(agentState.startsWith("connected:")
                     ? (agentState.endsWith(":session") ? "Session control granted. " : "Agent connected. ")
                         + (agent.hasPairing() ? "Paired until revoked. Leaving Tether pauses page control. Disconnect revokes pairing."
                             : agent.backgroundAllowed() ? "Leaving Tether pauses page control; approved Jolt attention stays connected. Disconnect ends access." : "Leaving Tether or choosing Disconnect ends access.")
                     : agent.hasPairing() ? "Paired with the approved agent. Reconnecting when available. Disconnect revokes pairing."
-                    : "Waiting for the agent. You will be asked to approve the connection.")
+                    : "creating-room".equals(agentState) ? "Preparing a private invitation."
+                    : "Establishing the approved connection.")
                 .setNeutralButton("Jolt settings", (dialog, which) -> new Handler(Looper.getMainLooper()).post(this::agentJoltSettings))
                 .setNegativeButton("Keep", null).setPositiveButton("Disconnect", (dialog, which) -> agent.stopByOwner()).show();
             return;
@@ -579,11 +630,11 @@ public final class MainActivity extends Activity {
             return;
         }
         if (BuildConfig.AGENT_SIGNALING_ORIGIN.isEmpty()) {
-            new AlertDialog.Builder(this).setMessage("Agent connection is not available in this build yet.").setPositiveButton("OK", null).show();
+            new AlertDialog.Builder(this).setMessage("Assistant connection is not available in this build yet.").setPositiveButton("OK", null).show();
             return;
         }
         if (!agent.start(BuildConfig.AGENT_SIGNALING_ORIGIN, BuildConfig.AGENT_STUN_SERVER.isEmpty() ? null : BuildConfig.AGENT_STUN_SERVER))
-            Toast.makeText(this, "Agent connection is unavailable", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Assistant connection is unavailable", Toast.LENGTH_SHORT).show();
     }
 
     private void goBack() {
@@ -605,6 +656,7 @@ public final class MainActivity extends Activity {
         agentStatus.setVisibility(visible ? View.GONE : View.VISIBLE);
         hero.setVisibility(visibility);
         connectAgent.setVisibility(visibility);
+        connectionNotice.setVisibility(visible && connectionClosed ? View.VISIBLE : View.GONE);
         homeJolt.setAwake(visible);
     }
     private boolean sendGuestChoice(String participantId, String name, String option) {
@@ -772,7 +824,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    @Override protected void onPause() { foreground = false; if (agent != null) agent.detach(this); if (sharing != null) sharing.stop(); if (directViewer != null) directViewer.onBackground(); if (joltButton != null) joltButton.setAwake(false); if (homeJolt != null) homeJolt.setAwake(false); super.onPause(); }
+    @Override protected void onPause() { foreground = false; dismissAgentMenu(); if (agent != null) agent.detach(this); if (sharing != null) sharing.stop(); if (directViewer != null) directViewer.onBackground(); if (joltButton != null) joltButton.setAwake(false); if (homeJolt != null) homeJolt.setAwake(false); super.onPause(); }
     private void startJolt() { startForegroundService(new Intent(this, JoltService.class)); }
     private void setJoltActive(boolean active) {
         joltActive = active;
