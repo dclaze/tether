@@ -1,6 +1,7 @@
 import * as dynamo from '@aws-sdk/client-dynamodb';
 import worker from '../rendezvous.mjs';
 import { createDynamoD1 } from './dynamo-store.mjs';
+import { appLinkResponse } from './app-links.mjs';
 
 const client = new dynamo.DynamoDBClient({});
 const DB = createDynamoD1({ client, commands: dynamo, table: process.env.TETHER_TABLE });
@@ -16,6 +17,8 @@ export function createHandler(runtime, viewerShell = null) {
     if (event.version !== '2.0' || !http?.sourceIp || !http?.method || !event.requestContext?.domainName) {
       return { statusCode: 400, body: '{"error":"Invalid gateway request"}' };
     }
+    const staticAppLink = appLinkResponse(event.rawPath, http.method.toUpperCase(), event.rawQueryString);
+    if (staticAppLink) return staticAppLink;
     // Static, generic shell. No invitation, identity, room or database lookup.
     if (viewerShell && event.rawPath === '/viewer') {
       const method = http.method.toUpperCase();
