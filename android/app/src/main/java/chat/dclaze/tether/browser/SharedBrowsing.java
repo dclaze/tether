@@ -99,6 +99,10 @@ final class SharedBrowsing {
         }
     }
 
+    void connectAgent() {
+        menu();
+    }
+
     private void start(String raw) {
         final String base;
         try {

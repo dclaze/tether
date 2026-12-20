@@ -1,0 +1,367 @@
+package chat.dclaze.tether.browser;
+
+import android.app.Instrumentation;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.ClipDescription;
+import android.os.SystemClock;
+import android.test.ActivityInstrumentationTestCase2;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebView;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.lang.reflect.Field;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.security.KeyStore;
+import java.security.cert.CertificateFactory;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocketFactory;
+import javax.net.ssl.TrustManagerFactory;
+import org.json.JSONObject;
+
+@SuppressWarnings("deprecation")
+public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTestCase2<MainActivity> {
+    private static final String ORIGIN = "https://localhost:28765/teststage";
+    private final BlockingQueue<String> remote = new LinkedBlockingQueue<>();
+
+    public AgentConnectionEndToEndTest() { super(MainActivity.class); }
+
+    public void testAppInvitationApprovalAndOpenUiRoundTrip() throws Exception {
+        if (!ORIGIN.equals(BuildConfig.AGENT_SIGNALING_ORIGIN)) return;
+        SSLSocketFactory previous = HttpsURLConnection.getDefaultSSLSocketFactory();
+        MainActivity activity = null;
+        WebView guest = null;
+        try {
+            trustFixtureCertificate();
+            Context app = getInstrumentation().getTargetContext();
+            app.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
+                .putBoolean("joltPromptShown", true).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
+            activity = getActivity();
+            MainActivity target = activity;
+            Instrumentation instrumentation = getInstrumentation();
+            instrumentation.runOnMainSync(() -> {
+                Button button = findButton(target.getWindow().getDecorView(), "Connect agent");
+                assertNotNull(button);
+                assertTrue(button.performClick());
+            });
+            ClipboardManager clipboard = (ClipboardManager) app.getSystemService(Context.CLIPBOARD_SERVICE);
+            instrumentation.runOnMainSync(clipboard::clearPrimaryClip);
+            click("Copy invitation");
+            for (int attempt = 0; attempt < 50 && !clipboard.hasPrimaryClip(); attempt++) SystemClock.sleep(100);
+            assertTrue("Invitation was not copied", clipboard.hasPrimaryClip());
+            assertTrue(clipboard.getPrimaryClipDescription().getExtras().getBoolean(ClipDescription.EXTRA_IS_SENSITIVE));
+            JSONObject invitation = new JSONObject(clipboard.getPrimaryClip().getItemAt(0).getText().toString());
+            assertEquals(ORIGIN, invitation.getString("origin"));
+            String id = invitation.getString("id"), key = invitation.getString("key");
+            long expires = invitation.getLong("expiresAt");
+            String peerToken = call("POST", "/v1/rooms/" + id + "/join", invitation.getString("inviteToken"), new JSONObject()).getString("peerToken");
+            click("Allow");
+            JSONObject message = null;
+            long timeout = SystemClock.elapsedRealtime() + 20000;
+            while (SystemClock.elapsedRealtime() < timeout && message == null) {
+                JSONObject state = call("GET", "/v1/rooms/" + id + "/state?after=0", peerToken, null);
+                if (state.getJSONArray("messages").length() > 0) message = state.getJSONArray("messages").getJSONObject(0);
+                else SystemClock.sleep(250);
+            }
+            assertNotNull("Approved agent must receive an offer", message);
+            String offer = AgentSignalCrypto.open(key, id, expires, "offer", message.getString("iv"), message.getString("ciphertext"));
+            AtomicReference<WebView> guestRef = new AtomicReference<>();
+            instrumentation.runOnMainSync(() -> {
+                WebView view = new WebView(target);
+                view.getSettings().setJavaScriptEnabled(true);
+                view.addJavascriptInterface(new Object() { @JavascriptInterface public void message(String value) { remote.add(value); } }, "fixtureNative");
+                view.loadDataWithBaseURL("https://fixture.invalid/", "<html><body>fixture</body></html>", "text/html", "UTF-8", null);
+                view.setAlpha(0f);
+                target.addContentView(view, new FrameLayout.LayoutParams(1, 1));
+                guestRef.set(view);
+            });
+            guest = guestRef.get();
+            SystemClock.sleep(1000);
+            WebView remoteWeb = guest;
+            String code = "(async()=>{const o=" + offer + ";const p=new RTCPeerConnection({iceServers:[]});window.testPeer=p;p.ondatachannel=e=>{window.testChannel=e.channel;e.channel.onopen=()=>fixtureNative.message('open');e.channel.onmessage=m=>fixtureNative.message(m.data)};await p.setRemoteDescription({type:'offer',sdp:o.sdp});await p.setLocalDescription(await p.createAnswer());if(p.iceGatheringState!=='complete')await new Promise(r=>p.addEventListener('icegatheringstatechange',()=>{if(p.iceGatheringState==='complete')r()}));fixtureNative.message(JSON.stringify({version:1,type:'answer',session:o.session,expires:o.expires,sdp:p.localDescription.sdp}))})().catch(()=>fixtureNative.message('error'))";
+            instrumentation.runOnMainSync(() -> remoteWeb.evaluateJavascript(code, null));
+            String answer = awaitRemote("{", 15000);
+            AgentSignalCrypto.Sealed sealed = AgentSignalCrypto.seal(key, id, expires, "answer", answer);
+            call("POST", "/v1/rooms/" + id + "/messages", peerToken, new JSONObject().put("type", "answer").put("iv", sealed.iv).put("ciphertext", sealed.ciphertext));
+            assertEquals("open", awaitRemote("open", 15000));
+            waitForAgentConnected(target);
+            Field browserField = MainActivity.class.getDeclaredField("web");
+            browserField.setAccessible(true);
+            WebView browser = (WebView) browserField.get(target);
+            instrumentation.runOnMainSync(() -> browser.loadDataWithBaseURL("https://fixture.invalid/", "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'><style>html,body{height:100%;margin:0}button{width:100%;height:100%}</style></head><body><button onclick=\"document.title='tapped'\">Test control</button></body></html>", "text/html", "UTF-8", null));
+            for (int attempt = 0; attempt < 80 && !evaluate(browser, "document.body?.innerText").contains("Test control"); attempt++) SystemClock.sleep(100);
+            assertTrue("Fixture page must render", evaluate(browser, "document.body.innerText").contains("Test control"));
+            JSONObject viewRequest = new JSONObject().put("type", "view").put("id", "app-view");
+            instrumentation.runOnMainSync(() -> remoteWeb.evaluateJavascript("window.testChannel.send(" + JSONObject.quote(viewRequest.toString()) + ")", null));
+            click("Allow once");
+            JSONObject viewResult = new JSONObject(awaitRemote("{", 10000));
+            assertTrue("Browser view must be approved", viewResult.getBoolean("allowed"));
+            assertTrue(viewResult.getJSONObject("data").getString("image").startsWith("data:image/jpeg;base64,"));
+            SystemClock.sleep(900);
+            JSONObject tapRequest = new JSONObject().put("type", "tap").put("id", "app-tap").put("frame", viewResult.getJSONObject("data").getString("frame")).put("x", 0.5).put("y", 0.5);
+            instrumentation.runOnMainSync(() -> remoteWeb.evaluateJavascript("window.testChannel.send(" + JSONObject.quote(tapRequest.toString()) + ")", null));
+            click("Allow once");
+            assertTrue("Browser tap must be approved", new JSONObject(awaitRemote("{", 10000)).getBoolean("allowed"));
+            for (int attempt = 0; attempt < 50 && !evaluate(browser, "document.title").contains("tapped"); attempt++) SystemClock.sleep(100);
+            assertTrue("Approved tap must activate the page", evaluate(browser, "document.title").contains("tapped"));
+            SystemClock.sleep(900);
+            JSONObject request = new JSONObject().put("type", "present_openui").put("id", "app-ui")
+                .put("source", "root = Card([text, buttons])\ntext = TextContent(\"Review the route\")\nbuttons = Buttons([button])\nbutton = Button(\"Explain\", @ToAssistant(\"Explain the route\"))");
+            instrumentation.runOnMainSync(() -> remoteWeb.evaluateJavascript("window.testChannel.send(" + JSONObject.quote(request.toString()) + ")", null));
+            click("Allow once");
+            assertTrue(new JSONObject(awaitRemote("{", 10000)).getBoolean("allowed"));
+            Field field = MainActivity.class.getDeclaredField("interactiveRenderer");
+            field.setAccessible(true);
+            TetherOpenUI renderer = (TetherOpenUI) field.get(target);
+            assertNotNull(renderer);
+            AtomicReference<WebView> renderedRef = new AtomicReference<>();
+            instrumentation.runOnMainSync(() -> renderedRef.set((WebView) renderer.getView()));
+            WebView rendered = renderedRef.get();
+            String visible = "";
+            for (int attempt = 0; attempt < 80; attempt++) {
+                visible = evaluate(rendered, "document.body.innerText");
+                if (visible.contains("Review the route") && visible.contains("Explain")) break;
+                SystemClock.sleep(100);
+            }
+            assertTrue("OpenUI must actually render", visible.contains("Review the route") && visible.contains("Explain"));
+            String rectangle = evaluate(rendered, "JSON.stringify((()=>{let b=[...document.querySelectorAll('button')].find(v=>v.innerText.trim()==='Explain');b.scrollIntoView({block:'center'});let r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,width:window.innerWidth}})())");
+            JSONObject bounds = new JSONObject(new org.json.JSONArray("[" + rectangle + "]").getString(0));
+            int[] location = new int[2];
+            int[] size = new int[2];
+            instrumentation.runOnMainSync(() -> { rendered.getLocationOnScreen(location); size[0] = rendered.getWidth(); size[1] = rendered.getHeight(); });
+            double scale = size[0] / bounds.getDouble("width");
+            float tapX = location[0] + (float) (bounds.getDouble("x") * scale);
+            float tapY = location[1] + (float) (bounds.getDouble("y") * scale);
+            assertTrue("Button outside WebView: location=" + location[0] + "," + location[1] + " size=" + size[0] + "x" + size[1] + " bounds=" + bounds, tapX >= location[0] && tapX < location[0] + size[0] && tapY >= location[1] && tapY < location[1] + size[1]);
+            evaluate(rendered, "window.testLastClick=null;document.addEventListener('click',e=>window.testLastClick={trusted:e.isTrusted,text:e.target.innerText},true);true");
+            long now = SystemClock.uptimeMillis();
+            MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, tapX, tapY, 0);
+            MotionEvent up = MotionEvent.obtain(now, now + 50, MotionEvent.ACTION_UP, tapX, tapY, 0);
+            instrumentation.sendPointerSync(down); SystemClock.sleep(60); instrumentation.sendPointerSync(up);
+            down.recycle(); up.recycle();
+            SystemClock.sleep(500);
+            String lastClick = evaluate(rendered, "JSON.stringify(window.testLastClick)");
+            assertTrue("Expected a trusted button click at " + tapX + "," + tapY + "; location=" + location[0] + "," + location[1] + " size=" + size[0] + "x" + size[1] + " bounds=" + bounds + " observed=" + lastClick, lastClick.contains("Explain") && lastClick.contains("true"));
+            click("Send");
+            JSONObject suggestion = new JSONObject(awaitRemote("{", 10000));
+            assertEquals("suggestion", suggestion.getString("type"));
+            assertEquals("Explain the route", suggestion.getString("text"));
+        } finally {
+            HttpsURLConnection.setDefaultSSLSocketFactory(previous);
+            WebView view = guest;
+            if (view != null) getInstrumentation().runOnMainSync(() -> {
+                if (view.getParent() instanceof ViewGroup) ((ViewGroup) view.getParent()).removeView(view);
+                view.destroy();
+            });
+        }
+    }
+
+    public void testExternalMcpControlsBrowser() throws Exception {
+        if (!ORIGIN.equals(BuildConfig.AGENT_SIGNALING_ORIGIN)) return;
+        SSLSocketFactory previous = HttpsURLConnection.getDefaultSSLSocketFactory();
+        Context app = getInstrumentation().getTargetContext();
+        java.io.File invite = new java.io.File(app.getFilesDir(), "mcp-fixture-invitation.json");
+        java.io.File pending = new java.io.File(app.getFilesDir(), "mcp-fixture-invitation.tmp");
+        java.io.File ready = new java.io.File(app.getFilesDir(), "mcp-fixture-ready");
+        java.io.File complete = new java.io.File(app.getFilesDir(), "mcp-fixture-complete");
+        invite.delete(); pending.delete(); ready.delete(); complete.delete();
+        try {
+            trustFixtureCertificate();
+            app.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
+                .putBoolean("joltPromptShown", true).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
+            MainActivity activity = getActivity();
+            Instrumentation instrumentation = getInstrumentation();
+            instrumentation.runOnMainSync(() -> {
+                Button button = findButton(activity.getWindow().getDecorView(), "Connect agent");
+                assertNotNull(button);
+                assertTrue(button.performClick());
+            });
+            ClipboardManager clipboard = (ClipboardManager) app.getSystemService(Context.CLIPBOARD_SERVICE);
+            instrumentation.runOnMainSync(clipboard::clearPrimaryClip);
+            click("Copy invitation");
+            for (int attempt = 0; attempt < 50 && !clipboard.hasPrimaryClip(); attempt++) SystemClock.sleep(100);
+            assertTrue("Invitation was not copied", clipboard.hasPrimaryClip());
+            try (java.io.FileOutputStream output = new java.io.FileOutputStream(pending)) {
+                output.write(clipboard.getPrimaryClip().getItemAt(0).getText().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            assertTrue("Invitation must be published atomically", pending.renameTo(invite));
+            click("Allow");
+            waitForAgentConnected(activity);
+            Field browserField = MainActivity.class.getDeclaredField("web");
+            browserField.setAccessible(true);
+            WebView browser = (WebView) browserField.get(activity);
+            instrumentation.runOnMainSync(() -> {
+                browser.setWebViewClient(new android.webkit.WebViewClient() {
+                    @Override public android.webkit.WebResourceResponse shouldInterceptRequest(WebView view, android.webkit.WebResourceRequest request) {
+                        if ("https://fixture.invalid/next".equals(request.getUrl().toString())) {
+                            return new android.webkit.WebResourceResponse("text/html", "UTF-8", new java.io.ByteArrayInputStream("<html><head><meta name='viewport' content='width=device-width,initial-scale=1'><title>navigated</title><style>html,body,form{height:100%;margin:0}input{width:100%;height:100%}</style></head><body><form onsubmit=\"document.title='submitted';return false\"><input id='query' type='text'></form></body></html>".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                        }
+                        return null;
+                    }
+                });
+                browser.loadDataWithBaseURL("https://fixture.invalid/", "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'><style>html,body{height:100%;margin:0}button{width:100%;height:100%}</style></head><body><button onclick=\"document.title='tapped'\">Test control</button><div style='height:3000px'>More content</div></body></html>", "text/html", "UTF-8", null);
+            });
+            for (int attempt = 0; attempt < 80 && !evaluate(browser, "document.body?.innerText").contains("Test control"); attempt++) SystemClock.sleep(100);
+            assertTrue("Fixture page must render", evaluate(browser, "document.body.innerText").contains("Test control"));
+            assertTrue(ready.createNewFile());
+            click("Allow once");
+            SystemClock.sleep(500);
+            click("Allow once");
+            for (int attempt = 0; attempt < 50 && !evaluate(browser, "document.title").contains("tapped"); attempt++) SystemClock.sleep(100);
+            assertTrue("MCP tap must activate the page", evaluate(browser, "document.title").contains("tapped"));
+            SystemClock.sleep(500);
+            click("Allow once");
+            SystemClock.sleep(500);
+            click("Allow once");
+            java.util.concurrent.atomic.AtomicInteger scrollPosition = new java.util.concurrent.atomic.AtomicInteger();
+            for (int attempt = 0; attempt < 50 && scrollPosition.get() == 0; attempt++) {
+                instrumentation.runOnMainSync(() -> scrollPosition.set(browser.getScrollY()));
+                if (scrollPosition.get() == 0) SystemClock.sleep(100);
+            }
+            assertTrue("MCP scroll must move the page", scrollPosition.get() > 0);
+            SystemClock.sleep(500);
+            click("Allow once");
+            for (int attempt = 0; attempt < 50 && !evaluate(browser, "document.title").contains("navigated"); attempt++) SystemClock.sleep(100);
+            assertTrue("MCP navigation must load the target", evaluate(browser, "document.title").contains("navigated"));
+            SystemClock.sleep(500);
+            click("Allow once");
+            SystemClock.sleep(500);
+            click("Allow once");
+            for (int attempt = 0; attempt < 50 && !evaluate(browser, "document.activeElement?.id").contains("query"); attempt++) SystemClock.sleep(100);
+            assertTrue("MCP tap must focus the text field", evaluate(browser, "document.activeElement?.id").contains("query"));
+            SystemClock.sleep(500);
+            click("Allow once");
+            SystemClock.sleep(500);
+            click("Allow once");
+            for (int attempt = 0; attempt < 50 && !evaluate(browser, "document.getElementById('query').value").contains("hello tether"); attempt++) SystemClock.sleep(100);
+            assertTrue("MCP text entry must reach the field", evaluate(browser, "document.getElementById('query').value").contains("hello tether"));
+            SystemClock.sleep(500);
+            click("Allow once");
+            SystemClock.sleep(500);
+            click("Allow once");
+            for (int attempt = 0; attempt < 50 && !evaluate(browser, "document.getElementById('query').value").equals("\"hello tethe\""); attempt++) SystemClock.sleep(100);
+            assertEquals("MCP Backspace must edit the field", "\"hello tethe\"", evaluate(browser, "document.getElementById('query').value"));
+            SystemClock.sleep(500);
+            click("Allow once");
+            SystemClock.sleep(500);
+            click("Allow once");
+            for (int attempt = 0; attempt < 50 && !evaluate(browser, "document.title").contains("submitted"); attempt++) SystemClock.sleep(100);
+            assertTrue("MCP Enter must submit the form", evaluate(browser, "document.title").contains("submitted"));
+            SystemClock.sleep(500);
+            click("Allow once");
+            Field rendererField = MainActivity.class.getDeclaredField("interactiveRenderer");
+            rendererField.setAccessible(true);
+            TetherOpenUI renderer = null;
+            for (int attempt = 0; attempt < 50 && renderer == null; attempt++) {
+                AtomicReference<TetherOpenUI> current = new AtomicReference<>();
+                instrumentation.runOnMainSync(() -> {
+                    try { current.set((TetherOpenUI) rendererField.get(activity)); }
+                    catch (IllegalAccessException error) { throw new AssertionError(error); }
+                });
+                renderer = current.get();
+                if (renderer == null) SystemClock.sleep(100);
+            }
+            assertNotNull(renderer);
+            TetherOpenUI rendered = renderer;
+            AtomicReference<WebView> view = new AtomicReference<>();
+            instrumentation.runOnMainSync(() -> view.set((WebView) rendered.getView()));
+            for (int attempt = 0; attempt < 80 && !evaluate(view.get(), "document.body?.innerText").contains("MCP fixture"); attempt++) SystemClock.sleep(100);
+            assertTrue("MCP OpenUI must render", evaluate(view.get(), "document.body.innerText").contains("MCP fixture"));
+            assertTrue(complete.createNewFile());
+            SystemClock.sleep(1500);
+        } finally {
+            HttpsURLConnection.setDefaultSSLSocketFactory(previous);
+            invite.delete(); pending.delete(); ready.delete(); complete.delete();
+        }
+    }
+
+    private void trustFixtureCertificate() throws Exception {
+        KeyStore keys = KeyStore.getInstance(KeyStore.getDefaultType());
+        keys.load(null, null);
+        try (InputStream input = getInstrumentation().getContext().getAssets().open("tether_fixture_ca.pem")) {
+            keys.setCertificateEntry("fixture", CertificateFactory.getInstance("X.509").generateCertificate(input));
+        }
+        TrustManagerFactory managers = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        managers.init(keys);
+        SSLContext context = SSLContext.getInstance("TLS");
+        context.init(null, managers.getTrustManagers(), null);
+        HttpsURLConnection.setDefaultSSLSocketFactory(context.getSocketFactory());
+    }
+
+    private static JSONObject call(String method, String path, String token, JSONObject body) throws Exception {
+        HttpURLConnection connection = (HttpURLConnection) new URL(ORIGIN + path).openConnection();
+        connection.setRequestMethod(method); connection.setConnectTimeout(5000); connection.setReadTimeout(5000);
+        if (token != null) connection.setRequestProperty("Authorization", "Bearer " + token);
+        if (body != null) {
+            connection.setDoOutput(true); connection.setRequestProperty("Content-Type", "application/json");
+            try (java.io.OutputStream output = connection.getOutputStream()) { output.write(body.toString().getBytes("UTF-8")); }
+        }
+        try (InputStream input = connection.getInputStream(); ByteArrayOutputStream result = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[4096]; int count;
+            while ((count = input.read(buffer)) != -1) result.write(buffer, 0, count);
+            return new JSONObject(result.toString("UTF-8"));
+        } finally { connection.disconnect(); }
+    }
+
+    private void click(String text) throws Exception {
+        for (int attempt = 0; attempt < 160; attempt++) {
+            AccessibilityNodeInfo root = getInstrumentation().getUiAutomation().getRootInActiveWindow();
+            if (root != null) for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByText(text))
+                if (node.getText() != null && text.equalsIgnoreCase(node.getText().toString()) && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return;
+            SystemClock.sleep(100);
+        }
+        throw new AssertionError("Could not click " + text);
+    }
+
+    private void waitForAgentConnected(MainActivity activity) throws Exception {
+        for (int attempt = 0; attempt < 320; attempt++) {
+            AtomicReference<Button> button = new AtomicReference<>();
+            getInstrumentation().runOnMainSync(() -> button.set(findButton(activity.getWindow().getDecorView(), "Agent on")));
+            if (button.get() != null) return;
+            SystemClock.sleep(100);
+        }
+        throw new AssertionError("Agent connection state was not displayed");
+    }
+
+    private String awaitRemote(String prefix, long timeout) throws Exception {
+        long deadline = SystemClock.elapsedRealtime() + timeout;
+        while (SystemClock.elapsedRealtime() < deadline) {
+            String value = remote.poll(200, TimeUnit.MILLISECONDS);
+            if (value != null && value.startsWith(prefix)) return value;
+        }
+        throw new AssertionError("Missing remote event " + prefix);
+    }
+
+    private String evaluate(WebView view, String script) throws Exception {
+        CountDownLatch done = new CountDownLatch(1);
+        AtomicReference<String> result = new AtomicReference<>();
+        getInstrumentation().runOnMainSync(() -> view.evaluateJavascript(script, value -> { result.set(value); done.countDown(); }));
+        assertTrue("JavaScript evaluation timed out", done.await(5, TimeUnit.SECONDS));
+        return result.get();
+    }
+
+    private static Button findButton(View view, String label) {
+        if (view instanceof Button && label.contentEquals(((Button) view).getText())) return (Button) view;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int index = 0; index < group.getChildCount(); index++) {
+                Button result = findButton(group.getChildAt(index), label);
+                if (result != null) return result;
+            }
+        }
+        return null;
+    }
+}

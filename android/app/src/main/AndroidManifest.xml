@@ -3,8 +3,13 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <permission android:name="chat.dclaze.tether.browser.INTERNAL_STATE" android:protectionLevel="signature" />
+    <uses-permission android:name="chat.dclaze.tether.browser.INTERNAL_STATE" />
     <application android:icon="@drawable/ic_jolt" android:label="tether" android:theme="@style/AppTheme"
         android:allowBackup="false" android:usesCleartextTraffic="${shareFixtureCleartext}">
+        <provider android:name=".TetherUpdateProvider" android:authorities="${applicationId}.updates"
+            android:exported="false" android:grantUriPermissions="true" />
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

@@ -4,6 +4,9 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.IntentFilter;
 import android.graphics.Color;
 import android.content.res.ColorStateList;
 import android.graphics.drawable.GradientDrawable;
@@ -50,8 +53,22 @@ public final class MainActivity extends Activity {
     private LinearLayout soundControls;
     private JoltSound joltSound;
     private Button homeAction;
+    private Button connectAgent;
+    private Button agentStatus;
+    private AgentRendezvous agent;
+    private String agentState = "stopped";
+    private Button checkUpdates;
     private boolean foreground;
+    private boolean joltActive;
+    private final BroadcastReceiver joltState = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (JoltService.STATE_CHANGED.equals(intent.getAction())) setJoltActive(intent.getBooleanExtra("active", false));
+        }
+    };
     private SharedBrowsing sharing;
+    private FrameLayout browserSurface;
+    private LinearLayout interactiveSurface;
+    private TetherOpenUI interactiveRenderer;
     private static final String RADIO_ORIGIN = "https://radio-club-study-2026.dclaze.chatgpt.site";
 
     @Override public void onCreate(Bundle state) {
@@ -114,6 +131,12 @@ public final class MainActivity extends Activity {
         viewers.setGravity(Gravity.CENTER_VERTICAL);
         viewers.setVisibility(View.GONE);
         sharingBar.addView(viewers);
+        agentStatus = new Button(this);
+        agentStatus.setText("Agent"); agentStatus.setAllCaps(false);
+        agentStatus.setTextColor(Color.rgb(66, 39, 83));
+        agentStatus.setBackground(rounded(Color.rgb(222, 197, 235), 18));
+        agentStatus.setOnClickListener(view -> showAgentMenu());
+        sharingBar.addView(agentStatus, new LinearLayout.LayoutParams(dp(88), dp(40)));
         Button shareButton = new Button(this);
         shareButton.setText("Share"); shareButton.setAllCaps(false);
         shareButton.setTextColor(Color.rgb(66, 39, 83));
@@ -149,10 +172,19 @@ public final class MainActivity extends Activity {
             }
         });
         soundControls.addView(soundToggle); soundControls.addView(soundPreview); root.addView(soundControls);
+        connectAgent = new Button(this); connectAgent.setText("Connect agent"); connectAgent.setTextSize(16); connectAgent.setAllCaps(false);
+        connectAgent.setTextColor(Color.WHITE); connectAgent.setBackground(rounded(Color.rgb(91, 56, 111), 24));
+        connectAgent.setOnClickListener(v -> showAgentMenu());
+        LinearLayout.LayoutParams connectLayout = new LinearLayout.LayoutParams(dp(190), dp(48)); connectLayout.gravity = Gravity.CENTER_HORIZONTAL; connectLayout.setMargins(0, dp(4), 0, dp(4));
+        root.addView(connectAgent, connectLayout);
         homeAction = new Button(this); homeAction.setText("Make Jolt float"); homeAction.setTextSize(16); homeAction.setAllCaps(false);
         homeAction.setTextColor(Color.rgb(82, 48, 97)); homeAction.setBackground(rounded(Color.rgb(222, 197, 235), 24)); homeAction.setOnClickListener(v -> requestJolt());
         LinearLayout.LayoutParams homeActionLayout = new LinearLayout.LayoutParams(dp(190), dp(48)); homeActionLayout.gravity = Gravity.CENTER_HORIZONTAL; homeActionLayout.setMargins(0, dp(4), 0, dp(4));
         root.addView(homeAction, homeActionLayout);
+        checkUpdates = new Button(this); checkUpdates.setText("Check for updates"); checkUpdates.setAllCaps(false);
+        checkUpdates.setOnClickListener(view -> TetherUpdates.check(this));
+        LinearLayout.LayoutParams updateLayout = new LinearLayout.LayoutParams(dp(190), dp(48)); updateLayout.gravity = Gravity.CENTER_HORIZONTAL;
+        root.addView(checkUpdates, updateLayout);
         web = new WebView(this);
         web.setBackgroundColor(Color.rgb(239, 224, 247));
         WebSettings settings = web.getSettings();
@@ -175,7 +207,7 @@ public final class MainActivity extends Activity {
             @Override public void onPageFinished(WebView view, String url) {
                 if (sharing != null) sharing.pageChanged();
                 boolean isHome = url != null && url.startsWith("https://tether.invalid/");
-                hero.setVisibility(isHome ? View.VISIBLE : View.GONE); homeAction.setVisibility(isHome ? View.VISIBLE : View.GONE); soundControls.setVisibility(isHome ? View.VISIBLE : View.GONE); homeJolt.setAwake(isHome);
+                setHomeControlsVisible(isHome && interactiveSurface == null);
                 if (url != null && !isHome) address.setText(url);
             }
         });
@@ -185,14 +217,32 @@ public final class MainActivity extends Activity {
                 progress.setVisibility(value >= 100 ? View.GONE : View.VISIBLE);
             }
         });
-        FrameLayout browserSurface = new FrameLayout(this);
+        browserSurface = new FrameLayout(this);
         browserSurface.addView(web, new FrameLayout.LayoutParams(-1, -1));
         SharedBrowsing.PointerOverlay pointers = new SharedBrowsing.PointerOverlay(this);
         browserSurface.addView(pointers, new FrameLayout.LayoutParams(-1, -1));
         root.addView(browserSurface, new LinearLayout.LayoutParams(-1, 0, 1));
         sharing = new SharedBrowsing(this, web, shareButton, viewers, pointers);
+        agent = new AgentRendezvous(this, web, new AgentRendezvous.Listener() {
+            @Override public void onState(String state) {
+                agentState = state;
+                agentStatus.setText(state.startsWith("connected:") ? "Agent on" : "Agent");
+                if ("approval-pending".equals(state) && !foreground) JoltOverlayControl.showPrompt(MainActivity.this, JoltPrompt.CONNECTION_REVIEW);
+                if ("failed".equals(state) && foreground) Toast.makeText(MainActivity.this, "Agent connection failed", Toast.LENGTH_SHORT).show();
+            }
+            @Override public void onInviteReady() { if (foreground) showAgentMenu(); }
+            @Override public boolean onOpenUi(String source) {
+                return showInteractiveContent(source, suggestion -> {
+                    if (!agent.sendSuggestion(suggestion)) Toast.makeText(MainActivity.this, "Agent is no longer connected", Toast.LENGTH_SHORT).show();
+                });
+            }
+        });
         setContentView(root);
+        IntentFilter stateFilter = new IntentFilter(JoltService.STATE_CHANGED);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(joltState, stateFilter, "chat.dclaze.tether.browser.INTERNAL_STATE", null, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(joltState, stateFilter, "chat.dclaze.tether.browser.INTERNAL_STATE", null);
         if (state == null || web.restoreState(state) == null) showHome();
+        if (state == null) root.post(() -> TetherUpdates.checkQuietly(this));
         if (state == null && !Settings.canDrawOverlays(this) && !getPreferences(MODE_PRIVATE).getBoolean("joltPromptShown", false)) {
             getPreferences(MODE_PRIVATE).edit().putBoolean("joltPromptShown", true).apply();
             root.post(this::requestJolt);
@@ -200,7 +250,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showHome() {
-        hero.setVisibility(View.VISIBLE); homeAction.setVisibility(View.VISIBLE); soundControls.setVisibility(View.VISIBLE); homeJolt.setAwake(true); address.setText("");
+        setHomeControlsVisible(interactiveSurface == null); address.setText("");
         String html = "<!doctype html><html><meta name='viewport' content='width=device-width, initial-scale=1'>"
             + "<style>*{box-sizing:border-box}body{font:16px system-ui;margin:0;background:#efe0f7;color:#3c2548}main{max-width:34em;margin:auto;padding:12px 28px;text-align:center}h1{font-size:52px;line-height:1;letter-spacing:-.08em;margin:8px 0 12px}p{line-height:1.5;color:#684f76;margin:8px 0}.tag{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#8a5c9e;font-weight:700}.pill{color:#684f76;text-decoration:none;display:inline-block;border:1px solid #c7a8d3;border-radius:100px;padding:9px 16px;margin-top:14px;background:#f8effb}</style>"
             + "<main><span class='tag'>Your browser companion</span><h1>tether</h1><p>Where do you want to go?</p></main></html>";
@@ -215,25 +265,118 @@ public final class MainActivity extends Activity {
         else if (input.contains("://")) { Toast.makeText(this, "This preview opens HTTPS links only", Toast.LENGTH_SHORT).show(); return; }
         else if (input.contains(" ") || !input.contains(".")) url = "https://www.google.com/search?q=" + Uri.encode(input);
         else url = "https://" + input;
+        closeInteractiveContent();
         ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(address.getWindowToken(), 0);
-        address.clearFocus(); hero.setVisibility(View.GONE); homeAction.setVisibility(View.GONE); soundControls.setVisibility(View.GONE); homeJolt.setAwake(false); web.loadUrl(url);
+        address.clearFocus(); setHomeControlsVisible(false); web.loadUrl(url);
     }
 
-    private void goBack() { if (web.canGoBack()) web.goBack(); else showHome(); }
+    private void showAgentMenu() {
+        if (agent == null) return;
+        if ("invite-ready".equals(agentState)) {
+            new AlertDialog.Builder(this).setTitle("Connect agent")
+                .setMessage("Copy the private invitation and paste it into a trusted conversation. The pasted invitation may be visible there.")
+                .setNegativeButton("Cancel connection", (dialog, which) -> agent.stop())
+                .setPositiveButton("Copy invitation", (dialog, which) -> {
+                    if (agent.copyInvite()) Toast.makeText(this, "Invitation copied", Toast.LENGTH_SHORT).show();
+                    else Toast.makeText(this, "Invitation unavailable", Toast.LENGTH_SHORT).show();
+                }).show();
+            return;
+        }
+        if (!"stopped".equals(agentState) && !"failed".equals(agentState)) {
+            new AlertDialog.Builder(this).setTitle("Agent connection")
+                .setMessage(agentState.startsWith("connected:") ? "Agent connected. Leaving Tether disconnects it." : "Waiting for the agent. You will be asked to approve the connection.")
+                .setNegativeButton("Keep", null).setPositiveButton("Disconnect", (dialog, which) -> agent.stop()).show();
+            return;
+        }
+        if (Build.VERSION.SDK_INT < 33) {
+            new AlertDialog.Builder(this).setMessage("Private invitation copying requires Android 13 or later.").setPositiveButton("OK", null).show();
+            return;
+        }
+        if (BuildConfig.AGENT_SIGNALING_ORIGIN.isEmpty()) {
+            new AlertDialog.Builder(this).setMessage("Agent connection is not available in this build yet.").setPositiveButton("OK", null).show();
+            return;
+        }
+        if (!agent.start(BuildConfig.AGENT_SIGNALING_ORIGIN, BuildConfig.AGENT_STUN_SERVER.isEmpty() ? null : BuildConfig.AGENT_STUN_SERVER))
+            Toast.makeText(this, "Agent connection is unavailable", Toast.LENGTH_SHORT).show();
+    }
+
+    private void goBack() { if (interactiveSurface != null) closeInteractiveContent(); else if (web.canGoBack()) web.goBack(); else showHome(); }
+
+    private void setHomeControlsVisible(boolean visible) {
+        int visibility = visible ? View.VISIBLE : View.GONE;
+        hero.setVisibility(visibility);
+        connectAgent.setVisibility(visibility);
+        checkUpdates.setVisibility(visibility);
+        homeAction.setVisibility(visible && !Settings.canDrawOverlays(this) ? View.VISIBLE : View.GONE);
+        soundControls.setVisibility(visibility);
+        homeJolt.setAwake(visible);
+    }
+    boolean showInteractiveContent(String source, java.util.function.Consumer<String> onSuggestion) {
+        if (!foreground || isFinishing() || isDestroyed()) return false;
+        closeInteractiveContent();
+        try {
+            interactiveRenderer = new TetherOpenUI(this, suggestion -> new AlertDialog.Builder(this)
+                .setTitle("Send this suggestion?")
+                .setMessage(suggestion)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Send", (dialog, which) -> onSuggestion.accept(suggestion))
+                .show());
+            interactiveSurface = new LinearLayout(this);
+            interactiveSurface.setOrientation(LinearLayout.VERTICAL);
+            interactiveSurface.setBackgroundColor(Color.WHITE);
+            Button close = new Button(this);
+            close.setText("Close"); close.setAllCaps(false);
+            close.setOnClickListener(view -> closeInteractiveContent());
+            interactiveSurface.addView(close);
+            interactiveSurface.addView(interactiveRenderer.getView(), new LinearLayout.LayoutParams(-1, 0, 1));
+            browserSurface.addView(interactiveSurface, new FrameLayout.LayoutParams(-1, -1));
+            setHomeControlsVisible(false);
+            interactiveRenderer.render(source, false);
+            return true;
+        } catch (UnsupportedOperationException | IllegalArgumentException error) {
+            closeInteractiveContent();
+            Toast.makeText(this, "Interactive content is unavailable", Toast.LENGTH_SHORT).show();
+            return false;
+        }
+    }
+    private void closeInteractiveContent() {
+        boolean hadInteractiveContent = interactiveSurface != null;
+        if (interactiveRenderer != null) {
+            View content = interactiveRenderer.getView();
+            if (content.getParent() instanceof android.view.ViewGroup) ((android.view.ViewGroup) content.getParent()).removeView(content);
+            interactiveRenderer.destroy();
+            interactiveRenderer = null;
+        }
+        if (interactiveSurface != null) { browserSurface.removeView(interactiveSurface); interactiveSurface = null; }
+        if (hadInteractiveContent && !isFinishing() && !isDestroyed()) {
+            String url = web.getUrl();
+            setHomeControlsVisible(url != null && url.startsWith("https://tether.invalid/"));
+        }
+    }
     private void requestJolt() {
+        if (joltActive) {
+            new AlertDialog.Builder(this).setTitle("Jolt is on")
+                .setMessage("Jolt can float over your apps. Android may hide overlays on protected screens.")
+                .setNegativeButton("Keep floating", null)
+                .setPositiveButton("Dismiss Jolt", (ignored, which) -> stopService(new Intent(this, JoltService.class)))
+                .show();
+            return;
+        }
         if (Settings.canDrawOverlays(this)) { startJolt(); return; }
-        LinearLayout content = new LinearLayout(this); content.setOrientation(LinearLayout.VERTICAL); content.setGravity(Gravity.CENTER); content.setPadding(dp(24), dp(6), dp(24), dp(8));
-        JoltView preview = new JoltView(this); preview.setContentDescription("Jolt preview");
-        content.addView(preview, new LinearLayout.LayoutParams(dp(112), dp(112)));
-        TextView description = new TextView(this); description.setText("Let Jolt stay with you over other apps. Android will ask you to allow this. If Android blocks this preview, open App settings and choose Allow restricted settings from its menu first.");
-        description.setTextColor(Color.rgb(66, 39, 83)); description.setTextSize(16); description.setGravity(Gravity.CENTER); description.setPadding(0, dp(8), 0, 0); content.addView(description);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Let Jolt float")
-            .setView(content)
-            .setNegativeButton("Not now", null)
-            .setNeutralButton("Permission blocked?", (ignored, which) -> showRestrictedHelp())
-            .setPositiveButton("Open permission", (ignored, which) -> openOverlaySettings())
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Keep Jolt nearby?")
+            .setMessage("Allow Jolt to float over other apps.")
+            .setNegativeButton("Later", null)
+            .setNeutralButton("Help", (ignored, which) -> showRestrictedHelp())
+            .setPositiveButton("Continue", (ignored, which) -> openOverlaySettings())
             .show();
         if (dialog.getWindow() != null) dialog.getWindow().setBackgroundDrawable(rounded(Color.rgb(248, 238, 252), 22));
+        Button primary = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        primary.setAllCaps(false); primary.setTextColor(Color.WHITE); primary.setBackground(rounded(Color.rgb(91, 56, 111), 12));
+        primary.setPadding(dp(16), 0, dp(16), 0);
+        for (int action : new int[]{AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL}) {
+            Button secondary = dialog.getButton(action);
+            secondary.setAllCaps(false); secondary.setTextColor(Color.rgb(91, 56, 111));
+        }
     }
     private void openOverlaySettings() {
         awaitingOverlayPermission = true;
@@ -246,9 +389,9 @@ public final class MainActivity extends Activity {
     private void showRestrictedHelp() {
         AlertDialog help = new AlertDialog.Builder(this)
             .setTitle("Permission blocked?")
-            .setMessage("If Android says tether was denied access, open App info, tap the three-dot menu and choose Allow restricted settings. Return to tether to finish enabling Display over other apps. You stay in control of both choices.")
-            .setNegativeButton("Not now", null)
-            .setPositiveButton("Open App info", (ignored, which) -> {
+            .setMessage("In App info, choose Allow restricted settings from the menu, then return to Tether.")
+            .setNegativeButton("Later", null)
+            .setPositiveButton("App settings", (ignored, which) -> {
                 awaitingAppInfo = true;
                 try { startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))); }
                 catch (android.content.ActivityNotFoundException | SecurityException error) {
@@ -261,6 +404,8 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         foreground = true;
+        if (agent != null) agent.onForeground();
+        refreshJoltState();
         if (joltButton != null) joltButton.setAwake(true);
         if (homeJolt != null) homeJolt.setAwake(hero.getVisibility() == View.VISIBLE);
         if (awaitingAppInfo) {
@@ -277,8 +422,22 @@ public final class MainActivity extends Activity {
             });
         }
     }
-    @Override protected void onPause() { foreground = false; if (sharing != null) sharing.stop(); if (joltButton != null) joltButton.setAwake(false); if (homeJolt != null) homeJolt.setAwake(false); super.onPause(); }
-    private void startJolt() { startForegroundService(new Intent(this, JoltService.class)); }
+    @Override protected void onPause() { foreground = false; if (agent != null) agent.onBackground(); if (sharing != null) sharing.stop(); if (joltButton != null) joltButton.setAwake(false); if (homeJolt != null) homeJolt.setAwake(false); super.onPause(); }
+    private void startJolt() { startForegroundService(new Intent(this, JoltService.class)); if (homeAction != null) homeAction.setVisibility(View.GONE); }
+    private void setJoltActive(boolean active) {
+        joltActive = active;
+        if (homeAction != null) homeAction.setText(active ? "Jolt is on" : "Make Jolt float");
+        if (joltButton != null) joltButton.setContentDescription(active ? "Jolt is on; open controls" : "Show floating Jolt");
+        if (homeJolt != null) homeJolt.setContentDescription(active ? "Jolt is on; open controls" : "Show floating Jolt");
+    }
+    private void refreshJoltState() {
+        if (!Settings.canDrawOverlays(this) || !joltRunning()) { setJoltActive(false); return; }
+        ResultReceiver receiver = new ResultReceiver(new Handler(Looper.getMainLooper())) {
+            @Override protected void onReceiveResult(int resultCode, Bundle data) { setJoltActive(resultCode == 1); }
+        };
+        try { startService(new Intent(this, JoltService.class).setAction(JoltService.QUERY_STATE).putExtra("stateReply", receiver)); }
+        catch (RuntimeException unavailable) { setJoltActive(false); }
+    }
     private boolean joltRunning() {
         ActivityManager manager = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
         for (ActivityManager.RunningServiceInfo info : manager.getRunningServices(Integer.MAX_VALUE))
@@ -314,13 +473,13 @@ public final class MainActivity extends Activity {
             }
         });
     }
-    @Override public void onBackPressed() { if (web.canGoBack()) web.goBack(); else super.onBackPressed(); }
+    @Override public void onBackPressed() { if (interactiveSurface != null) closeInteractiveContent(); else if (web.canGoBack()) web.goBack(); else super.onBackPressed(); }
     @Override public void onSaveInstanceState(Bundle state) {
         state.putBoolean("awaitingOverlayPermission", awaitingOverlayPermission);
         state.putBoolean("awaitingAppInfo", awaitingAppInfo);
         super.onSaveInstanceState(state); web.saveState(state);
     }
-    @Override public void onDestroy() { if (sharing != null) sharing.close(); joltSound.close(); web.destroy(); super.onDestroy(); }
+    @Override public void onDestroy() { closeInteractiveContent(); unregisterReceiver(joltState); if (agent != null) agent.close(); if (sharing != null) sharing.close(); joltSound.close(); web.destroy(); super.onDestroy(); }
     private GradientDrawable rounded(int color, int radius) { GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(radius)); return d; }
     private int dp(int n) { return (int)(getResources().getDisplayMetrics().density * n + .5f); }
 }

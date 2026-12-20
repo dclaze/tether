@@ -1,6 +1,7 @@
 plugins { id 'com.android.application' }
 
 def shareRelayFixture = providers.gradleProperty('shareRelayFixture').orNull == 'true'
+def agentUiFixture = providers.gradleProperty('agentUiFixture').orNull == 'true'
 
 dependencies {
     implementation 'androidx.webkit:webkit:1.12.1'
@@ -15,13 +16,15 @@ android {
     buildFeatures { buildConfig true }
     defaultConfig {
         buildConfigField 'boolean', 'SHARE_RELAY_FIXTURE', 'false'
+        buildConfigField 'String', 'AGENT_SIGNALING_ORIGIN', groovy.json.JsonOutput.toJson(providers.gradleProperty('agentSignalingOrigin').orElse('').get())
+        buildConfigField 'String', 'AGENT_STUN_SERVER', groovy.json.JsonOutput.toJson(providers.gradleProperty('agentStunServer').orElse('stun:stun.l.google.com:19302').get())
         manifestPlaceholders.shareFixtureCleartext = 'false'
         applicationId 'chat.dclaze.tether.browser.jolt2'
         minSdk 26
         targetSdk 35
         testInstrumentationRunner 'android.test.InstrumentationTestRunner'
-        versionCode 9
-        versionName '0.9.0-shared-browser-preview'
+        versionCode 13
+        versionName '0.13.0-agent-preview'
         ndk { abiFilters 'arm64-v8a' }
     }
     signingConfigs {
@@ -45,7 +48,10 @@ android {
             }
         }
     }
-    sourceSets { main { jniLibs.srcDir layout.buildDirectory.dir('generated/joltJniLibs') } }
+    sourceSets {
+        main { jniLibs.srcDir layout.buildDirectory.dir('generated/joltJniLibs') }
+        if (agentUiFixture) androidTest.assets.srcDir file('../../webrtc-proof/android-fixture/app/build/generated/fixture-res/raw')
+    }
 }
 
 tasks.register('buildJoltNative', Exec) {

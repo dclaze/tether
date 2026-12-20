@@ -1,0 +1,440 @@
+package chat.dclaze.tether.browser;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.Base64;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+
+import androidx.webkit.WebViewAssetLoader;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+
+import org.json.JSONObject;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.UUID;
+
+public final class AgentPeer {
+    public interface Listener {
+        void onAnswer(String privateAnswerJson);
+        void onState(String state);
+        boolean onOpenUi(String source);
+        default void onHostApproved() { }
+        default void onOffer(String privateOfferJson) { }
+    }
+
+    private static final String ORIGIN = "https://tether-peer.invalid";
+    private static final String PAGE = ORIGIN + "/assets/agent-peer/index.html";
+    private final Activity activity;
+    private final WebView browser;
+    private final Listener listener;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Set<String> requestIds = new HashSet<>();
+    private WebView transport;
+    private AlertDialog dialog;
+    private boolean foreground;
+    private boolean connected;
+    private long expires;
+    private long generation;
+    private long lastRequestAt;
+    private String session;
+    private String stunServer;
+    private JSONObject pendingOffer;
+    private boolean pendingHost;
+    private String frame;
+    private String frameUrl;
+    private int frameWidth;
+    private int frameHeight;
+
+    public AgentPeer(Activity activity, WebView browser, Listener listener) {
+        this.activity = activity;
+        this.browser = browser;
+        this.listener = listener;
+    }
+
+    public void onForeground() {
+        requireMainThread();
+        foreground = true;
+        if (pendingOffer != null) showPendingOffer(generation);
+    }
+
+    public void onBackground() {
+        requireMainThread();
+        foreground = false;
+        if (pendingOffer != null && transport == null) {
+            if (dialog != null) { AlertDialog previous = dialog; dialog = null; previous.dismiss(); }
+            listener.onState("approval-pending");
+        } else stop();
+    }
+
+    public void close() { onBackground(); }
+
+    public boolean requestConnection(String expectedSession, String privateOfferJson) {
+        return requestConnection(expectedSession, privateOfferJson, null);
+    }
+
+    public boolean requestConnection(String expectedSession, String privateOfferJson, String stunUrl) {
+        requireMainThread();
+        if (activity.isFinishing() || activity.isDestroyed() || pendingOffer != null || transport != null || dialog != null || !validStun(stunUrl) || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return false;
+        final JSONObject offer;
+        try {
+            if (expectedSession == null || expectedSession.isEmpty() || expectedSession.length() > 160 || privateOfferJson == null || privateOfferJson.length() > 100000) return false;
+            offer = new JSONObject(privateOfferJson);
+            long deadline = offer.getLong("expires");
+            long now = System.currentTimeMillis();
+            String sdp = offer.getString("sdp");
+            if (offer.getInt("version") != 1 || !"offer".equals(offer.getString("type")) || !expectedSession.equals(offer.getString("session")) || deadline <= now || deadline > now + 125000 || !sdp.startsWith("v=0")) return false;
+        } catch (Exception invalid) { return false; }
+        session = expectedSession;
+        stunServer = stunUrl;
+        expires = offer.optLong("expires");
+        pendingOffer = offer;
+        long requestGeneration = ++generation;
+        listener.onState("approval-pending");
+        if (foreground) showPendingOffer(requestGeneration);
+        handler.postDelayed(() -> { if (generation == requestGeneration && !connected) stop(); }, Math.min(120000, Math.max(0, expires - System.currentTimeMillis())));
+        return true;
+    }
+
+    public boolean requestHostConnection(String roomId, long expiresAt) {
+        return requestHostConnection(roomId, expiresAt, null);
+    }
+
+    public boolean requestHostConnection(String roomId, long expiresAt, String stunUrl) {
+        requireMainThread();
+        if (activity.isFinishing() || activity.isDestroyed() || pendingOffer != null || transport != null || dialog != null || !validStun(stunUrl) || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) || roomId == null || !roomId.matches("[A-Za-z0-9_-]{22}") || expiresAt <= System.currentTimeMillis() || expiresAt > System.currentTimeMillis() + 125000) return false;
+        session = roomId;
+        stunServer = stunUrl;
+        expires = expiresAt;
+        pendingHost = true;
+        pendingOffer = new JSONObject();
+        long requestGeneration = ++generation;
+        listener.onState("approval-pending");
+        if (foreground) showPendingOffer(requestGeneration);
+        handler.postDelayed(() -> { if (generation == requestGeneration && !connected) stop(); }, Math.min(120000, Math.max(0, expires - System.currentTimeMillis())));
+        return true;
+    }
+
+    public boolean applyAnswer(String privateAnswerJson) {
+        requireMainThread();
+        try {
+            if (transport == null || !foreground || session == null || System.currentTimeMillis() >= expires || privateAnswerJson == null || privateAnswerJson.length() > 100000) return false;
+            JSONObject answer = new JSONObject(privateAnswerJson);
+            if (answer.getInt("version") != 1 || !"answer".equals(answer.getString("type")) || !session.equals(answer.getString("session")) || expires != answer.getLong("expires") || !answer.getString("sdp").startsWith("v=0")) return false;
+            transport.evaluateJavascript("window.tetherAgent.applyAnswer(" + answer.toString() + ")", null);
+            return true;
+        } catch (Exception invalid) { return false; }
+    }
+
+    private void showPendingOffer(long requestGeneration) {
+        if (pendingOffer == null || dialog != null || !active(requestGeneration)) return;
+        dialog = new AlertDialog.Builder(activity)
+            .setTitle("Connect agent?")
+            .setMessage("Allow a temporary direct agent connection? Each request to view or control Tether needs your approval." + (stunServer == null ? "" : " The configured STUN service can see your public IP address."))
+            .setNegativeButton("Deny", (ignored, which) -> stop())
+            .setPositiveButton("Allow", (ignored, which) -> {
+                dialog = null;
+                if (!active(requestGeneration)) { stop(); return; }
+                JSONObject offer = pendingOffer;
+                pendingOffer = null;
+                if (pendingHost) listener.onHostApproved();
+                startTransport(offer, requestGeneration);
+            })
+            .setOnCancelListener(ignored -> stop())
+            .create();
+        dialog.show();
+    }
+
+    public void stop() {
+        requireMainThread();
+        generation++;
+        connected = false;
+        session = frame = frameUrl = null;
+        stunServer = null;
+        pendingOffer = null;
+        pendingHost = false;
+        expires = 0;
+        requestIds.clear();
+        if (dialog != null) { AlertDialog previous = dialog; dialog = null; previous.dismiss(); }
+        if (transport != null) {
+            WebView previous = transport;
+            transport = null;
+            if (previous.getParent() instanceof ViewGroup) ((ViewGroup) previous.getParent()).removeView(previous);
+            previous.destroy();
+        }
+        listener.onState("stopped");
+    }
+
+    private void startTransport(JSONObject offer, long requestGeneration) {
+        if (!active(requestGeneration)) return;
+        WebViewAssetLoader assets = new WebViewAssetLoader.Builder().setDomain("tether-peer.invalid")
+            .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(activity)).build();
+        transport = new WebView(activity);
+        WebView peer = transport;
+        peer.getSettings().setJavaScriptEnabled(true);
+        peer.getSettings().setAllowFileAccess(false);
+        peer.getSettings().setAllowContentAccess(false);
+        peer.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+        peer.setAlpha(0f);
+        peer.setClickable(false);
+        peer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        WebViewCompat.addWebMessageListener(peer, "agentNative", Collections.singleton(ORIGIN), (view, message, origin, mainFrame, reply) -> {
+            if (!mainFrame || !ORIGIN.equals(origin.toString()) || transport != view || !active(requestGeneration)) return;
+            handlePeerMessage(message.getData(), requestGeneration);
+        });
+        peer.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) { return true; }
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                if ("https".equals(uri.getScheme()) && "tether-peer.invalid".equals(uri.getHost()) && uri.getPath() != null && uri.getPath().startsWith("/assets/agent-peer/")) {
+                    WebResourceResponse response = assets.shouldInterceptRequest(uri);
+                    if (response != null) return response;
+                }
+                return new WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
+            }
+            @Override public void onPageFinished(WebView view, String url) {
+                if (transport == view && PAGE.equals(url) && active(requestGeneration)) {
+                    String stunArgument = stunServer == null ? "null" : JSONObject.quote(stunServer);
+                    if (pendingHost) view.evaluateJavascript("window.tetherAgent.create(" + JSONObject.quote(session) + "," + expires + "," + stunArgument + ")", null);
+                    else view.evaluateJavascript("window.tetherAgent.accept(" + offer.toString() + "," + stunArgument + ")", null);
+                }
+            }
+        });
+        activity.addContentView(peer, new FrameLayout.LayoutParams(1, 1));
+        peer.loadUrl(PAGE);
+    }
+
+    private void handlePeerMessage(String raw, long requestGeneration) {
+        try {
+            if (raw == null || raw.length() > 110000) return;
+            JSONObject message = new JSONObject(raw);
+            switch (message.optString("type")) {
+                case "offer":
+                    if (!pendingHost || message.optInt("version") != 1 || !session.equals(message.optString("session")) || message.optLong("expires") != expires || !message.optString("sdp").startsWith("v=0")) { stop(); return; }
+                    listener.onOffer(message.toString());
+                    break;
+                case "answer":
+                    if (message.optInt("version") != 1 || !session.equals(message.optString("session")) || message.optLong("expires") != expires || !message.optString("sdp").startsWith("v=0")) { stop(); return; }
+                    message.put("type", "answer");
+                    listener.onAnswer(message.toString());
+                    break;
+                case "open":
+                    if (!session.equals(message.optString("session"))) { stop(); return; }
+                    String path = message.optString("path");
+                    if (!"direct".equals(path) && !"relay".equals(path)) path = "unknown";
+                    connected = true;
+                    listener.onState("connected:" + path);
+                    break;
+                case "request":
+                    if (connected) requestOperation(message.optString("data"), requestGeneration);
+                    break;
+                case "ended":
+                    stop();
+                    break;
+                default:
+                    break;
+            }
+        } catch (Exception invalid) { stop(); }
+    }
+
+    private void requestOperation(String raw, long requestGeneration) {
+        try {
+            JSONObject request = new JSONObject(raw);
+            String id = request.getString("id");
+            String type = request.getString("type");
+            if (!id.matches("[A-Za-z0-9._-]{1,80}") || requestIds.size() >= 256 || !requestIds.add(id)) return;
+            if (dialog != null || SystemClock.elapsedRealtime() - lastRequestAt < 750) { sendResult(id, false, null); return; }
+            lastRequestAt = SystemClock.elapsedRealtime();
+            if ("present_openui".equals(type)) {
+                String source = request.getString("source");
+                if (source.isEmpty() || source.getBytes(StandardCharsets.UTF_8).length > 16384) { sendResult(id, false, null); return; }
+                dialog = new AlertDialog.Builder(activity).setTitle("Agent request")
+                    .setMessage("Allow the agent to present a UI in Tether?")
+                    .setNegativeButton("Deny", (ignored, which) -> { dialog = null; sendResult(id, false, null); })
+                    .setPositiveButton("Allow once", (ignored, which) -> {
+                        dialog = null;
+                        if (!active(requestGeneration) || !connected) { sendResult(id, false, null); return; }
+                        try { sendResult(id, listener.onOpenUi(source), null); }
+                        catch (RuntimeException failure) { sendResult(id, false, null); }
+                    })
+                    .setOnCancelListener(ignored -> { dialog = null; sendResult(id, false, null); }).create();
+                dialog.show();
+                return;
+            }
+            if (!browser.isShown() || browser.getWidth() <= 0 || browser.getHeight() <= 0) { sendResult(id, false, null); return; }
+            String currentUrl = browser.getUrl();
+            if (currentUrl == null || (!"view".equals(type) && !"tap".equals(type) && !"scroll".equals(type) && !"navigate".equals(type) && !"type_text".equals(type) && !"key".equals(type))) { sendResult(id, false, null); return; }
+            double x = request.optDouble("x", Double.NaN), y = request.optDouble("y", Double.NaN);
+            String direction = request.optString("direction"), target = request.optString("url"), key = request.optString("key");
+            String text = request.opt("text") instanceof String ? request.optString("text") : "";
+            if (("tap".equals(type) || "scroll".equals(type) || "type_text".equals(type) || "key".equals(type)) && (frame == null || !frame.equals(request.optString("frame")) || !currentUrl.equals(frameUrl) || browser.getWidth() != frameWidth || browser.getHeight() != frameHeight)) { sendResult(id, false, null); return; }
+            if ("tap".equals(type) && (!Double.isFinite(x) || !Double.isFinite(y) || x < 0 || x >= 1 || y < 0 || y >= 1)) { sendResult(id, false, null); return; }
+            if ("scroll".equals(type) && !"up".equals(direction) && !"down".equals(direction)) { sendResult(id, false, null); return; }
+            if ("navigate".equals(type) && !validNavigation(target)) { sendResult(id, false, null); return; }
+            if ("type_text".equals(type) && !validText(text)) { sendResult(id, false, null); return; }
+            if ("key".equals(type) && !"Enter".equals(key) && !"Backspace".equals(key)) { sendResult(id, false, null); return; }
+            String expectedFrame = frame;
+            String description;
+            if ("view".equals(type)) description = "Share a screenshot of the visible browser with this agent?";
+            else if ("tap".equals(type)) description = "Allow the agent to tap the visible browser at " + Math.round(x * 100) + "% across, " + Math.round(y * 100) + "% down?";
+            else if ("scroll".equals(type)) description = "Allow the agent to scroll " + direction + " on this page?";
+            else if ("type_text".equals(type)) description = "Allow the agent to enter this text in the selected field?\n\n" + text;
+            else if ("key".equals(type)) description = "Allow the agent to press " + key + " in the selected field?" + ("Enter".equals(key) ? " This may submit a form." : "");
+            else description = "Allow the agent to open this address?\n\n" + target;
+            dialog = new AlertDialog.Builder(activity).setTitle("Agent request").setMessage(description)
+                .setNegativeButton("Deny", (ignored, which) -> { dialog = null; sendResult(id, false, null); })
+                .setPositiveButton("Allow once", (ignored, which) -> {
+                    dialog = null;
+                    handler.postDelayed(() -> {
+                        if (!active(requestGeneration) || !connected || !browser.isShown() || !browser.hasWindowFocus() || !currentUrl.equals(browser.getUrl())) { sendResult(id, false, null); return; }
+                        if ("view".equals(type)) capture(id, currentUrl);
+                        else if ("tap".equals(type)) tap(id, x, y);
+                        else if ("scroll".equals(type)) scroll(id, direction);
+                        else if ("type_text".equals(type) || "key".equals(type)) editText(id, type, text, key, expectedFrame, currentUrl, requestGeneration);
+                        else { frame = null; browser.loadUrl(target); sendResult(id, true, null); }
+                    }, 200);
+                })
+                .setOnCancelListener(ignored -> { dialog = null; sendResult(id, false, null); }).create();
+            dialog.show();
+        } catch (Exception invalid) { }
+    }
+
+    private void capture(String id, String url) {
+        Bitmap bitmap = null;
+        try {
+            int width = browser.getWidth(), height = browser.getHeight();
+            float scale = Math.min(1f, 600f / Math.max(width, height));
+            bitmap = Bitmap.createBitmap(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)), Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bitmap);
+            canvas.scale(scale, scale);
+            browser.draw(canvas);
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 45, bytes);
+            if (bytes.size() > 40000) { sendResult(id, false, null); return; }
+            frame = UUID.randomUUID().toString(); frameUrl = url; frameWidth = width; frameHeight = height;
+            JSONObject result = new JSONObject().put("frame", frame).put("image", "data:image/jpeg;base64," + Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP));
+            sendResult(id, true, result);
+        } catch (Exception failure) { sendResult(id, false, null); }
+        finally { if (bitmap != null) bitmap.recycle(); }
+    }
+
+    private void tap(String id, double x, double y) {
+        if (frame == null || !browser.getUrl().equals(frameUrl) || browser.getWidth() != frameWidth || browser.getHeight() != frameHeight) { sendResult(id, false, null); return; }
+        frame = null;
+        long now = SystemClock.uptimeMillis();
+        MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, (float) (x * browser.getWidth()), (float) (y * browser.getHeight()), 0);
+        MotionEvent up = MotionEvent.obtain(now, now + 1, MotionEvent.ACTION_UP, (float) (x * browser.getWidth()), (float) (y * browser.getHeight()), 0);
+        boolean accepted = browser.dispatchTouchEvent(down);
+        browser.dispatchTouchEvent(up);
+        down.recycle(); up.recycle();
+        sendResult(id, accepted, null);
+    }
+
+    private void scroll(String id, String direction) {
+        if (frame == null || !browser.getUrl().equals(frameUrl) || browser.getWidth() != frameWidth || browser.getHeight() != frameHeight) { sendResult(id, false, null); return; }
+        frame = null;
+        int distance = Math.max(1, Math.round(browser.getHeight() * 0.7f));
+        browser.scrollBy(0, "down".equals(direction) ? distance : -distance);
+        sendResult(id, true, null);
+    }
+
+    private void editText(String id, String type, String text, String key, String expectedFrame, String url, long requestGeneration) {
+        browser.evaluateJavascript("(()=>{const e=document.activeElement;if(!e||e.disabled||e.readOnly)return false;const tag=e.tagName;const ordinary=tag==='TEXTAREA'||(tag==='INPUT'&&(e.type==='text'||e.type==='search'))||e.isContentEditable;const sensitive=/password|one-time-code|cc-|otp|pin|secret|token|card|cvc|cvv/i.test([e.autocomplete,e.name,e.id,e.getAttribute('aria-label')].join(' '));return ordinary&&!sensitive;})()", answer -> {
+            if (!"true".equals(answer) || !active(requestGeneration) || !connected || !browser.isShown() || !browser.hasWindowFocus() || !browser.hasFocus() || !url.equals(browser.getUrl()) || expectedFrame == null || !expectedFrame.equals(frame) || browser.getWidth() != frameWidth || browser.getHeight() != frameHeight) { sendResult(id, false, null); return; }
+            android.view.inputmethod.EditorInfo info = new android.view.inputmethod.EditorInfo();
+            android.view.inputmethod.InputConnection input = browser.onCreateInputConnection(info);
+            int kind = info.inputType & android.text.InputType.TYPE_MASK_CLASS;
+            int variation = info.inputType & android.text.InputType.TYPE_MASK_VARIATION;
+            if (input == null || kind != android.text.InputType.TYPE_CLASS_TEXT || (variation != android.text.InputType.TYPE_TEXT_VARIATION_NORMAL && variation != android.text.InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT)) { sendResult(id, false, null); return; }
+            frame = null;
+            try {
+                boolean dispatched;
+                if ("type_text".equals(type)) dispatched = input.commitText(text, 1);
+                else if ("Backspace".equals(key)) dispatched = input.deleteSurroundingTextInCodePoints(1, 0);
+                else {
+                    long time = SystemClock.uptimeMillis();
+                    boolean down = input.sendKeyEvent(new android.view.KeyEvent(time, time, android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_ENTER, 0));
+                    boolean up = input.sendKeyEvent(new android.view.KeyEvent(time, time, android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_ENTER, 0));
+                    dispatched = down || up;
+                }
+                sendResult(id, dispatched, null);
+            }
+            catch (RuntimeException failure) { sendResult(id, false, null); }
+        });
+    }
+
+    private static boolean validText(String value) {
+        if (value == null || value.isEmpty() || value.length() > 200) return false;
+        for (int offset = 0; offset < value.length();) {
+            int character = value.codePointAt(offset);
+            if (Character.isISOControl(character) || character >= 0xd800 && character <= 0xdfff || character >= 0x202a && character <= 0x202e || character >= 0x2066 && character <= 0x2069) return false;
+            offset += Character.charCount(character);
+        }
+        return true;
+    }
+
+    private static boolean validNavigation(String value) {
+        if (value == null || value.length() > 2048) return false;
+        try {
+            java.net.URI uri = new java.net.URI(value);
+            return "https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null && uri.getUserInfo() == null
+                && uri.getPort() != 0 && uri.getPort() <= 65535;
+        } catch (java.net.URISyntaxException invalid) { return false; }
+    }
+
+    private void sendResult(String id, boolean allowed, JSONObject data) {
+        if (transport == null || !foreground || !connected) return;
+        try {
+            JSONObject result = new JSONObject().put("type", "result").put("id", id).put("allowed", allowed);
+            if (data != null) result.put("data", data);
+            transport.evaluateJavascript("window.tetherAgent.send(" + JSONObject.quote(result.toString()) + ")", null);
+        } catch (Exception ignored) { }
+    }
+
+    public boolean sendSuggestion(String suggestion) {
+        requireMainThread();
+        if (transport == null || !foreground || !connected || suggestion == null || suggestion.getBytes(StandardCharsets.UTF_8).length > 4096) return false;
+        try {
+            JSONObject message = new JSONObject().put("type", "suggestion").put("text", suggestion);
+            transport.evaluateJavascript("window.tetherAgent.send(" + JSONObject.quote(message.toString()) + ")", null);
+            return true;
+        } catch (Exception ignored) { return false; }
+    }
+
+    private boolean active(long expectedGeneration) {
+        return foreground && !activity.isFinishing() && !activity.isDestroyed() && generation == expectedGeneration && (connected || System.currentTimeMillis() < expires);
+    }
+
+    static boolean validStun(String value) {
+        if (value == null) return true;
+        if (!value.matches("stun:[A-Za-z0-9.-]+(?::[0-9]{1,5})?")) return false;
+        int colon = value.lastIndexOf(':');
+        if (colon > 4) {
+            try { int port = Integer.parseInt(value.substring(colon + 1)); return port > 0 && port <= 65535; }
+            catch (NumberFormatException invalid) { return false; }
+        }
+        return true;
+    }
+
+    private static void requireMainThread() {
+        if (Looper.myLooper() != Looper.getMainLooper()) throw new IllegalStateException("Use AgentPeer on the main thread");
+    }
+}

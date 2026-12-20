@@ -39,7 +39,16 @@ jobs:
         env:
           JOLT_KEYSTORE_PATH: ${{ runner.temp }}/jolt-preview.jks
           JOLT_KEYSTORE_PASSWORD: ${{ secrets.JOLT_PREVIEW_PASSWORD }}
-        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.1.12297006" ./gradlew --no-daemon :app:assembleDebug
+          TETHER_SIGNALING_ORIGIN: ${{ vars.TETHER_SIGNALING_ORIGIN }}
+        run: |
+          args=()
+          if [ -n "$TETHER_SIGNALING_ORIGIN" ]; then args+=("-PagentSignalingOrigin=$TETHER_SIGNALING_ORIGIN"); fi
+          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.1.12297006" ./gradlew --no-daemon :app:assembleDebug "${args[@]}"
+      - name: Verify preview package and signing identity
+        run: |
+          APK=android/app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | grep -F "package: name='chat.dclaze.tether.browser.jolt2'"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK" | grep -F 'Signer #1 certificate SHA-256 digest: 328f581bb525ca9480eefb34e0f56445ffe12ad9964dc2225ddee205aa668826'
       - name: Prepare download and checksum
         run: |
           cp android/app/build/outputs/apk/debug/app-debug.apk tether-browser-preview.apk
@@ -60,4 +69,4 @@ jobs:
         run: |
           gh release create "$TAG" tether-browser-preview.apk tether-browser-preview.apk.sha256 \
             --verify-tag --prerelease --title "Android browser preview $TAG" \
-            --notes 'Early debug-signed Android preview for 64-bit ARM. Jolt is generated procedurally and floats after the user grants display-over-apps permission. Agent connectivity, OpenUI, iOS and the planned full browser are not implemented. This build uses Android system WebView. The preview is signed with a dedicated persistent preview key.'
+            --notes 'Early signed Android preview for 64-bit ARM using system WebView. Jolt can float with Android permission and be dragged to the bottom target to dismiss. Agent connection requires a separately deployed signaling endpoint and is unavailable in builds without one. Local OpenUI and agent-control tests do not establish physical-device or production connectivity.'

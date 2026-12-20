@@ -1,0 +1,118 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter, once } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { AgentPeerBridge } from './mcp-peer.mjs';
+import { createServer } from './mcp.mjs';
+
+class FakeChild extends EventEmitter {
+  constructor() {
+    super();
+    this.stdin = new PassThrough();
+    this.stdout = new PassThrough();
+    this.exitCode = null;
+  }
+  send(event) { this.stdout.write(`${JSON.stringify(event)}\n`); }
+  kill() { this.exitCode = 0; this.emit('close', 0); }
+}
+
+async function waitFor(predicate) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.fail('Timed out waiting for fixture');
+}
+
+test('MCP exposes only implemented phone actions and preserves approval', async t => {
+  const calls = [];
+  const peer = {
+    state: 'closed',
+    status() { return { state: this.state, path: null }; },
+    connect(input) { calls.push({ type: 'connect', input }); this.state = 'joining'; return this.status(); },
+    async request(type, input) {
+      calls.push({ type, input });
+      if (type === 'view') return { allowed: true, data: { frame: '3596b27b-6744-4e64-9e47-6ba608daea76', image: 'data:image/jpeg;base64,YWJj' } };
+      return { allowed: false };
+    },
+    takeEvents() { return [{ type: 'suggestion', text: 'Review' }]; },
+    async close() { this.state = 'closed'; }
+  };
+  const { server, close } = createServer(peer);
+  const client = new Client({ name: 'fixture', version: '1' });
+  const [left, right] = InMemoryTransport.createLinkedPair();
+  await server.connect(left); await client.connect(right);
+  t.after(async () => { await close(); await client.close(); await server.close(); });
+  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), ['tether_connect', 'tether_disconnect', 'tether_events', 'tether_key', 'tether_navigate', 'tether_present_openui', 'tether_scroll', 'tether_status', 'tether_tap', 'tether_type_text', 'tether_view']);
+  assert.equal((await client.callTool({ name: 'tether_connect', arguments: {} })).structuredContent.state, 'joining');
+  assert.equal(calls[0].input.stun, 'stun:stun.l.google.com:19302');
+  const view = await client.callTool({ name: 'tether_view', arguments: {} });
+  assert.equal(view.structuredContent.frame, '3596b27b-6744-4e64-9e47-6ba608daea76');
+  assert.deepEqual(view.content[1], { type: 'image', mimeType: 'image/jpeg', data: 'YWJj' });
+  const tap = await client.callTool({ name: 'tether_tap', arguments: { frame: view.structuredContent.frame, x: 0.5, y: 0.5 } });
+  assert.equal(tap.structuredContent.allowed, false);
+  assert.equal((await client.callTool({ name: 'tether_tap', arguments: { frame: view.structuredContent.frame, x: 1, y: 0.5 } })).isError, true);
+  assert.equal((await client.callTool({ name: 'tether_scroll', arguments: { frame: view.structuredContent.frame, direction: 'down' } })).structuredContent.allowed, false);
+  assert.equal((await client.callTool({ name: 'tether_navigate', arguments: { url: 'http://example.com' } })).isError, true);
+  assert.equal((await client.callTool({ name: 'tether_navigate', arguments: { url: 'https://user:pass@example.com' } })).isError, true);
+  assert.equal((await client.callTool({ name: 'tether_navigate', arguments: { url: 'https://example.com/' } })).structuredContent.allowed, false);
+  assert.equal((await client.callTool({ name: 'tether_type_text', arguments: { frame: view.structuredContent.frame, text: 'hello' } })).structuredContent.allowed, false);
+  assert.equal((await client.callTool({ name: 'tether_type_text', arguments: { frame: view.structuredContent.frame, text: 'hello\nsubmit' } })).isError, true);
+  assert.equal((await client.callTool({ name: 'tether_type_text', arguments: { frame: view.structuredContent.frame, text: 'hello\u202e' } })).isError, true);
+  assert.equal((await client.callTool({ name: 'tether_key', arguments: { frame: view.structuredContent.frame, key: 'Enter' } })).structuredContent.allowed, false);
+  assert.equal((await client.callTool({ name: 'tether_key', arguments: { frame: view.structuredContent.frame, key: 'Tab' } })).isError, true);
+  assert.equal((await client.callTool({ name: 'tether_events', arguments: {} })).structuredContent.events[0].text, 'Review');
+  assert.deepEqual(calls.map(call => call.type), ['connect', 'view', 'tap', 'scroll', 'navigate', 'type_text', 'key']);
+});
+
+test('peer bridge correlates replies, bounds concurrency and closes', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'tether-mcp-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const child = new FakeChild();
+  const bridge = new AgentPeerBridge({ start: () => child, responseTimeout: 2000 });
+  t.after(() => bridge.fail(child));
+  assert.equal(bridge.connect().state, 'joining');
+  child.send({ type: 'open', path: 'direct' });
+  child.send({ type: 'answer-sent' });
+  await waitFor(() => bridge.status().state === 'connected');
+  await bridge.processing;
+  assert.deepEqual(bridge.status(), { state: 'connected', path: 'direct' });
+  const written = once(child.stdin, 'data');
+  const response = bridge.request('view');
+  await assert.rejects(bridge.request('tap'), /Another action/);
+  const command = JSON.parse((await written)[0].toString());
+  const request = JSON.parse(command.text);
+  assert.equal(request.type, 'view');
+  const resultFile = join(directory, 'result.json');
+  await writeFile(resultFile, JSON.stringify({ type: 'result', id: request.id, allowed: false }), { mode: 0o600 });
+  child.send({ type: 'message', path: resultFile });
+  assert.equal((await response).allowed, false);
+  const suggestionFile = join(directory, 'suggestion.json');
+  await writeFile(suggestionFile, JSON.stringify({ type: 'suggestion', text: 'What next?' }), { mode: 0o600 });
+  child.send({ type: 'message', path: suggestionFile });
+  await waitFor(() => bridge.events.length === 1);
+  assert.deepEqual(bridge.takeEvents(), [{ type: 'suggestion', text: 'What next?' }]);
+  const closing = bridge.close();
+  child.kill();
+  await closing;
+  assert.equal(bridge.status().state, 'closed');
+});
+
+test('an unanswered request expires without repeating the action', async t => {
+  const child = new FakeChild();
+  const bridge = new AgentPeerBridge({ start: () => child, responseTimeout: 50 });
+  t.after(() => bridge.fail(child));
+  bridge.connect();
+  child.send({ type: 'open', path: 'direct' });
+  await waitFor(() => bridge.status().state === 'connected');
+  let commands = 0;
+  child.stdin.on('data', () => { commands++; });
+  await assert.rejects(bridge.request('view'), /outcome may be unknown/);
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(commands, 1);
+});

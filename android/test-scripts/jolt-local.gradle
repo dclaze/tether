@@ -1,0 +1,20 @@
+def initScript = gradle.startParameter.initScripts.find { it.name == 'jolt-local.gradle' }
+def testSources = new File(initScript.parentFile, 'jolt-local')
+
+gradle.beforeProject { project ->
+    if (project.name == 'app') {
+        project.plugins.withId('com.android.application') {
+            project.dependencies.add('testImplementation', 'junit:junit:4.13.2')
+            project.dependencies.add('testImplementation', 'org.robolectric:robolectric:4.18.1')
+            project.android.sourceSets.test.java.srcDir(testSources)
+            project.android.testOptions.unitTests.includeAndroidResources = true
+            project.tasks.withType(Test).configureEach {
+                def dependencyDir = System.getenv('JOLT_ROBOLECTRIC_DEPENDENCY_DIR')
+                if (dependencyDir) {
+                    systemProperty 'robolectric.offline', 'true'
+                    systemProperty 'robolectric.dependency.dir', dependencyDir
+                }
+            }
+        }
+    }
+}

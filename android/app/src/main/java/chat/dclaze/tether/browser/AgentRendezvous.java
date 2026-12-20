@@ -1,0 +1,262 @@
+package chat.dclaze.tether.browser;
+
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipDescription;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PersistableBundle;
+import android.webkit.WebView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+
+public final class AgentRendezvous implements AgentPeer.Listener {
+    public interface Listener {
+        void onState(String state);
+        void onInviteReady();
+        boolean onOpenUi(String source);
+    }
+
+    private final Activity activity;
+    private final Listener listener;
+    private final AgentPeer peer;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService network = new ThreadPoolExecutor(0, 1, 10, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+    private volatile long generation;
+    private String base, room, hostToken, inviteToken, key;
+    private String stunServer;
+    private long expires;
+    private boolean waitingForPeer, pendingPeer, approved;
+    private volatile boolean networkApproved;
+    private boolean closed;
+    private boolean foreground;
+    private long cursor;
+
+    public AgentRendezvous(Activity activity, WebView browser, Listener listener) {
+        this.activity = activity;
+        this.listener = listener;
+        peer = new AgentPeer(activity, browser, this);
+    }
+
+    public boolean start(String httpsOrigin) {
+        return start(httpsOrigin, null);
+    }
+
+    public boolean start(String httpsOrigin, String stunUrl) {
+        requireMain();
+        if (base != null || closed) return false;
+        if (!AgentPeer.validStun(stunUrl)) return false;
+        try {
+            URI uri = new URI(httpsOrigin);
+            String path = uri.getRawPath();
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null || uri.getQuery() != null || uri.getFragment() != null || path == null || path.length() > 128 || !path.matches("(?:/[A-Za-z0-9._~-]+)*/?") || path.matches(".*/\\.{1,2}(/.*)?")) return false;
+            if (path.endsWith("/")) path = path.substring(0, path.length() - 1);
+            base = new URI("https", null, uri.getHost(), uri.getPort(), path, null, null).toString();
+        } catch (Exception invalid) { return false; }
+        stunServer = stunUrl;
+        long current = ++generation;
+        String origin = base;
+        listener.onState("creating-room");
+        network.execute(() -> {
+            try {
+                JSONObject created = request(origin, "POST", "/v1/rooms", null, new JSONObject());
+                String id = created.getString("id"), token = created.getString("hostToken"), invitation = created.getString("inviteToken");
+                long deadline = created.getLong("expiresAt");
+                if (!id.matches("[A-Za-z0-9_-]{22}") || !token.matches("[A-Za-z0-9_-]{43}") || !invitation.matches("[A-Za-z0-9_-]{43}") || deadline <= System.currentTimeMillis() || deadline > System.currentTimeMillis() + 125000) throw new IllegalArgumentException("Invalid room");
+                String signalKey = AgentSignalCrypto.newKey();
+                main.post(() -> {
+                    if (current != generation) { deleteRoom(origin, id, token); return; }
+                    room = id; hostToken = token; inviteToken = invitation; key = signalKey; expires = deadline;
+                    waitingForPeer = true;
+                    listener.onState("invite-ready");
+                    listener.onInviteReady();
+                    poll(current);
+                });
+            } catch (Exception failure) { fail(current); }
+        });
+        return true;
+    }
+
+    public boolean copyInvite() {
+        requireMain();
+        if (!foreground || Build.VERSION.SDK_INT < 33 || room == null || !waitingForPeer || System.currentTimeMillis() >= expires) return false;
+        try {
+            String invitation = new JSONObject().put("origin", base).put("id", room).put("inviteToken", inviteToken).put("key", key).put("expiresAt", expires).toString();
+            ClipData clip = ClipData.newPlainText("Tether invitation", invitation);
+            PersistableBundle extras = new PersistableBundle();
+            extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
+            clip.getDescription().setExtras(extras);
+            ClipboardManager clipboard = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+            clipboard.setPrimaryClip(clip);
+            return true;
+        } catch (Exception unavailable) { return false; }
+    }
+
+    public void onForeground() { requireMain(); foreground = true; peer.onForeground(); }
+
+    public void onBackground() {
+        requireMain();
+        foreground = false;
+        peer.onBackground();
+        if (approved) stop();
+    }
+
+    public void stop() {
+        requireMain();
+        long previous = ++generation;
+        String origin = base, id = room, token = hostToken;
+        base = room = hostToken = inviteToken = key = null;
+        stunServer = null;
+        expires = cursor = 0;
+        waitingForPeer = pendingPeer = approved = networkApproved = false;
+        peer.stop();
+        if (origin != null && id != null && token != null) deleteRoom(origin, id, token);
+        if (previous == generation) listener.onState("stopped");
+    }
+
+    public void close() { requireMain(); if (!closed) { stop(); closed = true; } }
+
+    public boolean sendSuggestion(String suggestion) { requireMain(); return peer.sendSuggestion(suggestion); }
+
+    @Override public void onHostApproved() {
+        requireMain();
+        if (room == null || !pendingPeer || System.currentTimeMillis() >= expires) { stop(); return; }
+        approved = true;
+        long current = generation;
+        String origin = base, id = room, token = hostToken;
+        network.execute(() -> {
+            try {
+                JSONObject result = request(origin, "POST", "/v1/rooms/" + id + "/approve", token, new JSONObject());
+                if (!result.optBoolean("approved") || current != generation) throw new IllegalStateException("Approval failed");
+                networkApproved = true;
+            } catch (Exception failure) { fail(current); }
+        });
+    }
+
+    @Override public void onOffer(String privateOfferJson) {
+        requireMain();
+        long current = generation;
+        String origin = base, id = room, token = hostToken, signalKey = key;
+        long deadline = expires;
+        network.execute(() -> {
+            try {
+                if (current != generation || !networkApproved) throw new IllegalStateException("Not approved");
+                JSONObject offer = validateEnvelope(privateOfferJson, id, deadline, "offer");
+                AgentSignalCrypto.Sealed sealed = AgentSignalCrypto.seal(signalKey, id, deadline, "offer", offer.toString());
+                JSONObject body = new JSONObject().put("type", "offer").put("iv", sealed.iv).put("ciphertext", sealed.ciphertext);
+                request(origin, "POST", "/v1/rooms/" + id + "/messages", token, body);
+            } catch (Exception failure) { fail(current); }
+        });
+    }
+
+    @Override public void onAnswer(String ignored) { }
+    @Override public boolean onOpenUi(String source) { return listener.onOpenUi(source); }
+    @Override public void onState(String state) {
+        if ("stopped".equals(state)) {
+            if (pendingPeer || approved) stop();
+        } else if (state.startsWith("connected:")) {
+            generation++;
+            String origin = base, id = room, token = hostToken;
+            base = room = hostToken = inviteToken = key = null;
+            waitingForPeer = false;
+            networkApproved = false;
+            if (origin != null && id != null && token != null) deleteRoom(origin, id, token);
+            listener.onState(state);
+        } else listener.onState(state);
+    }
+
+    private void poll(long current) {
+        if (current != generation || room == null) return;
+        if (System.currentTimeMillis() >= expires) { stop(); return; }
+        String origin = base, id = room, token = hostToken, signalKey = key;
+        long deadline = expires, after = cursor;
+        network.execute(() -> {
+            try {
+                JSONObject state = request(origin, "GET", "/v1/rooms/" + id + "/state?after=" + after, token, null);
+                if (state.getLong("expiresAt") != deadline) throw new IllegalStateException("Expiry mismatch");
+                boolean joined = state.getBoolean("joined");
+                JSONArray messages = state.getJSONArray("messages");
+                if (messages.length() > 1) throw new IllegalStateException("Unexpected messages");
+                String answer = null;
+                long next = after;
+                if (messages.length() == 1) {
+                    JSONObject message = messages.getJSONObject(0);
+                    next = message.getLong("seq");
+                    if (!"answer".equals(message.getString("type")) || next <= after || !networkApproved) throw new IllegalStateException("Unexpected answer");
+                    String opened = AgentSignalCrypto.open(signalKey, id, deadline, "answer", message.getString("iv"), message.getString("ciphertext"));
+                    answer = validateEnvelope(opened, id, deadline, "answer").toString();
+                }
+                String finalAnswer = answer;
+                long nextCursor = next;
+                main.post(() -> {
+                    if (current != generation) return;
+                    cursor = nextCursor;
+                    if (joined && waitingForPeer) {
+                        waitingForPeer = false; pendingPeer = true; inviteToken = null;
+                        if (!peer.requestHostConnection(id, deadline, stunServer)) { stop(); return; }
+                    }
+                    if (finalAnswer != null && !peer.applyAnswer(finalAnswer)) { stop(); return; }
+                    main.postDelayed(() -> poll(current), 2000);
+                });
+            } catch (Exception failure) { fail(current); }
+        });
+    }
+
+    private void fail(long current) {
+        main.post(() -> { if (generation == current) { listener.onState("failed"); stop(); } });
+    }
+
+    private void deleteRoom(String origin, String id, String token) {
+        network.execute(() -> { try { request(origin, "DELETE", "/v1/rooms/" + id, token, null); } catch (Exception ignored) { } });
+    }
+
+    private static JSONObject validateEnvelope(String raw, String room, long deadline, String type) throws Exception {
+        JSONObject value = new JSONObject(raw);
+        String sdp = value.getString("sdp");
+        if (value.length() != 5 || value.getInt("version") != 1 || !type.equals(value.getString("type")) || !room.equals(value.getString("session")) || value.getLong("expires") != deadline || deadline <= System.currentTimeMillis() || !sdp.startsWith("v=0") || sdp.getBytes(StandardCharsets.UTF_8).length > 12000) throw new IllegalArgumentException("Invalid envelope");
+        return value;
+    }
+
+    private static JSONObject request(String origin, String method, String path, String token, JSONObject body) throws Exception {
+        HttpURLConnection connection = (HttpURLConnection) new URL(origin + path).openConnection();
+        connection.setInstanceFollowRedirects(false);
+        connection.setConnectTimeout(8000); connection.setReadTimeout(8000);
+        connection.setRequestMethod(method);
+        connection.setRequestProperty("Cache-Control", "no-store");
+        if (token != null) connection.setRequestProperty("Authorization", "Bearer " + token);
+        if (body != null) {
+            byte[] encoded = body.toString().getBytes(StandardCharsets.UTF_8);
+            if (encoded.length > 17000) throw new IllegalArgumentException("Request too large");
+            connection.setRequestProperty("Content-Type", "application/json");
+            connection.setDoOutput(true);
+            try (java.io.OutputStream output = connection.getOutputStream()) { output.write(encoded); }
+        }
+        try {
+            if (connection.getResponseCode() / 100 != 2) throw new IllegalStateException("Rendezvous failed");
+            try (InputStream input = connection.getInputStream(); ByteArrayOutputStream result = new ByteArrayOutputStream()) {
+                byte[] buffer = new byte[4096]; int count;
+                while ((count = input.read(buffer)) != -1) { if (result.size() + count > 20000) throw new IllegalStateException("Response too large"); result.write(buffer, 0, count); }
+                return new JSONObject(result.toString("UTF-8"));
+            }
+        } finally { connection.disconnect(); }
+    }
+
+    private static void requireMain() {
+        if (Looper.myLooper() != Looper.getMainLooper()) throw new IllegalStateException("Use AgentRendezvous on the main thread");
+    }
+}
