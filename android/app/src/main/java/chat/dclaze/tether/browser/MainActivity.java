@@ -352,7 +352,7 @@ public final class MainActivity extends Activity {
     private void agentJoltSettings() {
         boolean enabled = getPreferences(MODE_PRIVATE).getBoolean("agentBackgroundAttention", false);
         new AlertDialog.Builder(this).setTitle("Background Jolt attention")
-            .setMessage("Allow a connected agent to restore Jolt, show one-line messages, react, and play attention sounds when already unmuted, even while Tether is backgrounded? The connection cannot access your offscreen page. Messages appear on your screen. Android overlay and notifications permissions are required. This setting is " + (enabled ? "on." : "off."))
+            .setMessage("Allow a connected agent to restore Jolt, show one-line messages, react, and play attention sounds when already unmuted, even while Tether is backgrounded? This requires Grant session at connection approval. The connection cannot access your offscreen page. Messages appear on your screen. Android overlay and notifications permissions are required. This setting is " + (enabled ? "on." : "off."))
             .setNegativeButton("Cancel", null)
             .setPositiveButton(enabled ? "Disable restore" : "Allow restore", (dialog, which) -> {
                 if (!enabled && Build.VERSION.SDK_INT >= 33

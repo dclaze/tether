@@ -95,7 +95,7 @@ public final class AgentPeer {
         if (transport != null && transport.getParent() == null) activity.addContentView(transport, new FrameLayout.LayoutParams(1, 1));
     }
 
-    public boolean retainsBackground() { return connected && backgroundRestore; }
+    public boolean retainsBackground() { return connected && sessionControl && backgroundRestore; }
 
     public void onForeground() {
         requireMainThread();
@@ -182,7 +182,7 @@ public final class AgentPeer {
         if (pendingOffer == null || dialog != null || !active(requestGeneration)) return;
         dialog = new AlertDialog.Builder(activity)
             .setTitle("Connect agent?")
-            .setMessage("Grant session lets the agent see and operate visible Tether, present content, direct Jolt, and perform ordinary browser actions until you disconnect. Known consequential taps and Enter still require review. Ask each time requires approval for every action. Leaving Tether suspends all page control. When you opt in to background Jolt attention, only restore, one-line messages, reactions and unmuted cues remain connected; otherwise leaving Tether disconnects. Disconnect always ends access." + (stunServer == null ? "" : " The configured STUN service can see your public IP address."))
+            .setMessage("Grant session lets the agent see and operate visible Tether, present content, direct Jolt, and perform ordinary browser actions until you disconnect. Known consequential taps and Enter still require review. Ask each time requires approval for every action and disconnects when you leave Tether. Grant session plus your separate background Jolt attention opt-in keeps only restore, one-line messages, reactions and unmuted cues connected; all page control pauses. Disconnect always ends access." + (stunServer == null ? "" : " The configured STUN service can see your public IP address."))
             .setNegativeButton("Deny", (ignored, which) -> stop())
             .setNeutralButton("Ask each time", (ignored, which) -> allowConnection(requestGeneration, false))
             .setPositiveButton("Grant session", (ignored, which) -> allowConnection(requestGeneration, true))
@@ -194,7 +194,7 @@ public final class AgentPeer {
         dialog = null;
         if (!active(requestGeneration)) { stop(); return; }
         sessionControl = grantSession;
-        backgroundRestore = listener.prepareBackgroundRestore();
+        backgroundRestore = grantSession && listener.prepareBackgroundRestore();
         JSONObject offer = pendingOffer;
         pendingOffer = null;
         if (pendingHost) listener.onHostApproved();

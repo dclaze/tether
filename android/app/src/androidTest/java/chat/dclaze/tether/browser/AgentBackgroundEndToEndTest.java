@@ -24,11 +24,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTestCase2<MainActivity> {
     public AgentBackgroundEndToEndTest() { super(MainActivity.class); }
 
-    public void testEnabledRestoresAfterHomeAndDismissal() throws Exception { exercise(true, false); }
-    public void testEnabledNotificationStop() throws Exception { exercise(true, true); }
-    public void testDisabledDisconnectsOnHome() throws Exception { exercise(false, false); }
+    public void testEnabledRestoresAfterHomeAndDismissal() throws Exception { exercise(true, false, true); }
+    public void testEnabledNotificationStop() throws Exception { exercise(true, true, true); }
+    public void testDisabledDisconnectsOnHome() throws Exception { exercise(false, false, true); }
 
-    private void exercise(boolean enabled, boolean notificationStop) throws Exception {
+    public void testAskEachTimeDisconnectsOnHome() throws Exception { exercise(true, false, false); }
+
+    private void exercise(boolean enabled, boolean notificationStop, boolean grantSession) throws Exception {
+        boolean background = enabled && grantSession;
         if (!BuildConfig.SHARE_RELAY_FIXTURE || BuildConfig.AGENT_SIGNALING_ORIGIN.isEmpty()) return;
         Instrumentation instrumentation = getInstrumentation();
         Context context = instrumentation.getTargetContext();
@@ -87,7 +90,7 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
                 output.write(clipboard.getPrimaryClip().getItemAt(0).getText().toString().getBytes(StandardCharsets.UTF_8));
             }
             assertTrue(pending.renameTo(invitation));
-            click("Grant session");
+            click(grantSession ? "Grant session" : "Ask each time");
             Field agentField = MainActivity.class.getDeclaredField("agent");
             agentField.setAccessible(true);
             AgentRendezvous agent = (AgentRendezvous) agentField.get(activity);
@@ -97,12 +100,12 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
                 try { return ((String) stateField.get(activity)).startsWith("connected:"); }
                 catch (IllegalAccessException e) { throw new AssertionError(e); }
             }, "Connected to external MCP");
-            if (enabled) waitFor(agent::backgroundAllowed, "Foreground-service grant active");
+            if (background) waitFor(agent::backgroundAllowed, "Foreground-service grant active");
             waitFor(connected::exists, "External MCP observed the connected session");
 
             shell("input keyevent KEYCODE_HOME");
             SystemClock.sleep(1000);
-            if (enabled) {
+            if (background) {
                 android.util.DisplayMetrics metrics = context.getResources().getDisplayMetrics();
                 float density = metrics.density;
                 int fromX = (int)(metrics.widthPixels - 58 * density);
@@ -113,7 +116,7 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
                 assertTrue("Dismissal should preserve approved session", agent.backgroundAllowed());
             } else waitFor(() -> !agent.backgroundAllowed(), "No background grant");
             assertTrue(ready.createNewFile());
-            if (enabled) {
+            if (background) {
                 waitFor(floating::get, "MCP restore reattaches the actual overlay");
                 assertTrue(agent.backgroundAllowed());
                 assertTrue(restored.createNewFile());
