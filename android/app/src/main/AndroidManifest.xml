@@ -7,6 +7,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <permission android:name="${applicationId}.INTERNAL_STATE" android:protectionLevel="signature" />
     <uses-permission android:name="${applicationId}.INTERNAL_STATE" />
     <application android:icon="@drawable/ic_jolt" android:label="tether" android:theme="@style/AppTheme"
@@ -28,6 +29,11 @@
         <service android:name=".JoltService" android:exported="false" android:process=":jolt" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-enabled floating browser companion" />
         </service>
+        <receiver android:name=".AgentSelfUpdate" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <service android:name=".AgentRevocationJobService" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".AgentSessionService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Approved active agent attention connection" />

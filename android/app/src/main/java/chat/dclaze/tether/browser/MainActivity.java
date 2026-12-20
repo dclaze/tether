@@ -405,10 +405,11 @@ public final class MainActivity extends Activity {
 
     private void showHomeMenu() {
         new AlertDialog.Builder(this).setTitle("Tether")
-            .setItems(new String[]{"Browse web", "Jolt settings", "Check for updates"}, (dialog, which) -> {
+            .setItems(new String[]{"Browse web", "Jolt settings", "Check for updates", "Agent updates"}, (dialog, which) -> {
                 if (which == 0) openBrowser();
                 else if (which == 1) showJoltSettings();
-                else TetherUpdates.check(this);
+                else if (which == 2) TetherUpdates.check(this);
+                else AgentSelfUpdate.settings(this);
             }).show();
     }
 

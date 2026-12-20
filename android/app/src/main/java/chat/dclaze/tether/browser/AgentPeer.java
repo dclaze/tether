@@ -396,6 +396,21 @@ public final class AgentPeer {
             if (requestIds.size() > 1024) requestIds.remove(requestIds.iterator().next());
             if (dialog != null || SystemClock.elapsedRealtime() - lastRequestAt < 750) { sendResult(id, false, null); return; }
             lastRequestAt = SystemClock.elapsedRealtime();
+            if ("request_update".equals(type) || "update_status".equals(type)) {
+                // Only a current session grant and the separate owner update opt-in authorize
+                // this native operation. Background access still requires the existing hold.
+                if (!sessionControl || !sessionActive(requestGeneration) || (!active(requestGeneration) && !retainsBackground())) {
+                    sendResult(id, false, null);
+                    return;
+                }
+                if ("update_status".equals(type)) {
+                    sendResult(id, true, AgentSelfUpdate.status(context));
+                } else {
+                    boolean scheduled = TetherUpdates.requestAgentUpdate(context);
+                    sendResult(id, scheduled, AgentSelfUpdate.status(context));
+                }
+                return;
+            }
             if (!active(requestGeneration)) {
                 boolean attention = "show_jolt".equals(type) || "jolt_react".equals(type)
                     || "jolt_sound".equals(type) || ("jolt_message".equals(type) && validText(request.optString("text")));

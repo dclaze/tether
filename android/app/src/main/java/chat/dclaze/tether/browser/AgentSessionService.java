@@ -23,7 +23,20 @@ import java.util.function.Consumer;
 
 /** Foreground owner of a consented background attention connection, in the browser process. */
 public final class AgentSessionService extends Service {
+    private static final String RESUME_AFTER_UPDATE = "chat.dclaze.tether.RESUME_AFTER_UPDATE";
     private static AgentRendezvous owner;
+
+    static void resumeAfterUpdate(Context context) {
+        if (!context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE)
+                .getBoolean("agentBackgroundAttention", false)
+            || !Settings.canDrawOverlays(context) || !notificationsVisible(context)
+            || new AgentPairingStore(context).read() == null) return;
+        try {
+            context.startForegroundService(new Intent(context, AgentSessionService.class).setAction(RESUME_AFTER_UPDATE));
+        } catch (RuntimeException unavailable) {
+            // A later user launch resumes an approved pairing if Android denies background start.
+        }
+    }
     private static String holdToken;
     private static Context application;
     private static AgentSessionService live;
@@ -193,7 +206,7 @@ public final class AgentSessionService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        if (owner == null && intent == null) {
+        if (owner == null && (intent == null || RESUME_AFTER_UPDATE.equals(intent.getAction()))) {
             AgentRendezvous restored = AgentRendezvous.restoreFromService(this, backgroundLifecycle());
             if (restored != null) {
                 owner = restored;

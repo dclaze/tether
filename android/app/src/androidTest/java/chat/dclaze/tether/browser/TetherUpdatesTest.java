@@ -7,6 +7,21 @@ import java.io.File;
 import java.io.FileOutputStream;
 
 public final class TetherUpdatesTest extends AndroidTestCase {
+    public void testAgentUpdateRequiresExplicitOptIn() throws Exception {
+        AgentSelfUpdate.setEnabled(getContext(), false);
+        assertFalse(TetherUpdates.requestAgentUpdate(getContext()));
+        assertFalse(AgentSelfUpdate.status(getContext()).getBoolean("enabled"));
+    }
+
+    public void testReportInstalledOnlyAfterVersionReadback() throws Exception {
+        long installed = TetherUpdates.versionCode(TetherUpdates.installedPackage(getContext()));
+        AgentSelfUpdate.record(getContext(), "verifying", installed + 1, -1);
+        assertEquals("verifying", AgentSelfUpdate.status(getContext()).getString("state"));
+        AgentSelfUpdate.record(getContext(), "verifying", installed, -1);
+        assertEquals("installed", AgentSelfUpdate.status(getContext()).getString("state"));
+        AgentSelfUpdate.setEnabled(getContext(), false);
+    }
+
     private JSONObject release(String tag, String url) throws Exception {
         return new JSONObject().put("tag_name", tag).put("draft", false).put("prerelease", true)
             .put("assets", new JSONArray().put(new JSONObject().put("name", "tether-browser-preview.apk")
