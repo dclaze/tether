@@ -26,6 +26,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -50,6 +51,7 @@ public final class MainActivity extends Activity {
     private JoltSound joltSound;
     private Button homeAction;
     private boolean foreground;
+    private SharedBrowsing sharing;
     private static final String RADIO_ORIGIN = "https://radio-club-study-2026.dclaze.chatgpt.site";
 
     @Override public void onCreate(Bundle state) {
@@ -104,6 +106,22 @@ public final class MainActivity extends Activity {
         joltButton.setOnClickListener(v -> requestJolt());
         toolbar.addView(joltButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
         root.addView(toolbar);
+        LinearLayout sharingBar = new LinearLayout(this);
+        sharingBar.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        sharingBar.setPadding(dp(8), 0, dp(8), 0);
+        sharingBar.setBackgroundColor(Color.rgb(239, 224, 247));
+        LinearLayout viewers = new LinearLayout(this);
+        viewers.setGravity(Gravity.CENTER_VERTICAL);
+        viewers.setVisibility(View.GONE);
+        sharingBar.addView(viewers);
+        Button shareButton = new Button(this);
+        shareButton.setText("Share"); shareButton.setAllCaps(false);
+        shareButton.setTextColor(Color.rgb(66, 39, 83));
+        shareButton.setBackground(rounded(Color.rgb(222, 197, 235), 18));
+        LinearLayout.LayoutParams shareSize = new LinearLayout.LayoutParams(dp(112), dp(40));
+        shareSize.setMargins(dp(8), dp(3), 0, dp(3));
+        sharingBar.addView(shareButton, shareSize);
+        root.addView(sharingBar);
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100); progress.setProgressTintList(ColorStateList.valueOf(Color.rgb(167, 104, 190))); progress.setVisibility(View.GONE);
         root.addView(progress, new LinearLayout.LayoutParams(-1, dp(3)));
@@ -151,7 +169,11 @@ public final class MainActivity extends Activity {
                 Toast.makeText(MainActivity.this, "This preview opens HTTPS links only", Toast.LENGTH_SHORT).show();
                 return true;
             }
+            @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                if (sharing != null) sharing.pageChanged();
+            }
             @Override public void onPageFinished(WebView view, String url) {
+                if (sharing != null) sharing.pageChanged();
                 boolean isHome = url != null && url.startsWith("https://tether.invalid/");
                 hero.setVisibility(isHome ? View.VISIBLE : View.GONE); homeAction.setVisibility(isHome ? View.VISIBLE : View.GONE); soundControls.setVisibility(isHome ? View.VISIBLE : View.GONE); homeJolt.setAwake(isHome);
                 if (url != null && !isHome) address.setText(url);
@@ -163,7 +185,12 @@ public final class MainActivity extends Activity {
                 progress.setVisibility(value >= 100 ? View.GONE : View.VISIBLE);
             }
         });
-        root.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
+        FrameLayout browserSurface = new FrameLayout(this);
+        browserSurface.addView(web, new FrameLayout.LayoutParams(-1, -1));
+        SharedBrowsing.PointerOverlay pointers = new SharedBrowsing.PointerOverlay(this);
+        browserSurface.addView(pointers, new FrameLayout.LayoutParams(-1, -1));
+        root.addView(browserSurface, new LinearLayout.LayoutParams(-1, 0, 1));
+        sharing = new SharedBrowsing(this, web, shareButton, viewers, pointers);
         setContentView(root);
         if (state == null || web.restoreState(state) == null) showHome();
         if (state == null && !Settings.canDrawOverlays(this) && !getPreferences(MODE_PRIVATE).getBoolean("joltPromptShown", false)) {
@@ -250,7 +277,7 @@ public final class MainActivity extends Activity {
             });
         }
     }
-    @Override protected void onPause() { foreground = false; if (joltButton != null) joltButton.setAwake(false); if (homeJolt != null) homeJolt.setAwake(false); super.onPause(); }
+    @Override protected void onPause() { foreground = false; if (sharing != null) sharing.stop(); if (joltButton != null) joltButton.setAwake(false); if (homeJolt != null) homeJolt.setAwake(false); super.onPause(); }
     private void startJolt() { startForegroundService(new Intent(this, JoltService.class)); }
     private boolean joltRunning() {
         ActivityManager manager = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
@@ -293,7 +320,7 @@ public final class MainActivity extends Activity {
         state.putBoolean("awaitingAppInfo", awaitingAppInfo);
         super.onSaveInstanceState(state); web.saveState(state);
     }
-    @Override public void onDestroy() { joltSound.close(); web.destroy(); super.onDestroy(); }
+    @Override public void onDestroy() { if (sharing != null) sharing.close(); joltSound.close(); web.destroy(); super.onDestroy(); }
     private GradientDrawable rounded(int color, int radius) { GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(radius)); return d; }
     private int dp(int n) { return (int)(getResources().getDisplayMetrics().density * n + .5f); }
 }
