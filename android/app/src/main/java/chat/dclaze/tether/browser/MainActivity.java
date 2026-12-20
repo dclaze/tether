@@ -268,6 +268,7 @@ public final class MainActivity extends Activity {
             @Override public View canvas() { return root; }
             @Override public void onBackgroundMessage(String message) {
                 showAgentBubble(message, true, false);
+                if (interactiveSurface != null && joltActive) JoltOverlayControl.clearAgentMessage(MainActivity.this);
             }
             @Override public void onAgentContent(String activity) {
                 showAgentBubble(activity, false, true);
@@ -371,7 +372,7 @@ public final class MainActivity extends Activity {
         joltButton.react();
         if (hero.isShown()) homeJolt.react();
         if (showFloating && joltActive) {
-            if (authored) JoltOverlayControl.showAgentMessage(this, message);
+            if (authored && interactiveSurface == null) JoltOverlayControl.showAgentMessage(this, message);
             else {
                 // The app bubble is visible beside the controls. Keep the floating companion
                 // animated without placing a second touchable bubble over the decision card.
@@ -616,6 +617,10 @@ public final class MainActivity extends Activity {
     private boolean showInteractiveContent(String source, java.util.function.Consumer<String> onSuggestion, java.util.Set<String> decisionChoices) {
         if (!foreground || isFinishing() || isDestroyed()) return false;
         closeInteractiveContent();
+        // Leave the browser's text editor before presenting a card with its own controls.
+        ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(web.getWindowToken(), 0);
+        web.clearFocus();
+        address.clearFocus();
         try {
             interactiveRenderer = new TetherOpenUI(this, suggestion -> {
                 if (decisionChoices != null) {

@@ -41,10 +41,14 @@ public final class AgentAttentionUiTest extends ActivityInstrumentationTestCase2
             assertTrue(message.getText().toString().contains("Please review this with me."));
             assertTrue(message.getContentDescription().toString().contains("Review the card below."));
             assertReacting(animateUntil, toolbarJolt);
+            expireReaction(animateUntil, toolbarJolt);
+            assertTrue(listener.onCanvasAction("jolt_message", "Review the options carefully."));
+            assertTrue(message.getText().toString().contains("Review the options carefully."));
+            assertReacting(animateUntil, toolbarJolt);
             LinearLayout card = (LinearLayout) field(activity, "interactiveSurface");
             assertTrue(card.getChildAt(0).performClick());
             assertFalse(message.getText().toString().contains("needs a choice"));
-            assertTrue(message.getText().toString().contains("Please review this with me."));
+            assertTrue(message.getText().toString().contains("Review the options carefully."));
             assertTrue(listener.onCanvasAction("show_home", ""));
             assertTrue(message.getText().toString().contains("Your agent opened Tether home."));
             listener.onState("stopped");

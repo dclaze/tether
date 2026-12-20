@@ -304,11 +304,24 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             assertNotNull("Decision card visibly rendered", decision);
             assertAgentBubble(activity, "Your agent needs a choice. Review the card below.");
             waitForOverlayWindows(app, 1);
-            JSONObject bounds = new JSONObject(evaluate(decision, "(()=>{const b=[...document.querySelectorAll('button')].find(e=>e.innerText==='Option B');if(!b)return {};const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,width:innerWidth}})()"));
+            for (int attempt = 0; attempt < 100 && !message.getText().toString().contains("Review the options carefully."); attempt++) SystemClock.sleep(100);
+            assertAgentBubble(activity, "Review the options carefully.");
+            waitForOverlayWindows(app, 1);
+            // The added bubble reduces the viewport. Scroll the actual option into view before physical input.
+            JSONObject bounds = new JSONObject(evaluate(decision, "(()=>{const b=[...document.querySelectorAll('button')].find(e=>e.innerText==='Option B');if(!b)return {};b.scrollIntoView({block:'center'});const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,width:innerWidth}})()"));
             int[] location = new int[2], size = new int[2]; WebView selected = decision;
-            instrumentation.runOnMainSync(() -> { selected.getLocationOnScreen(location); size[0] = selected.getWidth(); });
+            android.graphics.Rect visible = new android.graphics.Rect();
+            instrumentation.runOnMainSync(() -> {
+                selected.getLocationOnScreen(location);
+                size[0] = selected.getWidth();
+                size[1] = selected.getHeight();
+                assertTrue("Decision WebView must have a visible viewport", selected.getLocalVisibleRect(visible));
+            });
             double scale = size[0] / bounds.getDouble("width");
-            float tapX = location[0] + (float)(bounds.getDouble("x") * scale), tapY = location[1] + (float)(bounds.getDouble("y") * scale);
+            float localX = (float)(bounds.getDouble("x") * scale), localY = (float)(bounds.getDouble("y") * scale);
+            assertTrue("Decision option must be in the visible WebView: " + visible + " at " + localX + "," + localY,
+                visible.contains((int)localX, (int)localY));
+            float tapX = location[0] + localX, tapY = location[1] + localY;
             long time = SystemClock.uptimeMillis();
             MotionEvent touchDown = MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN, tapX, tapY, 0);
             MotionEvent touchUp = MotionEvent.obtain(time, time + 60, MotionEvent.ACTION_UP, tapX, tapY, 0);
@@ -317,6 +330,11 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             touchDown.recycle(); touchUp.recycle();
             for (int attempt = 0; attempt < 60 && rendererField.get(activity) != null; attempt++) SystemClock.sleep(100);
             assertNull("Decision button must close its card without another approval", rendererField.get(activity));
+            assertAgentBubble(activity, "Review the options carefully.");
+            instrumentation.runOnMainSync(() -> {
+                Button dismiss = findButton(activity.getWindow().getDecorView(), "Dismiss message");
+                assertNotNull(dismiss); assertTrue(dismiss.performClick());
+            });
             assertAgentBubble(activity, null);
             waitForOverlayWindows(app, 1);
             assertTrue(complete.createNewFile());

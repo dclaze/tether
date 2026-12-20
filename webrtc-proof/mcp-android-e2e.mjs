@@ -117,6 +117,7 @@ async function main() {
     await waitFor(() => privateFile('mcp-fixture-card-ready'));
     assert.equal((await call('view_canvas')).data.allowed, true);
     assert.equal((await call('present_decision', { title: 'Choose fixture', options: ['Option A', 'Option B'] })).data.allowed, true);
+    assert.equal((await call('jolt_message', { text: 'Review the options carefully.' })).data.allowed, true);
     await waitFor(async () => (await call('events')).data.events.some(event => event.text === 'Option B'));
     process.stdout.write('Decision choice returned to connected agent.\n');
     await waitFor(() => privateFile('mcp-fixture-complete'));
