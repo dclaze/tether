@@ -39,6 +39,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         default void onBackgroundMessage(String message) { }
         default void onViewerMessage(String packet) { }
         default void onPairingPermissions() { }
+        default void onHarnessProfile(HarnessProfile profile) { }
     }
 
     public interface BackgroundLifecycle {
@@ -57,6 +58,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     private Listener listener;
     private Activity attachedActivity;
     private String currentState = "stopped";
+    private HarnessProfile harnessProfile;
     private String pendingAttentionMessage;
     private final AgentPeer peer;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -135,6 +137,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         shared.attachedActivity = activity;
         shared.listener = listener;
         shared.peer.attach(activity, browser);
+        listener.onHarnessProfile(shared.harnessProfile);
         listener.onState(shared.currentState);
         return shared;
     }
@@ -236,7 +239,15 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         if (!peer.retainsBackground() && pairing == null && !peer.isPairingSetup() && !awaitingOwner && attachedActivity == null) close();
     }
 
+    @Override public HarnessProfile harnessProfile() { return harnessProfile; }
+
+    private void updateHarnessProfile(HarnessProfile profile) {
+        harnessProfile = profile;
+        if (listener != null) listener.onHarnessProfile(profile);
+    }
+
     private void publishState(String state) {
+        if (!HarnessConnectionView.isVisibleState(state) && !"pairing-connecting".equals(state)) updateHarnessProfile(null);
         currentState = state;
         if (listener != null) listener.onState(state);
     }
@@ -335,9 +346,11 @@ public final class AgentRendezvous implements AgentPeer.Listener {
                 JSONObject state = pacedRequest(origin, "GET", "/v1/rooms/" + id + "/state?after=0", token, null);
                 if (state.getLong("expiresAt") != deadline || !state.getBoolean("joined") || state.getBoolean("approved")
                     || state.getJSONArray("messages").length() != 0 || System.currentTimeMillis() >= deadline) throw new IllegalArgumentException("Invalid room");
+                HarnessProfile profile = HarnessProfile.read(state.optJSONObject("harness"), signalKey, id, deadline);
                 main.post(() -> {
                     if (current != generation) return;
                     room = id; hostToken = token; key = signalKey; expires = deadline;
+                    updateHarnessProfile(profile);
                     pendingPeer = true;
                     if (!peer.requestHostConnection(id, deadline, stunServer)) { stop(); return; }
                     main.postDelayed(() -> poll(current), 2000);
@@ -571,9 +584,11 @@ public final class AgentRendezvous implements AgentPeer.Listener {
                 JSONObject state = request(origin, "GET", "/v1/rooms/" + id + "/state?after=0", token, null);
                 if (state.getLong("expiresAt") != deadline || !state.getBoolean("joined") || state.getBoolean("approved")
                     || state.getJSONArray("messages").length() != 0 || System.currentTimeMillis() >= deadline) throw new IllegalArgumentException("Invalid room");
+                HarnessProfile profile = HarnessProfile.read(state.optJSONObject("harness"), invite.optString("key"), id, deadline);
                 main.post(() -> {
                     if (current != generation || pairing == null || !authorizationActive()) return;
                     room = id; hostToken = token; key = invite.optString("key"); expires = deadline;
+                    updateHarnessProfile(profile);
                     stunServer = BuildConfig.AGENT_STUN_SERVER.isEmpty() ? null : BuildConfig.AGENT_STUN_SERVER;
                     pendingPeer = true;
                     if (!peer.resumePairedHost(id, deadline, stunServer)) { transportFailed(); return; }
@@ -591,6 +606,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         requireMain();
         if (room == null || !pendingPeer || System.currentTimeMillis() >= expires) { stop(); return; }
         approved = true;
+        publishState("connecting");
         long current = generation;
         String origin = base, id = room, token = hostToken;
         JSONObject initialPair = pairApprovalPending ? pairing : null;
@@ -644,6 +660,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         if ("stopped".equals(state)) {
             if (pendingPeer || approved) transportFailed();
         } else if (state.startsWith("connected:")) {
+            if (currentState.startsWith("connected:")) { publishState(state); return; }
             generation++;
             String origin = base, id = room, token = hostToken;
             base = room = hostToken = inviteToken = key = null;
@@ -676,6 +693,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
                     String opened = AgentSignalCrypto.open(signalKey, id, deadline, "answer", message.getString("iv"), message.getString("ciphertext"));
                     answer = validateEnvelope(opened, id, deadline, "answer").toString();
                 }
+                HarnessProfile profile = !viewerMode && joined ? HarnessProfile.read(state.optJSONObject("harness"), signalKey, id, deadline) : null;
                 String finalAnswer = answer;
                 long nextCursor = next;
                 main.post(() -> {
@@ -683,6 +701,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
                     cursor = nextCursor;
                     if (joined && waitingForPeer) {
                         waitingForPeer = false; pendingPeer = true; inviteToken = null;
+                        updateHarnessProfile(profile);
                         if (!peer.requestHostConnection(id, deadline, stunServer)) { stop(); return; }
                     }
                     if (finalAnswer != null && !peer.applyAnswer(finalAnswer)) { transportFailed(); return; }

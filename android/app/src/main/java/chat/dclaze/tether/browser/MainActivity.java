@@ -66,6 +66,8 @@ public final class MainActivity extends Activity {
     private AgentRendezvous agent;
     private AgentRendezvous.Listener agentListener;
     private String agentState = "stopped";
+    private HarnessProfile harnessProfile;
+    private HarnessConnectionView harnessConnection;
     private long agentSessionEpoch;
     private boolean pairingOverlayRequested;
     private boolean pairingNotificationSettingsRequested;
@@ -205,6 +207,9 @@ public final class MainActivity extends Activity {
         hero = new LinearLayout(this); hero.setGravity(Gravity.CENTER);
         homeJolt = new JoltView(this); homeJolt.setContentDescription("Jolt settings"); homeJolt.setOnClickListener(v -> showJoltSettings());
         hero.addView(homeJolt, new LinearLayout.LayoutParams(dp(132), dp(132)));
+        harnessConnection = new HarnessConnectionView(this);
+        harnessConnection.setVisibility(View.GONE);
+        hero.addView(harnessConnection, new LinearLayout.LayoutParams(-1, -2));
         root.addView(hero, new LinearLayout.LayoutParams(-1, dp(132)));
         connectAgent = new Button(this); connectAgent.setText("Connect agent"); connectAgent.setTextSize(16); connectAgent.setAllCaps(false);
         connectAgent.setTextColor(Color.WHITE); connectAgent.setBackground(rounded(Color.rgb(91, 56, 111), 24));
@@ -254,6 +259,7 @@ public final class MainActivity extends Activity {
         agentListener = new AgentRendezvous.Listener() {
             @Override public void onState(String state) {
                 agentState = state;
+                updateHarnessConnection();
                 String label = state.endsWith(":session") ? "Agent full" : state.startsWith("connected:") ? "Agent on" : "pairing-revoking".equals(state) ? "Revoke pending" : state.startsWith("pairing-") ? "Agent paired" : "Agent";
                 agentStatus.setText(label);
                 connectAgent.setText(("stopped".equals(state) || "failed".equals(state)) ? "Connect agent" : label);
@@ -264,6 +270,10 @@ public final class MainActivity extends Activity {
                 }
                 if ("approval-pending".equals(state) && !foreground) JoltOverlayControl.showPrompt(MainActivity.this, JoltPrompt.CONNECTION_REVIEW);
                 if ("failed".equals(state) && foreground) Toast.makeText(MainActivity.this, "Agent connection failed", Toast.LENGTH_SHORT).show();
+            }
+            @Override public void onHarnessProfile(HarnessProfile profile) {
+                harnessProfile = profile;
+                updateHarnessConnection();
             }
             @Override public void onInviteReady() { if (foreground) showAgentMenu(); }
             @Override public void onPairingPermissions() { beginPairingPermissions(); }
@@ -592,6 +602,17 @@ public final class MainActivity extends Activity {
         else showHome();
     }
 
+    private void updateHarnessConnection() {
+        boolean show = HarnessConnectionView.isVisibleState(agentState);
+        harnessConnection.update(agentState, harnessProfile);
+        harnessConnection.setVisibility(show ? View.VISIBLE : View.GONE);
+        homeJolt.setVisibility(show ? View.GONE : View.VISIBLE);
+        hero.getLayoutParams().height = show ? -2 : dp(132);
+        hero.requestLayout();
+        harnessConnection.setActive(show && homeMode && interactiveSurface == null);
+        homeJolt.setAwake(!show && homeMode && interactiveSurface == null);
+    }
+
     private void updateMode() {
         boolean presentation = interactiveSurface != null;
         boolean visible = homeMode && !presentation;
@@ -605,7 +626,8 @@ public final class MainActivity extends Activity {
         agentStatus.setVisibility(visible ? View.GONE : View.VISIBLE);
         hero.setVisibility(visibility);
         connectAgent.setVisibility(visibility);
-        homeJolt.setAwake(visible);
+        homeJolt.setAwake(visible && !HarnessConnectionView.isVisibleState(agentState));
+        harnessConnection.setActive(visible && HarnessConnectionView.isVisibleState(agentState));
     }
     private boolean sendGuestChoice(String participantId, String name, String option) {
         if (!foreground || agent == null || currentDecisionOptions == null || currentDecisionEpoch != agentSessionEpoch || !currentDecisionOptions.contains(option)) return false;
@@ -739,7 +761,8 @@ public final class MainActivity extends Activity {
         if (pairingNotificationSettingsRequested) { pairingNotificationSettingsRequested = false; finishPairingPermissions(AgentSessionService.notificationsVisible(this)); }
         refreshJoltState();
         if (joltButton != null) joltButton.setAwake(true);
-        if (homeJolt != null) homeJolt.setAwake(hero.getVisibility() == View.VISIBLE);
+        if (homeJolt != null) homeJolt.setAwake(hero.getVisibility() == View.VISIBLE && !HarnessConnectionView.isVisibleState(agentState));
+        if (harnessConnection != null) harnessConnection.setActive(hero.getVisibility() == View.VISIBLE && HarnessConnectionView.isVisibleState(agentState));
         if (awaitingAppInfo) {
             awaitingAppInfo = false;
             getWindow().getDecorView().post(() -> {
@@ -772,7 +795,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    @Override protected void onPause() { foreground = false; if (agent != null) agent.detach(this); if (sharing != null) sharing.stop(); if (directViewer != null) directViewer.onBackground(); if (joltButton != null) joltButton.setAwake(false); if (homeJolt != null) homeJolt.setAwake(false); super.onPause(); }
+    @Override protected void onPause() { foreground = false; if (agent != null) agent.detach(this); if (sharing != null) sharing.stop(); if (directViewer != null) directViewer.onBackground(); if (joltButton != null) joltButton.setAwake(false); if (homeJolt != null) homeJolt.setAwake(false); if (harnessConnection != null) harnessConnection.setActive(false); super.onPause(); }
     private void startJolt() { startForegroundService(new Intent(this, JoltService.class)); }
     private void setJoltActive(boolean active) {
         joltActive = active;

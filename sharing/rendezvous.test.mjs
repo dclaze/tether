@@ -230,3 +230,24 @@ test('persistent enrollment is disabled by default and designated machine capaci
   await f.send(`/v1/pairs/${approved[0].pairId}`, 'DELETE', approved[0].phoneToken);
   assert.equal((await newPair(f, '203.0.113.21')).status, 201);
 });
+
+test('harness preview is encrypted, host-only, bounded and removed on consent', async t => {
+  const { sealHarnessProfile } = await import('../webrtc-proof/harness-profile.mjs');
+  const f = fixture(Date.now()); t.after(() => f.db.close());
+  const room = (await f.send('/v1/rooms', 'POST', null, {})).body;
+  const base = `/v1/rooms/${room.id}`;
+  const secret = createSignalKey();
+  const profile = { name: 'Synthetic harness' };
+  const harness = await sealHarnessProfile(secret, room.id, room.expiresAt, profile);
+  assert.equal((await f.send(base + '/join', 'POST', room.inviteToken, { harness: { ...harness, ciphertext: 'a'.repeat(11501) } })).status, 400);
+  const joined = await f.send(base + '/join', 'POST', room.inviteToken, { harness });
+  assert.equal(joined.status, 201);
+  const host = (await f.send(base + '/state', 'GET', room.hostToken)).body;
+  assert.deepEqual(host.harness, harness);
+  assert.equal(host.approved, false);
+  assert.equal(JSON.stringify(host).includes(profile.name), false);
+  assert.equal((await f.send(base + '/state', 'GET', joined.body.peerToken)).body.harness, undefined);
+  assert.equal((await f.send(base + '/state', 'GET', room.inviteToken)).status, 403);
+  assert.equal((await f.send(base + '/approve', 'POST', room.hostToken, {})).status, 200);
+  assert.equal((await f.send(base + '/state', 'GET', room.hostToken)).body.harness, undefined);
+});

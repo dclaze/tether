@@ -126,7 +126,7 @@ final class JoltView extends View {
             canvas.drawPath(body, paint);
         }
         paint.setColor(Color.WHITE); paint.setStyle(Paint.Style.FILL);
-        if (Build.VERSION.SDK_INT >= 33 && clayMaterial != null) {
+        if (Build.VERSION.SDK_INT >= 33 && clayMaterial != null && canvas.isHardwareAccelerated()) {
             ProceduralMaterial.update(clayMaterial, elapsed / 1000f, energy);
             paint.setShader(clayMaterial);
         } else paint.setShader(clay);

@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { openSignal, sealSignal } from './signal-crypto.mjs';
 import { makePairEnrollmentProof, sealPairOffer } from './pair-crypto.mjs';
 import { readEnrollmentSeed } from './enrollment-key.mjs';
+import { readHarnessProfile, sealHarnessProfile } from './harness-profile.mjs';
 import { markRevocationPending, pairFileStatus, pairRequest, readPair, removePair, revokeStoredPair, storePair, validatePairCreation, verifyPairDirectory } from './pair-store.mjs';
 
 import { pairLeaseMilliseconds, pairTransportAuthorized, reconnectDelay, roomPollInterval } from './reconnect-policy.mjs';
@@ -89,7 +90,7 @@ async function request(invite, method, suffix, token, body, collection = 'rooms'
     headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {})
   });
-  if (!response.ok) throw new Error('Rendezvous request failed');
+  if (!response.ok) throw Object.assign(new Error('Rendezvous request failed'), { status: response.status });
   const reader = response.body.getReader();
   const chunks = []; let size = 0;
   try {
@@ -187,7 +188,16 @@ async function runRoom(invitation, stun, mode, failures = 0) {
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   abort.signal.throwIfAborted();
   stage('joining-room');
-  const joined = await request(invitation, 'POST', `/${invitation.id}/join`, invitation.inviteToken, {});
+  const profile = await readHarnessProfile();
+  const joinBody = profile ? { harness: await sealHarnessProfile(invitation.key, invitation.id, invitation.expiresAt, profile) } : {};
+  let joined;
+  try { joined = await request(invitation, 'POST', `/${invitation.id}/join`, invitation.inviteToken, joinBody); }
+  catch (error) {
+    // Older brokers reject extra join fields with 403 before consuming the invite.
+    // Never retry an uncertain network failure or a successful claim.
+    if (!profile || error.status !== 403) throw error;
+    joined = await request(invitation, 'POST', `/${invitation.id}/join`, invitation.inviteToken, {});
+  }
   if (!/^[A-Za-z0-9_-]{43}$/.test(joined.peerToken)) throw new Error('Invalid join');
   invitation.inviteToken = null;
   if (mode !== 'join') {
