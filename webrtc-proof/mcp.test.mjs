@@ -49,7 +49,7 @@ test('MCP exposes only implemented phone actions and preserves approval', async 
   const [left, right] = InMemoryTransport.createLinkedPair();
   await server.connect(left); await client.connect(right);
   t.after(async () => { await close(); await client.close(); await server.close(); });
-  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), ['tether_close_openui', 'tether_connect', 'tether_connect_link', 'tether_disconnect', 'tether_events', 'tether_jolt_message', 'tether_jolt_react', 'tether_jolt_sound', 'tether_jolt_status', 'tether_key', 'tether_navigate', 'tether_present_decision', 'tether_present_openui', 'tether_scroll', 'tether_show_home', 'tether_show_jolt', 'tether_status', 'tether_tap', 'tether_type_text', 'tether_view', 'tether_view_canvas']);
+  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), ['tether_close_openui', 'tether_connect', 'tether_connect_link', 'tether_connect_persistent', 'tether_disconnect', 'tether_events', 'tether_jolt_message', 'tether_jolt_react', 'tether_jolt_sound', 'tether_jolt_status', 'tether_key', 'tether_navigate', 'tether_present_decision', 'tether_present_openui', 'tether_resume_persistent', 'tether_revoke_persistent', 'tether_scroll', 'tether_show_home', 'tether_show_jolt', 'tether_status', 'tether_tap', 'tether_type_text', 'tether_view', 'tether_view_canvas']);
   assert.equal((await client.callTool({ name: 'tether_connect', arguments: {} })).structuredContent.state, 'joining');
   assert.equal(calls[0].input.stun, 'stun:stun.l.google.com:19302');
   const link = await client.callTool({ name: 'tether_connect_link', arguments: {} });
@@ -123,4 +123,90 @@ test('an unanswered request expires without repeating the action', async t => {
   await assert.rejects(bridge.request('view'), /outcome may be unknown/);
   await new Promise(resolve => setTimeout(resolve, 80));
   assert.equal(commands, 1);
+});
+
+test('persistent helper death resumes the same credential without replaying a pending action', async context => {
+  const { randomBytes } = await import('node:crypto');
+  const { storePair, pairFileStatus } = await import('./pair-store.mjs');
+  const directory = await mkdtemp(join(tmpdir(), 'tether-helper-recovery-'));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const pairFile = join(directory, 'pair.json');
+  await storePair(pairFile, {
+    origin: 'https://fixture.invalid',
+    pairId: randomBytes(16).toString('base64url'),
+    machineToken: randomBytes(32).toString('base64url'),
+    pairKey: randomBytes(32).toString('base64url')
+  });
+  const launches = [];
+  const bridge = new AgentPeerBridge({
+    recoveryBase: 10,
+    start: (_command, args) => {
+      const child = new FakeChild();
+      launches.push({ child, args, sent: [] });
+      child.stdin.on('data', raw => {
+        const command = JSON.parse(raw.toString());
+        launches.find(item => item.child === child).sent.push(command);
+        if (command.type === 'stop') child.kill();
+      });
+      return child;
+    }
+  });
+  context.after(() => bridge.close());
+  await bridge.resumePersistent({ pairFile, stun: '' });
+  launches[0].child.send({ type: 'open', path: 'direct' });
+  await waitFor(() => bridge.status().state === 'connected');
+  const action = bridge.request('tap');
+  const result = assert.rejects(action, /outcome may be unknown/);
+  await waitFor(() => launches[0].sent.length === 1);
+  launches[0].child.kill();
+  await result;
+  await waitFor(() => launches.length === 2);
+  assert.equal(launches[1].args[1], '--resume-persistent');
+  assert.equal(launches[1].args[2], pairFile);
+  assert.deepEqual(launches[1].sent, []);
+  launches[1].child.send({ type: 'open', path: 'direct' });
+  await waitFor(() => bridge.status().state === 'connected');
+  await bridge.close();
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(launches.length, 2);
+  assert.equal(await pairFileStatus(pairFile), 'present');
+});
+
+test('revocation tombstone retries after a new peer instance starts, without launching a helper', async context => {
+  const { randomBytes } = await import('node:crypto');
+  const { pairFileStatus, storePair } = await import('./pair-store.mjs');
+  const directory = await mkdtemp(join(tmpdir(), 'tether-revoke-restart-'));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const pairFile = join(directory, 'pair.json');
+  await storePair(pairFile, {
+    origin: 'https://fixture.invalid',
+    pairId: randomBytes(16).toString('base64url'),
+    machineToken: randomBytes(32).toString('base64url'),
+    pairKey: randomBytes(32).toString('base64url')
+  });
+  let launches = 0, retries = 0;
+  const before = new AgentPeerBridge({
+    start: () => { launches++; return new FakeChild(); },
+    revokePair: async () => { throw new Error('offline'); }
+  });
+  await assert.rejects(before.revokePersistent({ pairFile }), /revocation pending/);
+  assert.equal(await pairFileStatus(pairFile), 'revocation-pending');
+  assert.equal(before.status().state, 'revocation-pending');
+  await before.close();
+  const after = new AgentPeerBridge({
+    revocationBase: 20,
+    start: () => { launches++; return new FakeChild(); },
+    revokePair: async () => {
+      if (++retries === 1) throw new Error('offline');
+      await rm(pairFile + '.revoking');
+    }
+  });
+  context.after(() => after.close());
+  await assert.rejects(after.resumePersistent({ pairFile: pairFile + '.revoking', stun: '' }), /Reserved persistent revocation path/);
+  assert.equal((await after.resumePersistent({ pairFile, stun: '' })).state, 'revocation-pending');
+  assert.equal(launches, 0);
+  await waitFor(() => after.status().state === 'closed');
+  assert.equal(await pairFileStatus(pairFile), 'missing');
+  assert.equal(retries, 2);
+  assert.equal(launches, 0);
 });

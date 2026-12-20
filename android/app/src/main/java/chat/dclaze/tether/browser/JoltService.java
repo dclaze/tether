@@ -60,6 +60,7 @@ public final class JoltService extends Service implements SensorEventListener {
             boolean authorized = agentHold != null && agentHold.equals(token);
             if (authorized && message.what == REGISTER_AGENT && message.replyTo != null) {
                 registerAgentClient(token, message.replyTo.getBinder());
+                replyRestored(message.replyTo, message.arg2, agentClient != null);
                 return true;
             }
             if (authorized && agentClient != null && Settings.canDrawOverlays(this)

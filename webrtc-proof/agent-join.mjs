@@ -1,14 +1,20 @@
 import http from 'node:http';
 import { createRequire } from 'node:module';
-import { constants } from 'node:fs';
-import { mkdtemp, open, readFile, writeFile, rm } from 'node:fs/promises';
+import { constants, existsSync } from 'node:fs';
+import { mkdtemp, open, readFile, writeFile, rm, unlink } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createInterface } from 'node:readline';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openSignal, sealSignal } from './signal-crypto.mjs';
+import { makePairEnrollmentProof, sealPairOffer } from './pair-crypto.mjs';
+import { readEnrollmentSeed } from './enrollment-key.mjs';
+import { markRevocationPending, pairFileStatus, pairRequest, readPair, removePair, revokeStoredPair, storePair, validatePairCreation, verifyPairDirectory } from './pair-store.mjs';
+
+import { pairLeaseMilliseconds, pairTransportAuthorized, reconnectDelay, roomPollInterval } from './reconnect-policy.mjs';
 
 const emit = value => process.stdout.write(`${JSON.stringify(value)}\n`);
 const require = createRequire(import.meta.url);
@@ -16,18 +22,36 @@ const { chromium } = require('playwright-core');
 const root = dirname(fileURLToPath(import.meta.url));
 const abort = new AbortController();
 let browser, server, temporary, page, stopped = false, eventCounter = 0;
-let lines, ownedRoom;
+let lines, ownedRoom, pair, pairFile, pairApproved = false, lastPairCheck = 0, readyToSend = false;
+const transportAuthorized = () => pairTransportAuthorized({
+  ready: readyToSend && (!pairApproved || (existsSync(pairFile) && !existsSync(pairFile + '.revoking'))),
+  approved: pairApproved, checkedAt: lastPairCheck
+});
+const sleep = ms => delay(ms, undefined, { signal: abort.signal }).catch(() => {});
 
-async function shutdown() {
+async function deleteRoom() {
+  if (!ownedRoom) return;
+  const { origin, id, hostToken } = ownedRoom;
+  ownedRoom = null;
+  await fetch(`${origin}/v1/rooms/${id}`, { method: 'DELETE', redirect: 'error', headers: { Authorization: `Bearer ${hostToken}` }, signal: AbortSignal.timeout(4000) }).catch(() => {});
+}
+
+async function shutdown(revoke = false) {
   if (stopped) return;
   stopped = true;
   abort.abort();
-  if (ownedRoom) {
-    const { origin, id, hostToken } = ownedRoom; ownedRoom = null;
-    await fetch(`${origin}/v1/rooms/${id}`, { method: 'DELETE', redirect: 'error', headers: { Authorization: `Bearer ${hostToken}` }, signal: AbortSignal.timeout(4000) }).catch(() => {});
+  readyToSend = false;
+  if (revoke && pair) {
+    try { await markRevocationPending(pairFile); }
+    catch { emit({ type: 'revocation', confirmed: false }); revoke = false; }
   }
   if (lines) lines.close();
   if (browser) await browser.close().catch(() => {});
+  if (revoke) {
+    try { if (pair) await revokeStoredPair(pairFile); pair = null; emit({ type: 'revocation', confirmed: true }); }
+    catch { emit({ type: 'revocation', confirmed: false }); }
+  }
+  await deleteRoom();
   if (server) await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
   if (temporary) await rm(temporary, { recursive: true, force: true });
 }
@@ -53,9 +77,9 @@ function parseInvite(raw) {
   return value;
 }
 
-async function request(invite, method, suffix, token, body) {
-  const response = await fetch(`${invite.origin}/v1/rooms${suffix}`, {
-    method, redirect: 'error', signal: abort.signal,
+async function request(invite, method, suffix, token, body, collection = 'rooms') {
+  const response = await fetch(`${invite.origin}/v1/${collection}${suffix}`, {
+    method, redirect: 'error', signal: AbortSignal.any([abort.signal, AbortSignal.timeout(15000)]),
     headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {})
   });
@@ -74,16 +98,191 @@ async function request(invite, method, suffix, token, body) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
+function configuredOrigin() {
+  const origin = new URL(process.env.TETHER_SIGNALING_ORIGIN || 'https://8jnduecwz1.execute-api.us-east-1.amazonaws.com');
+  if (origin.protocol !== 'https:' || origin.username || origin.password || origin.search || origin.hash || !/^(?:\/[A-Za-z0-9._~-]+)*\/?$/.test(origin.pathname)) throw new Error('Invalid endpoint');
+  return origin.toString().replace(/\/$/, '');
+}
+
+async function createRoom(origin) {
+  const created = await request({ origin }, 'POST', '', null, {});
+  if (!/^[A-Za-z0-9_-]{43}$/.test(created.hostToken)) throw new Error('Invalid room');
+  const key = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
+  const invitation = parseInvite(JSON.stringify({ origin, id: created.id, inviteToken: created.inviteToken, key, expiresAt: created.expiresAt }));
+  ownedRoom = { origin, id: invitation.id, hostToken: created.hostToken };
+  return invitation;
+}
+
+async function createPair(invitation, peerToken) {
+  const enrollmentId = process.env.TETHER_PAIR_ENROLLMENT_ID;
+  const enrollmentKeyFile = process.env.TETHER_PAIR_ENROLLMENT_KEY_FILE;
+  if (!enrollmentId || !enrollmentKeyFile) throw new Error('Persistent pairing enrollment required');
+  const proof = await makePairEnrollmentProof(await readEnrollmentSeed(enrollmentKeyFile), enrollmentId, invitation.id, peerToken);
+  const created = validatePairCreation(await request(invitation, 'POST', '', peerToken, { roomId: invitation.id, enrollmentId, proof }, 'pairs'), invitation.expiresAt);
+  const pairKey = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
+  const record = { origin: invitation.origin, pairId: created.pairId, machineToken: created.machineToken, pairKey };
+  try { await storePair(pairFile, record); }
+  catch (error) { await pairRequest(record, '', 'DELETE').catch(() => {}); throw error; }
+  pair = record;
+  return { pairId: created.pairId, phoneToken: created.phoneToken, pairKey };
+}
+
+async function checkPair() {
+  if (!pair) return 'ended';
+  try {
+    if (await pairFileStatus(pairFile) !== 'present') {
+      pair = null;
+      return 'ended';
+    }
+    const state = await pairRequest(pair, '/state', 'GET', undefined, abort.signal);
+    if (state === null) {
+      await removePair(pairFile).catch(() => {});
+      pair = null;
+      return 'ended';
+    }
+    if (typeof state.approved !== 'boolean') throw new Error('Invalid pair state');
+    lastPairCheck = performance.now();
+    if (state.approved) pairApproved = true;
+    return state.approved ? 'approved' : 'pending';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+async function runRoom(invitation, stun, mode, failures = 0) {
+  let opened = null, lost = false;
+  const currentPage = await browser.newPage();
+  page = currentPage;
+  await page.exposeFunction('proofEvents', async event => {
+    if (page !== currentPage || stopped) return;
+    if (event.type === 'open') {
+      opened = event.path;
+      if (!pairFile) { readyToSend = true; emit(event); }
+    } else if (event.type === 'closed') {
+      lost = true;
+      readyToSend = false;
+      if (!pairFile) emit(event);
+      else emit({ type: 'reconnecting' });
+    } else if (event.type === 'message' && transportAuthorized()) {
+      const path = join(temporary, `message-${++eventCounter}.json`);
+      await writeFile(path, event.text, { mode: 0o600 });
+      if (page === currentPage && transportAuthorized()) emit({ type: 'message', path });
+      else await unlink(path).catch(() => {});
+    }
+  });
+  page.once('close', () => { lost = true; readyToSend = false; });
+  await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  const joined = await request(invitation, 'POST', `/${invitation.id}/join`, invitation.inviteToken, {});
+  if (!/^[A-Za-z0-9_-]{43}$/.test(joined.peerToken)) throw new Error('Invalid join');
+  invitation.inviteToken = null;
+  if (mode !== 'join') {
+    const payload = { role: 'agent-host', origin: invitation.origin, id: invitation.id, hostToken: ownedRoom.hostToken, key: invitation.key, expiresAt: invitation.expiresAt };
+    if (mode === 'create-persistent') Object.assign(payload, await createPair(invitation, joined.peerToken));
+    if (mode === 'resume') {
+      const encrypted = await sealPairOffer(pair.pairKey, pair.pairId, payload);
+      const result = await pairRequest(pair, '/offer', 'POST', encrypted, abort.signal);
+      if (result === null || result.offered !== true) throw new Error('Pairing offer rejected');
+    } else {
+      const fragment = Buffer.from(JSON.stringify(payload)).toString('base64url');
+      emit({ type: 'invitation', link: `${invitation.origin}/connect#invite=${fragment}`, expiresAt: invitation.expiresAt });
+    }
+  }
+  emit({ type: 'awaiting-owner-approval' });
+  let received;
+  while (!stopped && !lost && Date.now() < invitation.expiresAt && !received) {
+    const state = await request(invitation, 'GET', `/${invitation.id}/state?after=0`, joined.peerToken);
+    if (state.expiresAt !== invitation.expiresAt || !Array.isArray(state.messages) || state.messages.length > 1) throw new Error('Invalid room state');
+    if (state.messages.length) {
+      const message = state.messages[0];
+      if (!state.approved || message.type !== 'offer' || message.seq !== 1) throw new Error('Invalid offer');
+      received = await openSignal(invitation.key, { session: invitation.id, expires: invitation.expiresAt, ...message });
+      break;
+    }
+    await sleep(mode === 'resume' ? roomPollInterval(failures) : 2000);
+  }
+  if (!received || stopped) throw new Error('Invitation expired');
+  const answer = await page.evaluate(({ offer, stunUrl }) => window.proof.answerOffer(offer, stunUrl), { offer: received, stunUrl: stun || null });
+  await request(invitation, 'POST', `/${invitation.id}/messages`, joined.peerToken, await sealSignal(invitation.key, answer));
+  invitation.key = null;
+  emit({ type: 'answer-sent' });
+  if (!pairFile) return;
+  while (!stopped && !lost && !opened && Date.now() < invitation.expiresAt) await sleep(200);
+  if (!opened || lost || stopped) return;
+  // A previously granted durable authorization may have been revoked while
+  // forming the new connection. Before exposing control require a fresh read.
+  const permission = await checkPair();
+  if (mode === 'resume' && permission !== 'approved') return;
+  if (pairApproved && permission === 'ended') return;
+  if (pairApproved && permission === 'unavailable') return;
+  readyToSend = true;
+  emit({ type: 'open', path: opened });
+  let nextCheck = performance.now() + 15000;
+  const leaseWatch = setInterval(() => {
+    if (!lost && pairApproved && !transportAuthorized()) {
+      readyToSend = false;
+      lost = true;
+      emit({ type: 'reconnecting' });
+      void currentPage.evaluate(() => window.proof.stop()).catch(() => {});
+    }
+  }, 500);
+  try {
+    while (!stopped && !lost) {
+      await sleep(200);
+      if (!pair || performance.now() < nextCheck) continue;
+      const status = await checkPair();
+      // Pending approval can be declined while the ordinary session continues.
+      // A previously approved pair must stop on revocation or stale authorization.
+      if (pairApproved && (status === 'ended' || status === 'pending' || !transportAuthorized())) break;
+      nextCheck = performance.now() + 15000;
+    }
+  } finally { clearInterval(leaseWatch); }
+  readyToSend = false;
+  if (!stopped) emit({ type: 'reconnecting' });
+  return true;
+}
+
+async function ensureBrowser() {
+  if (browser?.isConnected()) return;
+  browser = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}) });
+}
+
+async function resumeLoop(stun) {
+  let failures = 0, previousStatus;
+  while (!stopped && pair) {
+    emit({ type: 'reconnecting' });
+    const status = await checkPair();
+    if (status === 'ended') return;
+    if (status !== previousStatus) failures = 0;
+    previousStatus = status;
+    let connected = false;
+    if (status === 'approved') {
+      try {
+        await ensureBrowser();
+        connected = await runRoom(await createRoom(pair.origin), stun, 'resume', failures) === true;
+      } catch { /* Fresh room is bounded; never replay an action. */ }
+      if (page) { await page.close().catch(() => {}); page = null; }
+      await deleteRoom();
+    }
+    if (connected) failures = 0;
+    else failures = Math.min(failures + 1, 6);
+    // After repeated offline attempts, create fewer rooms and poll those
+    // rooms more slowly. A successful connection or changed pair state resets.
+    if (!stopped && pair) await sleep(status === 'pending' ? 15000 : reconnectDelay(failures));
+  }
+}
+
 async function main() {
   const stun = process.argv.find(argument => argument.startsWith('--stun='))?.slice(7);
   if (stun && !/^stun:[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/.test(stun)) throw new Error('Invalid STUN server');
   const createLink = process.argv[2] === '--create-link';
-  let invitation;
-  if (createLink) {
-    const origin = new URL(process.env.TETHER_SIGNALING_ORIGIN || 'https://8jnduecwz1.execute-api.us-east-1.amazonaws.com');
-    if (origin.protocol !== 'https:' || origin.username || origin.password || origin.search || origin.hash || !/^(?:\/[A-Za-z0-9._~-]+)*\/?$/.test(origin.pathname)) throw new Error('Invalid endpoint');
-    invitation = { origin: origin.toString().replace(/\/$/, '') };
-  } else invitation = parseInvite(await readInvite());
+  const createPersistent = process.argv[2] === '--create-persistent-link';
+  const resume = process.argv[2] === '--resume-persistent';
+  if (createPersistent || resume) {
+    pairFile = process.argv[3];
+    await verifyPairDirectory(pairFile);
+    if (resume) pair = await readPair(pairFile);
+  }
+  const invitation = createLink || createPersistent || resume ? null : parseInvite(await readInvite());
   temporary = await mkdtemp(join(tmpdir(), 'tether-agent-peer-'));
   server = http.createServer(async (incoming, outgoing) => {
     const name = incoming.url === '/' ? 'peer.html' : incoming.url === '/peer.js' ? 'peer.js' : null;
@@ -93,61 +292,41 @@ async function main() {
     } catch { outgoing.writeHead(500).end(); }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  browser = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}) });
-  page = await browser.newPage();
-  await page.exposeFunction('proofEvents', async event => {
-    if (event.type === 'message') {
-      const path = join(temporary, `message-${++eventCounter}.json`);
-      await writeFile(path, event.text, { mode: 0o600 });
-      emit({ type: 'message', path });
-    } else emit(event);
-  });
-  await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  await ensureBrowser();
   lines = createInterface({ input: process.stdin });
   lines.on('line', async line => {
     try {
       const command = JSON.parse(line);
-      if (command.type === 'send') { await page.evaluate(text => window.proof.send(text), command.text); emit({ type: 'sent' }); }
-      else if (command.type === 'stop') { emit({ type: 'stopped' }); await shutdown(); }
-      else throw new Error('Unknown command');
-    } catch { emit({ type: 'error', message: 'Command rejected' }); }
+      if (command.type === 'send') {
+        if (!transportAuthorized()) throw new Error('No current connection');
+        const leaseUntil = pairApproved ? performance.timeOrigin + lastPairCheck + pairLeaseMilliseconds : null;
+        await page.evaluate(({ text, leaseUntil }) => {
+          if (leaseUntil !== null && performance.timeOrigin + performance.now() >= leaseUntil) throw new Error('Authorization lease expired');
+          window.proof.send(text);
+        }, { text: command.text, leaseUntil });
+        emit({ type: 'sent' });
+      } else if (command.type === 'stop' || command.type === 'revoke') {
+        emit({ type: 'stopped' }); await shutdown(command.type === 'revoke');
+      } else throw new Error('Unknown command');
+    } catch { emit({ type: pairFile ? 'action-error' : 'error', message: 'Command rejected' }); }
   });
-  lines.on('close', shutdown);
+  lines.on('close', () => void shutdown());
   emit({ type: 'joining' });
-  if (createLink) {
-    const created = await request(invitation, 'POST', '', null, {});
-    if (!/^[A-Za-z0-9_-]{43}$/.test(created.hostToken)) throw new Error('Invalid room');
-    const key = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
-    invitation = parseInvite(JSON.stringify({ origin: invitation.origin, id: created.id, inviteToken: created.inviteToken, key, expiresAt: created.expiresAt }));
-    ownedRoom = { origin: invitation.origin, id: invitation.id, hostToken: created.hostToken };
-  }
-  const joined = await request(invitation, 'POST', `/${invitation.id}/join`, invitation.inviteToken, {});
-  if (!/^[A-Za-z0-9_-]{43}$/.test(joined.peerToken)) throw new Error('Invalid join');
-  invitation.inviteToken = null;
-  if (createLink) {
-    const payload = { role: 'agent-host', origin: invitation.origin, id: invitation.id, hostToken: ownedRoom.hostToken, key: invitation.key, expiresAt: invitation.expiresAt };
-    const fragment = Buffer.from(JSON.stringify(payload)).toString('base64url');
-    // Only the owning MCP process receives this capability. No query string or server redirect.
-    emit({ type: 'invitation', link: `${invitation.origin}/connect#invite=${fragment}`, expiresAt: invitation.expiresAt });
-  }
-  emit({ type: 'awaiting-owner-approval' });
-  let received;
-  while (!stopped && Date.now() < invitation.expiresAt && !received) {
-    const state = await request(invitation, 'GET', `/${invitation.id}/state?after=0`, joined.peerToken);
-    if (state.expiresAt !== invitation.expiresAt || !Array.isArray(state.messages) || state.messages.length > 1) throw new Error('Invalid room state');
-    if (state.messages.length) {
-      const message = state.messages[0];
-      if (!state.approved || message.type !== 'offer' || message.seq !== 1) throw new Error('Invalid offer');
-      received = await openSignal(invitation.key, { session: invitation.id, expires: invitation.expiresAt, ...message });
-      break;
+  if (createLink || createPersistent) {
+    try { await runRoom(await createRoom(configuredOrigin()), stun, createPersistent ? 'create-persistent' : 'create'); }
+    catch (error) {
+      if (!createPersistent || !pair) throw error;
     }
-    await new Promise(resolve => setTimeout(resolve, 2000));
+    if (!createPersistent) return;
+  } else if (!resume) {
+    await runRoom(invitation, stun, 'join');
+    return;
   }
-  if (!received || stopped) throw new Error('Invitation expired');
-  const answer = await page.evaluate(({ offer, stunUrl }) => window.proof.answerOffer(offer, stunUrl), { offer: received, stunUrl: stun || null });
-  await request(invitation, 'POST', `/${invitation.id}/messages`, joined.peerToken, await sealSignal(invitation.key, answer));
-  invitation.key = null;
-  emit({ type: 'answer-sent' });
+  if (page) { await page.close().catch(() => {}); page = null; }
+  await deleteRoom();
+  if (pair && !stopped) await resumeLoop(stun);
+  if (!stopped) { emit({ type: 'closed' }); await shutdown(); }
+
 }
 
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => void shutdown());

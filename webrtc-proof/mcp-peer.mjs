@@ -3,11 +3,13 @@ import { readFile, unlink } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
+import { readEnrollmentSeed } from './enrollment-key.mjs';
+import { markRevocationPending, pairFileStatus, readPair, revokeStoredPair, verifyPairDirectory } from './pair-store.mjs';
 
 const joinScript = fileURLToPath(new URL('./agent-join.mjs', import.meta.url));
 
 export class AgentPeerBridge {
-  constructor({ start = spawn, responseTimeout = 60000 } = {}) {
+  constructor({ start = spawn, responseTimeout = 60000, recoveryBase = 1000, revocationBase = 15000, revokePair = revokeStoredPair } = {}) {
     this.start = start;
     this.responseTimeout = responseTimeout;
     this.state = 'closed';
@@ -18,43 +20,169 @@ export class AgentPeerBridge {
     this.events = [];
     this.lastRequest = 0;
     this.processing = Promise.resolve();
+    this.persistent = false;
+    this.persistentConfig = null;
+    this.recoveryTimer = null;
+    this.recoveryBase = recoveryBase;
+    this.recoveryDelay = recoveryBase;
+    this.revocationBase = revocationBase;
+    this.revocationDelay = revocationBase;
+    this.revocationTimer = null;
+    this.revocationFile = null;
+    this.revocationInFlight = false;
+    this.revokePair = revokePair;
+    this.suspended = false;
+    this.closedChildren = new WeakSet();
   }
 
   status() { return { state: this.state, path: this.path }; }
 
+  ensureAvailable() {
+    if (this.child || this.persistentConfig || this.recoveryTimer || this.revocationFile) throw new Error('Already connecting or connected');
+    this.suspended = false;
+  }
+
+  cancelRecovery() {
+    clearTimeout(this.recoveryTimer);
+    this.recoveryTimer = null;
+    this.persistentConfig = null;
+    this.recoveryDelay = this.recoveryBase;
+  }
+
+  scheduleRecovery(config) {
+    if (this.suspended || this.persistentConfig !== config || this.recoveryTimer || this.child) return;
+    this.state = 'reconnecting';
+    const delay = this.recoveryDelay;
+    this.recoveryDelay = Math.min(60000, delay * 2);
+    this.recoveryTimer = setTimeout(async () => {
+      this.recoveryTimer = null;
+      if (this.suspended || this.persistentConfig !== config || this.child) return;
+      try {
+        const state = await pairFileStatus(config.pairFile);
+        if (this.suspended || this.persistentConfig !== config || this.child) return;
+        if (state === 'missing') { this.cancelRecovery(); this.state = 'closed'; return; }
+        if (state === 'revocation-pending') {
+          this.cancelRecovery();
+          await this.revokePersistent({ pairFile: config.pairFile }).catch(() => {});
+          return;
+        }
+        await readPair(config.pairFile);
+        if (this.suspended || this.persistentConfig !== config || this.child) return;
+        this.launchResume(config);
+      } catch {
+        this.scheduleRecovery(config);
+      }
+    }, delay);
+  }
+
+  launchResume(config) {
+    const { pairFile, stun } = config;
+    this.launch([joinScript, '--resume-persistent', pairFile, ...(stun ? [`--stun=${stun}`] : [])], true, true);
+  }
+
+  scheduleRevocation(path) {
+    if (this.suspended || this.revocationFile !== path || this.revocationTimer) return;
+    const delay = this.revocationDelay;
+    this.revocationDelay = Math.min(300000, delay * 2);
+    this.revocationTimer = setTimeout(() => {
+      this.revocationTimer = null;
+      if (!this.suspended && this.revocationFile === path) void this.revokePersistent({ pairFile: path }).catch(() => {});
+    }, delay);
+  }
+
   connect({ inviteFile, stun } = {}) {
-    if (this.child) throw new Error('Already connecting or connected');
+    this.ensureAvailable();
     if (stun && !/^stun:[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/.test(stun)) throw new Error('Invalid STUN server');
     const args = [joinScript, ...(inviteFile ? ['--invite-file', inviteFile] : ['--clipboard']), ...(stun ? [`--stun=${stun}`] : [])];
     this.launch(args);
     return this.status();
   }
 
-  async createLink({ stun } = {}) {
-    if (this.child) throw new Error('Already connecting or connected');
+  async createPersistentLink({ pairFile, stun } = {}) {
+    await verifyPairDirectory(pairFile);
+    const state = await pairFileStatus(pairFile);
+    if (state === 'revocation-pending') throw new Error('Persistent revocation pending');
+    if (state !== 'missing') throw new Error('Pairing credential already exists; resume it');
+    if (!process.env.TETHER_PAIR_ENROLLMENT_ID || !process.env.TETHER_PAIR_ENROLLMENT_KEY_FILE) throw new Error('Persistent pairing enrollment required');
+    await readEnrollmentSeed(process.env.TETHER_PAIR_ENROLLMENT_KEY_FILE);
+    return this.createLink({ stun, pairFile });
+  }
+
+  async resumePersistent({ pairFile, stun } = {}) {
+    if (this.revocationFile === pairFile) return this.status();
+    this.ensureAvailable();
+    if (stun && !/^stun:[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/.test(stun)) throw new Error('Invalid STUN server');
+    const state = await pairFileStatus(pairFile);
+    if (state === 'revocation-pending') {
+      await this.revokePersistent({ pairFile }).catch(() => {});
+      return this.status();
+    }
+    await readPair(pairFile);
+    this.ensureAvailable();
+    this.persistentConfig = { pairFile, stun };
+    this.events = [];
+    this.launchResume(this.persistentConfig);
+    return this.status();
+  }
+
+  async revokePersistent({ pairFile }) {
+    if (this.child || (this.persistentConfig && this.persistentConfig.pairFile !== pairFile)) throw new Error('Already connecting or connected');
+    if (this.revocationInFlight || (this.revocationFile && this.revocationFile !== pairFile)) throw new Error('Persistent revocation pending');
+    this.cancelRecovery();
+    this.suspended = false;
+    clearTimeout(this.revocationTimer);
+    this.revocationTimer = null;
+    this.revocationFile = pairFile;
+    this.revocationInFlight = true;
+    this.state = 'revocation-pending';
+    this.path = null;
+    try {
+      await markRevocationPending(pairFile);
+      await this.revokePair(pairFile);
+      this.revocationFile = null;
+      this.revocationDelay = this.revocationBase;
+      this.state = 'closed';
+    } catch (error) {
+      if (await pairFileStatus(pairFile).catch(() => 'revocation-pending') === 'revocation-pending') {
+        this.scheduleRevocation(pairFile);
+        throw new Error('Persistent revocation pending; will retry until confirmed');
+      }
+      this.revocationFile = null;
+      this.state = 'closed';
+      throw error;
+    } finally { this.revocationInFlight = false; }
+  }
+
+  async createLink({ stun, pairFile } = {}) {
+    this.ensureAvailable();
     if (stun && !/^stun:[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/.test(stun)) throw new Error('Invalid STUN server');
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         if (this.child) this.fail(this.child);
       }, 45000);
       this.linkPending = { resolve, reject, timer };
-      try { this.launch([joinScript, '--create-link', ...(stun ? [`--stun=${stun}`] : [])]); }
-      catch (error) { clearTimeout(timer); this.linkPending = null; reject(error); }
+      try {
+        const mode = pairFile ? ['--create-persistent-link', pairFile] : ['--create-link'];
+        if (pairFile) this.persistentConfig = { pairFile, stun };
+        this.launch([joinScript, ...mode, ...(stun ? [`--stun=${stun}`] : [])], Boolean(pairFile));
+      }
+      catch (error) { this.cancelRecovery(); clearTimeout(timer); this.linkPending = null; reject(error); }
     });
   }
 
-  launch(args) {
+  launch(args, persistent = false, preserveEvents = false) {
+    this.persistent = persistent;
     const child = this.start(process.execPath, args, { stdio: ['pipe', 'pipe', 'ignore'], env: process.env });
     this.child = child;
     this.state = 'joining';
     this.path = null;
-    this.events = [];
+    if (!preserveEvents) this.events = [];
     const lines = createInterface({ input: child.stdout });
     lines.on('line', line => {
       this.processing = this.processing.then(() => this.receive(line, child)).catch(() => this.fail(child));
     });
     child.on('error', () => this.fail(child));
-    child.on('close', () => { lines.close(); this.fail(child); });
+    child.on('close', () => { this.closedChildren.add(child); lines.close(); void this.processing.finally(() => this.fail(child)); });
     child.stdin.on('error', () => this.fail(child));
   }
 
@@ -70,10 +198,16 @@ export class AgentPeerBridge {
       clearTimeout(pending.timer);
       this.state = 'awaiting-owner-approval';
       pending.resolve({ state: this.state, link: event.link, expiresAt: event.expiresAt });
+    } else if (event.type === 'reconnecting' && this.persistent) {
+      this.state = 'reconnecting'; this.path = null;
+      this.rejectPending('Connection ended; action outcome may be unknown');
+    } else if (event.type === 'action-error' && this.persistent) {
+      this.rejectPending('Connection ended; action outcome may be unknown');
     } else if (event.type === 'joining' || event.type === 'awaiting-owner-approval' || event.type === 'answer-sent') {
       if (this.state !== 'connected') this.state = event.type;
     } else if (event.type === 'open') {
       this.state = 'connected';
+      this.recoveryDelay = this.recoveryBase;
       this.path = ['direct', 'relay', 'unknown'].includes(event.path) ? event.path : 'unknown';
     } else if (event.type === 'message' && typeof event.path === 'string') {
       const raw = await readFile(event.path, 'utf8');
@@ -107,12 +241,21 @@ export class AgentPeerBridge {
       this.linkPending.reject(new Error('Connection ended before an invitation was created'));
       this.linkPending = null;
     }
-    if (this.pending) {
-      clearTimeout(this.pending.timer);
-      this.pending.reject(new Error('Connection ended; action outcome may be unknown'));
-      this.pending = null;
+    this.rejectPending('Connection ended; action outcome may be unknown');
+    const config = this.persistentConfig;
+    if (config && !this.suspended) {
+      this.state = 'reconnecting';
+      if (this.closedChildren.has(child) || child.exitCode !== null || child.signalCode) this.scheduleRecovery(config);
+      else child.once('close', () => this.scheduleRecovery(config));
     }
-    if (child.exitCode === null) child.kill();
+    if (child.exitCode === null && !child.signalCode) child.kill();
+  }
+
+  rejectPending(message) {
+    if (!this.pending) return;
+    clearTimeout(this.pending.timer);
+    this.pending.reject(new Error(message));
+    this.pending = null;
   }
 
   async request(type, fields = {}) {
@@ -137,20 +280,39 @@ export class AgentPeerBridge {
 
   takeEvents() { return this.events.splice(0); }
 
-  async close() {
+  async close({ revoke = false } = {}) {
     const child = this.child;
-    if (!child) return;
+    const pairFile = this.persistentConfig?.pairFile || this.revocationFile;
+    this.suspended = true;
+    this.cancelRecovery();
+    clearTimeout(this.revocationTimer);
+    this.revocationTimer = null;
     this.state = 'closing';
-    if (this.pending) {
-      clearTimeout(this.pending.timer);
-      this.pending.reject(new Error('Connection ended; action outcome may be unknown'));
-      this.pending = null;
+    this.rejectPending('Connection ended; action outcome may be unknown');
+    let markerError;
+    if (revoke && pairFile) {
+      // Persist revocation intent before shutting down the helper or making
+      // any network call. A crash at either boundary cannot resurrect it.
+      try {
+        if (await pairFileStatus(pairFile) !== 'missing') await markRevocationPending(pairFile);
+      } catch (error) { markerError = error; }
     }
-    child.stdin.write('{"type":"stop"}\n');
-    if (child.exitCode !== null) return;
-    await new Promise(resolve => {
-      const timeout = setTimeout(() => { child.kill('SIGKILL'); this.fail(child); resolve(); }, 5000);
-      child.once('close', () => { clearTimeout(timeout); resolve(); });
-    });
+    if (child && child.exitCode === null && !child.signalCode) {
+      const closed = new Promise(resolve => {
+        const timeout = setTimeout(() => { child.kill('SIGKILL'); this.fail(child); resolve(); }, 5000);
+        child.once('close', () => { clearTimeout(timeout); resolve(); });
+      });
+      child.stdin.write('{"type":"stop"}\n');
+      await closed;
+    }
+    await this.processing;
+    this.state = 'closed'; this.path = null;
+    if (revoke && pairFile) {
+      this.suspended = false;
+      if (markerError) throw markerError;
+      // A pair may have finished writing just as its helper was stopped.
+      if (await pairFileStatus(pairFile) !== 'missing') await this.revokePersistent({ pairFile });
+      else this.revocationFile = null;
+    }
   }
 }
