@@ -1,3 +1,4 @@
+import { createPrivateKey, createPublicKey, sign } from 'node:crypto';
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const encode = value => Buffer.from(value).toString('base64url');
@@ -38,9 +39,20 @@ export async function openPairOffer(secret, pairId, offer) {
   return payload;
 }
 
-export async function makePairEnrollmentProof(secret, enrollmentId, roomId, peerToken) {
-  if (!keyPattern.test(secret) || !/^[A-Za-z0-9_-]{1,64}$/.test(enrollmentId) ||
+function enrollmentPrivateKey(seed) {
+  if (typeof seed !== 'string' || !keyPattern.test(seed)) throw new Error('Invalid enrollment key');
+  // PKCS#8 encoding for an Ed25519 32-byte private seed.
+  const der = Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.from(seed, 'base64url')]);
+  return createPrivateKey({ key: der, format: 'der', type: 'pkcs8' });
+}
+
+export function derivePairEnrollmentPublicKey(seed) {
+  return createPublicKey(enrollmentPrivateKey(seed)).export({ format: 'jwk' }).x;
+}
+
+export async function makePairEnrollmentProof(seed, enrollmentId, roomId, peerToken) {
+  if (!/^(0|[1-9]|1[0-5])-[A-Za-z0-9_-]{1,48}$/.test(enrollmentId) ||
       !idPattern.test(roomId) || !keyPattern.test(peerToken)) throw new Error('Invalid enrollment credential');
-  const key = await crypto.subtle.importKey('raw', Buffer.from(secret, 'base64url'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  return encode(await crypto.subtle.sign('HMAC', key, encoder.encode(JSON.stringify(['tether-pair-enrollment-v1', enrollmentId, roomId, peerToken]))));
+  const message = encoder.encode(JSON.stringify(['tether-pair-enrollment-v1', enrollmentId, roomId, peerToken]));
+  return encode(sign(null, message, enrollmentPrivateKey(seed)));
 }

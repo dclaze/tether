@@ -5,7 +5,7 @@ import { appLinkResponse } from './app-links.mjs';
 
 const client = new dynamo.DynamoDBClient({});
 const DB = createDynamoD1({ client, commands: dynamo, table: process.env.TETHER_TABLE });
-const env = { DB, TETHER_RATE_KEY: process.env.TETHER_RATE_KEY, TETHER_PAIR_ENROLLMENTS: process.env.TETHER_PAIR_ENROLLMENTS };
+const env = { DB, TETHER_RATE_KEY: process.env.TETHER_RATE_KEY };
 
 export function createHandler(runtime, viewerShell = null) {
   return async event => {

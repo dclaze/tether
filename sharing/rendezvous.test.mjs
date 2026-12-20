@@ -6,15 +6,15 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import worker, { createRendezvous } from './rendezvous.mjs';
 import { createSignalKey, sealSignal, openSignal } from './rendezvous-crypto.mjs';
-import { sealPairOffer, openPairOffer, makePairEnrollmentProof } from '../webrtc-proof/pair-crypto.mjs';
+import { sealPairOffer, openPairOffer, makePairEnrollmentProof, derivePairEnrollmentPublicKey } from '../webrtc-proof/pair-crypto.mjs';
 
-const enrollmentId = 'test-machine';
+const enrollmentId = '0-test-machine';
 const enrollmentKey = createSignalKey();
-const enrollments = JSON.stringify({ [enrollmentId]: { slot: 0, key: enrollmentKey } });
 
-function fixture(start = 1_800_000_000_000, maxRooms = 2, configured = enrollments) {
+function fixture(start = 1_800_000_000_000, maxRooms = 2, configured = true) {
   const db = new DatabaseSync(':memory:');
   db.exec(readFileSync(new URL('rendezvous-schema.sql', import.meta.url), 'utf8'));
+  if (configured) db.prepare('INSERT INTO rendezvous_enrollments (slot, id, public_key) VALUES (?, ?, ?)').run(0, enrollmentId, derivePairEnrollmentPublicKey(enrollmentKey));
   const binding = { prepare(sql) {
     const statement = db.prepare(sql);
     return { first: async () => statement.get(), bind: (...values) => ({ first: async () => statement.get(...values),
@@ -22,7 +22,7 @@ function fixture(start = 1_800_000_000_000, maxRooms = 2, configured = enrollmen
   } };
   let now = start;
   db.prepare('INSERT INTO rendezvous_maintenance (id, completed_at) VALUES (?, ?)').run('cleanup', now);
-  const handle = createRendezvous({ db: binding, rateKey: 'r'.repeat(43), clock: () => now, maxRooms, enrollments: configured });
+  const handle = createRendezvous({ db: binding, rateKey: 'r'.repeat(43), clock: () => now, maxRooms });
   const send = async (path, method = 'GET', token, data, ip = '203.0.113.1') => {
     const result = await handle(new Request('https://signal.test' + path, { method, headers: {
       'CF-Connecting-IP': ip, ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -206,7 +206,7 @@ test('persistent owner approval survives room expiry and handler restart, binds 
 });
 
 test('persistent enrollment is disabled by default and designated machine capacity is four durable slots', async t => {
-  const disabled = fixture(Date.now(), 8, '{}');
+  const disabled = fixture(Date.now(), 8, false);
   const f = fixture(Date.now(), 8);
   t.after(() => { f.db.close(); disabled.db.close(); });
   async function newPair(fixture, ip) {
