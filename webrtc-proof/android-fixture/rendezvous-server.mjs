@@ -16,7 +16,12 @@ const DB = { prepare(sql) {
     try { return { meta: { changes: Number(statement.run(...values).changes) } }; } catch (error) { process.stderr.write(`fixture database: ${error.message}\n`); throw error; }
   } }) };
 } };
-const handle = createRendezvous({ db: DB, rateKey: 'f'.repeat(43), enrollments: process.env.TETHER_PAIR_ENROLLMENTS });
+if (process.env.TETHER_FIXTURE_PAIR_ENROLLMENT) {
+  const { enrollmentId, publicKey } = JSON.parse(process.env.TETHER_FIXTURE_PAIR_ENROLLMENT);
+  const slot = Number(enrollmentId.split('-')[0]);
+  db.prepare('INSERT INTO rendezvous_enrollments(slot,id,public_key) VALUES (?,?,?)').run(slot, enrollmentId, publicKey);
+}
+const handle = createRendezvous({ db: DB, rateKey: 'f'.repeat(43) });
 const server = createServer({ key: readFileSync(new URL('./app/build/fixture-tls.key', import.meta.url)), cert: readFileSync(new URL('./app/build/generated/fixture-res/raw/tether_fixture_ca.pem', import.meta.url)) }, async (incoming, outgoing) => {
   if (!incoming.url.startsWith('/teststage/')) return outgoing.writeHead(404).end();
   const headers = new Headers(incoming.headers);

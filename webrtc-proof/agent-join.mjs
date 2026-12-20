@@ -10,7 +10,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openSignal, sealSignal } from './signal-crypto.mjs';
-import { sealPairOffer } from './pair-crypto.mjs';
+import { makePairEnrollmentProof, sealPairOffer } from './pair-crypto.mjs';
+import { readEnrollmentSeed } from './enrollment-key.mjs';
 import { pairRequest, readPair, removePair, revokeStoredPair, storePair, validatePairCreation, verifyPairDirectory } from './pair-store.mjs';
 
 const emit = value => process.stdout.write(`${JSON.stringify(value)}\n`);
@@ -104,10 +105,9 @@ async function createRoom(origin) {
 
 async function createPair(invitation, peerToken) {
   const enrollmentId = process.env.TETHER_PAIR_ENROLLMENT_ID;
-  const enrollmentKey = process.env.TETHER_PAIR_ENROLLMENT_KEY;
-  if (!enrollmentId || !enrollmentKey) throw new Error('Persistent pairing enrollment required');
-  const { makePairEnrollmentProof } = await import('./pair-crypto.mjs');
-  const proof = await makePairEnrollmentProof(enrollmentKey, enrollmentId, invitation.id, peerToken);
+  const enrollmentKeyFile = process.env.TETHER_PAIR_ENROLLMENT_KEY_FILE;
+  if (!enrollmentId || !enrollmentKeyFile) throw new Error('Persistent pairing enrollment required');
+  const proof = await makePairEnrollmentProof(await readEnrollmentSeed(enrollmentKeyFile), enrollmentId, invitation.id, peerToken);
   const created = validatePairCreation(await request(invitation, 'POST', '', peerToken, { roomId: invitation.id, enrollmentId, proof }, 'pairs'), invitation.expiresAt);
   const pairKey = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
   const record = { origin: invitation.origin, pairId: created.pairId, machineToken: created.machineToken, pairKey };
@@ -183,7 +183,7 @@ async function runRoom(invitation, stun, mode) {
       received = await openSignal(invitation.key, { session: invitation.id, expires: invitation.expiresAt, ...message });
       break;
     }
-    await sleep(2000);
+    await sleep(mode === 'resume' ? 5000 : 2000);
   }
   if (!received || stopped) throw new Error('Invitation expired');
   const answer = await page.evaluate(({ offer, stunUrl }) => window.proof.answerOffer(offer, stunUrl), { offer: received, stunUrl: stun || null });
@@ -226,7 +226,7 @@ async function resumeLoop(stun) {
       if (page) { await page.close().catch(() => {}); page = null; }
       await deleteRoom();
     }
-    if (!stopped && pair) await sleep(5000);
+    if (!stopped && pair) await sleep(15000);
   }
 }
 

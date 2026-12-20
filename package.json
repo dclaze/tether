@@ -14,7 +14,7 @@
     "./permission-card": "./permission-card.mjs"
   },
   "scripts": {
-    "test": "node --test test.mjs site.test.mjs pairing.test.mjs browser/*.test.mjs webrtc-proof/mcp.test.mjs webrtc-proof/mcp-console.test.mjs",
+    "test": "node --test test.mjs site.test.mjs pairing.test.mjs browser/*.test.mjs webrtc-proof/mcp.test.mjs webrtc-proof/mcp-console.test.mjs webrtc-proof/durable-agent.test.mjs webrtc-proof/pair-store.test.mjs",
     "start": "node example.mjs",
     "mcp": "node browser/mcp.mjs",
     "mcp:agent": "node webrtc-proof/mcp.mjs",

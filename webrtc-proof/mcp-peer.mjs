@@ -3,6 +3,7 @@ import { lstat, readFile, unlink } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
+import { readEnrollmentSeed } from './enrollment-key.mjs';
 import { verifyPairDirectory, revokeStoredPair } from './pair-store.mjs';
 
 const joinScript = fileURLToPath(new URL('./agent-join.mjs', import.meta.url));
@@ -37,7 +38,8 @@ export class AgentPeerBridge {
     await verifyPairDirectory(pairFile);
     try { await lstat(pairFile); throw new Error('Pairing credential already exists; resume it'); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
-    if (!process.env.TETHER_PAIR_ENROLLMENT_ID || !process.env.TETHER_PAIR_ENROLLMENT_KEY) throw new Error('Persistent pairing enrollment required');
+    if (!process.env.TETHER_PAIR_ENROLLMENT_ID || !process.env.TETHER_PAIR_ENROLLMENT_KEY_FILE) throw new Error('Persistent pairing enrollment required');
+    await readEnrollmentSeed(process.env.TETHER_PAIR_ENROLLMENT_KEY_FILE);
     return this.createLink({ stun, pairFile });
   }
 

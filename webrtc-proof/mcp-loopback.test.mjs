@@ -85,7 +85,7 @@ test(`${durable ? 'Durable daemon' : 'stdio MCP'} controls a WebRTC peer through
         return JSON.parse(raw);
       }) };
     }
-    const { socketPath } = await launch(['start']).result;
+    const { socketPath } = await launch(['start', `fixture-${randomBytes(4).toString('hex')}`]).result;
     assert.equal((await stat(socketPath)).mode & 0o777, 0o600);
     assert.equal((await stat(socketPath.substring(0, socketPath.lastIndexOf('/')))).mode & 0o777, 0o700);
     const command = (type, args) => launch(['call', socketPath], { type, arguments: args });

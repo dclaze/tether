@@ -67,7 +67,7 @@ export async function pairRequest(record, suffix = '', method = 'GET', body, sig
     headers: { Authorization: `Bearer ${record.machineToken}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {})
   });
-  if (response.status === 403 || response.status === 404) return null;
+  if (response.status === 404 || (response.status === 403 && method === 'GET')) return null;
   if (!response.ok) throw new Error('Pairing request failed');
   const raw = await response.text();
   if (raw.length > 20000) throw new Error('Pairing response too large');
