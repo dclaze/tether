@@ -17,7 +17,7 @@ The service is named `default` unless an explicit name follows `start`. Commands
 The JavaScript client exposes the same interface:
 
 ```js
-import { startTether, callTether } from './webrtc-proof/durable-client.mjs';
+import { startTether, callTether } from 'site-signal-relay/tether-agent';
 
 await startTether('default');
 const status = await callTether('default', { type: 'status' });

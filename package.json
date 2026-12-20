@@ -11,7 +11,8 @@
     "./site-endpoint": "./site-endpoint.mjs",
     "./pairing": "./pairing.mjs",
     "./dpop": "./dpop.mjs",
-    "./permission-card": "./permission-card.mjs"
+    "./permission-card": "./permission-card.mjs",
+    "./tether-agent": "./webrtc-proof/durable-client.mjs"
   },
   "scripts": {
     "test": "node --test test.mjs site.test.mjs pairing.test.mjs browser/*.test.mjs webrtc-proof/mcp.test.mjs webrtc-proof/mcp-console.test.mjs webrtc-proof/durable-agent.test.mjs webrtc-proof/pair-store.test.mjs",
