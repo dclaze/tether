@@ -37,3 +37,10 @@ export async function openPairOffer(secret, pairId, offer) {
   if (payload.id !== offer.id || payload.expiresAt !== offer.expiresAt) throw new Error('Mismatched pair offer');
   return payload;
 }
+
+export async function makePairEnrollmentProof(secret, enrollmentId, roomId, peerToken) {
+  if (!keyPattern.test(secret) || !/^[A-Za-z0-9_-]{1,64}$/.test(enrollmentId) ||
+      !idPattern.test(roomId) || !keyPattern.test(peerToken)) throw new Error('Invalid enrollment credential');
+  const key = await crypto.subtle.importKey('raw', Buffer.from(secret, 'base64url'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return encode(await crypto.subtle.sign('HMAC', key, encoder.encode(JSON.stringify(['tether-pair-enrollment-v1', enrollmentId, roomId, peerToken]))));
+}
