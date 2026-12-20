@@ -73,7 +73,7 @@ export function buildStacks(app) {
   });
   const stackArn = `arn:${access.partition}:cloudformation:${access.region}:${access.account}:stack/TetherSignaling/*`;
   permit(github, ['cloudformation:CreateChangeSet', 'cloudformation:ExecuteChangeSet', 'cloudformation:DeleteChangeSet',
-    'cloudformation:DescribeChangeSet', 'cloudformation:DescribeStacks', 'cloudformation:DescribeStackEvents'], [stackArn]);
+    'cloudformation:DescribeChangeSet', 'cloudformation:DescribeStacks', 'cloudformation:DescribeStackEvents', 'cloudformation:GetTemplateSummary'], [stackArn]);
   permit(github, ['iam:PassRole'], [execution.roleArn], { StringEquals: { 'iam:PassedToService': 'cloudformation.amazonaws.com' } });
   new CfnOutput(access, 'GitHubDeployRoleArn', { value: github.roleArn });
   new CfnOutput(access, 'ExecutionRoleArn', { value: execution.roleArn });
