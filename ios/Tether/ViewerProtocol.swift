@@ -197,7 +197,7 @@ struct ViewerStatePacket: Decodable {
     let participants: [Participant]
 
     var valid: Bool {
-        type == "viewer_state" && (controlSurface == nil || ["browser", "openui", "none"].contains(controlSurface!)) && participantId.matchesURLToken(22) && participants.count <= 8
+        type == "viewer_state" && (controlSurface.map { ["browser", "openui", "none"].contains($0) } ?? true) && participantId.matchesURLToken(22) && participants.count <= 8
         && participants.contains { $0.id == participantId && $0.allowed == allowed && $0.requested == requested }
         && Set(participants.map(\.id)).count == participants.count
         && participants.allSatisfy { $0.name.isViewerText && $0.name.utf16.count <= 48 && $0.id.matchesURLToken(22)

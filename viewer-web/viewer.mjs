@@ -8,7 +8,7 @@ const token = (value, size) => typeof value === 'string' && new RegExp(`^[A-Za-z
 const printable = (value, max) => typeof value === 'string' && value.length > 0 && value.length <= max && !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(value);
 const coord = value => Number.isFinite(value) && value >= 0 && value <= 1;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-let peer, channel, abort, generation = 0, state, sequence = 0, position = { x:.5,y:.5 }, lastInput = 0, ping;
+let peer, channel, abort, generation = 0, frameEpoch = 0, state, sequence = 0, position = { x:.5,y:.5 }, lastInput = 0, ping;
 
 function parse(raw) {
   if (raw.length > 4096) throw Error('Invalid viewer invitation');
@@ -24,7 +24,7 @@ function stop(message) {
   if (channel?.readyState === 'open') { try {channel.send(JSON.stringify({type:'leave'}));} catch {} }
   if (channel) {channel.onclose=null;channel.close();channel=null;}
   if (peer) {peer.onconnectionstatechange=null;peer.close();peer=null;}
-  state=null;sequence=0;ping=null;ui.frame.removeAttribute('src');ui.frame.hidden=true;ui.waiting.hidden=false;
+  state=null;sequence=0;frameEpoch++;ping=null;ui.frame.removeAttribute('src');ui.frame.hidden=true;ui.waiting.hidden=false;
   ui.session.hidden=true;ui.join.hidden=false;ui.invite.value='';ui.participants.replaceChildren();
   ui.error.hidden=!message;ui.error.textContent=message||'';ui.text.value='';
 }
@@ -69,22 +69,43 @@ function draw(){
   for(const p of state?.participants||[]) if(p.id!==state.participantId)mark(p.pointer,/^#[0-9a-f]{6}$/i.test(p.color)?p.color:'#167c63',6,false);
   if(ping)mark(ping,'#167c63',17,true);
 }
+function validJPEGDimensions(image, width, height) {
+  let bytes;
+  try { bytes = Uint8Array.from(atob(image.slice('data:image/jpeg;base64,'.length)), c => c.charCodeAt(0)); }
+  catch { return false; }
+  if (bytes.length < 4 || bytes.length > 40000 || bytes[0] !== 255 || bytes[1] !== 216 || bytes.at(-2) !== 255 || bytes.at(-1) !== 217) return false;
+  for (let i=2; i+4<bytes.length;) {
+    if (bytes[i++] !== 255) return false;
+    while (bytes[i] === 255) i++;
+    const marker=bytes[i++];
+    if (marker===217 || marker===218) return false;
+    const length=(bytes[i]<<8)|bytes[i+1];
+    if(length<2||i+length>bytes.length)return false;
+    if ([192,193,194].includes(marker)) {
+      if(length<8)return false;
+      return ((bytes[i+3]<<8)|bytes[i+4])===height && ((bytes[i+5]<<8)|bytes[i+6])===width;
+    }
+    i+=length;
+  }
+  return false;
+}
 function message(raw){
   if(typeof raw!=='string'||raw.length>=60000)return;
   let value;try{value=JSON.parse(raw);}catch{return;}
   if(value.type==='viewer_state'){
     if(!token(value.participantId,22)||typeof value.allowed!=='boolean'||typeof value.requested!=='boolean'||!Array.isArray(value.participants)||value.participants.length>8
       ||!value.participants.every(p=>p&&token(p.id,22)&&printable(p.name,48)&&typeof p.allowed==='boolean'&&typeof p.requested==='boolean')
+      ||new Set(value.participants.map(p=>p.id)).size!==value.participants.length
       ||!value.participants.some(p=>p.id===value.participantId&&p.allowed===value.allowed&&p.requested===value.requested))return;
     if(state&&state.participantId!==value.participantId){stop('Viewer identity changed');return;}
     state=value;
-    if(state.paused){ui.frame.hidden=true;ui.frame.removeAttribute('src');ui.waiting.hidden=false;}
+    if(state.paused){frameEpoch++;ui.frame.hidden=true;ui.frame.removeAttribute('src');ui.waiting.hidden=false;}
     setStatus();draw();
   }else if(value.type==='frame'&&state&&!state.paused&&Number.isSafeInteger(value.sequence)&&value.sequence>sequence
     &&Number.isInteger(value.width)&&value.width>0&&value.width<=700&&Number.isInteger(value.height)&&value.height>0&&value.height<=700
-    &&typeof value.image==='string'&&value.image.length<=53360&&/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(value.image)){
-    const pic=new Image();const expected=generation,seq=value.sequence;
-    pic.onload=()=>{if(expected!==generation||!state||state.paused||seq<=sequence||pic.naturalWidth!==value.width||pic.naturalHeight!==value.height)return;
+    &&typeof value.image==='string'&&value.image.length<=53360&&/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(value.image)&&validJPEGDimensions(value.image,value.width,value.height)){
+    const pic=new Image();const expected=generation,expectedFrame=frameEpoch,seq=value.sequence;
+    pic.onload=()=>{if(expected!==generation||expectedFrame!==frameEpoch||!state||state.paused||seq<=sequence||pic.naturalWidth!==value.width||pic.naturalHeight!==value.height)return;
       sequence=seq;ui.frame.src=value.image;ui.frame.hidden=false;ui.waiting.hidden=true;requestAnimationFrame(draw);};
     pic.src=value.image;
   }else if(value.type==='ended'){stop('The host ended sharing.');}
