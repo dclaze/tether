@@ -28,7 +28,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
-import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.UUID;
 
@@ -52,7 +52,7 @@ public final class AgentPeer {
     private final WebView browser;
     private final Listener listener;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final Set<String> requestIds = new HashSet<>();
+    private final Set<String> requestIds = new LinkedHashSet<>();
     private WebView transport;
     private AlertDialog dialog;
     private boolean foreground;
@@ -154,23 +154,9 @@ public final class AgentPeer {
         if (pendingOffer == null || dialog != null || !active(requestGeneration)) return;
         dialog = new AlertDialog.Builder(activity)
             .setTitle("Connect agent?")
-            .setMessage("Allow a temporary direct agent connection? Review each action, or explicitly grant routine Tether control for this session." + (stunServer == null ? "" : " The configured STUN service can see your public IP address."))
+            .setMessage("Grant session lets the agent see and operate visible Tether, present content, direct Jolt, and perform ordinary browser actions until you disconnect. Known consequential taps and Enter still require review. Ask each time requires approval for every action. Leaving Tether or Disconnect ends access." + (stunServer == null ? "" : " The configured STUN service can see your public IP address."))
             .setNegativeButton("Deny", (ignored, which) -> stop())
-            .setNeutralButton("Session control", (ignored, which) -> {
-                dialog = null;
-                handler.post(() -> confirmSessionControl(requestGeneration));
-            })
-            .setPositiveButton("Allow", (ignored, which) -> allowConnection(requestGeneration, false))
-            .setOnCancelListener(ignored -> stop())
-            .create();
-        dialog.show();
-    }
-
-    private void confirmSessionControl(long requestGeneration) {
-        if (!active(requestGeneration) || pendingOffer == null) { stop(); return; }
-        dialog = new AlertDialog.Builder(activity).setTitle("Grant Tether session control?")
-            .setMessage("For up to 10 minutes, the agent can see Tether's visible content, present or close content, direct Jolt, navigate, scroll, and enter ordinary text without repeated approval. Ordinary webpage taps are included. Known consequential actions, such as submit or payment controls, and Enter still require review. Leaving Tether or choosing Disconnect ends access.")
-            .setNegativeButton("Cancel", (ignored, which) -> { dialog = null; handler.post(() -> showPendingOffer(requestGeneration)); })
+            .setNeutralButton("Ask each time", (ignored, which) -> allowConnection(requestGeneration, false))
             .setPositiveButton("Grant session", (ignored, which) -> allowConnection(requestGeneration, true))
             .setOnCancelListener(ignored -> stop()).create();
         dialog.show();
@@ -266,7 +252,6 @@ public final class AgentPeer {
                     if (!"direct".equals(path) && !"relay".equals(path)) path = "unknown";
                     connected = true;
                     listener.onState("connected:" + path + (sessionControl ? ":session" : ""));
-                    if (sessionControl) handler.postDelayed(() -> { if (active(requestGeneration) && sessionControl) stop(); }, 10 * 60_000L);
                     break;
                 case "request":
                     if (connected) requestOperation(message.optString("data"), requestGeneration);
@@ -285,7 +270,8 @@ public final class AgentPeer {
             JSONObject request = new JSONObject(raw);
             String id = request.getString("id");
             String type = request.getString("type");
-            if (!id.matches("[A-Za-z0-9._-]{1,80}") || requestIds.size() >= 1024 || !requestIds.add(id)) return;
+            if (!id.matches("[A-Za-z0-9._-]{1,80}") || !requestIds.add(id)) return;
+            if (requestIds.size() > 1024) requestIds.remove(requestIds.iterator().next());
             if (dialog != null || SystemClock.elapsedRealtime() - lastRequestAt < 750) { sendResult(id, false, null); return; }
             lastRequestAt = SystemClock.elapsedRealtime();
             if ("present_openui".equals(type) || "present_decision".equals(type) || "view_canvas".equals(type) || "jolt_message".equals(type)

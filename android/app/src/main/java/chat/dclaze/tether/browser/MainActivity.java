@@ -265,7 +265,12 @@ public final class MainActivity extends Activity {
             @Override public boolean browserVisible() { return interactiveSurface == null; }
             @Override public boolean onCanvasAction(String type, String message) { return canvasAction(type, message); }
             @Override public JSONObject onCanvasState() {
-                try { return new JSONObject().put("floating", joltActive).put("canRestore", Settings.canDrawOverlays(MainActivity.this) && getPreferences(MODE_PRIVATE).getBoolean("agentRestoreJolt", false)); }
+                try {
+                    boolean overlayPermission = Settings.canDrawOverlays(MainActivity.this);
+                    boolean restoreEnabled = getPreferences(MODE_PRIVATE).getBoolean("agentRestoreJolt", false);
+                    return new JSONObject().put("floating", joltActive).put("canRestore", overlayPermission && restoreEnabled)
+                        .put("overlayPermission", overlayPermission).put("restoreEnabled", restoreEnabled);
+                }
                 catch (org.json.JSONException ignored) { return new JSONObject(); }
             }
             @Override public boolean onDecision(String source, org.json.JSONArray options) {
@@ -303,6 +308,7 @@ public final class MainActivity extends Activity {
                 agentMessage.setText("Jolt · " + message);
                 agentMessage.setContentDescription("Jolt message. " + message);
                 agentMessageRow.setVisibility(View.VISIBLE);
+                if (joltActive) JoltOverlayControl.showAgentMessage(this, message);
                 // Fall through to the visible companion reaction.
             case "jolt_react":
                 joltButton.react();
@@ -323,7 +329,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void clearAgentMessage() { if (agentMessage != null) { agentMessage.setText(""); agentMessageRow.setVisibility(View.GONE); } }
+    private void clearAgentMessage() { if (agentMessage != null) { agentMessage.setText(""); agentMessageRow.setVisibility(View.GONE); if (joltActive) JoltOverlayControl.clearAgentMessage(this); } }
 
     private void replyToJolt() {
         long epoch = agentSessionEpoch;
@@ -380,7 +386,7 @@ public final class MainActivity extends Activity {
         }
         if (!"stopped".equals(agentState) && !"failed".equals(agentState)) {
             new AlertDialog.Builder(this).setTitle("Agent connection")
-                .setMessage(agentState.endsWith(":session") ? "Session control granted for up to 10 minutes. Leaving Tether disconnects it." : agentState.startsWith("connected:") ? "Agent connected. Leaving Tether disconnects it." : "Waiting for the agent. You will be asked to approve the connection.")
+                .setMessage(agentState.endsWith(":session") ? "Session control granted. Leaving Tether or choosing Disconnect ends it." : agentState.startsWith("connected:") ? "Agent connected. Leaving Tether disconnects it." : "Waiting for the agent. You will be asked to approve the connection.")
                 .setNeutralButton("Jolt settings", (dialog, which) -> new Handler(Looper.getMainLooper()).post(this::agentJoltSettings))
                 .setNegativeButton("Keep", null).setPositiveButton("Disconnect", (dialog, which) -> agent.stop()).show();
             return;

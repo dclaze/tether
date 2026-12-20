@@ -24,6 +24,10 @@ public final class JoltPresentationTest {
         check(update != null && update.updating, "an authorized update must be enabled");
         check(JoltPresentationCommand.decode(ownUid, ownUid, JoltPresentationCommand.CLEAR_PROMPT, 0) != null,
             "an authorized caller must be able to clear the prompt");
+        JoltPresentationCommand agentMessage = JoltPresentationCommand.decode(ownUid, ownUid, JoltPresentationCommand.SHOW_AGENT_MESSAGE, 0, "Agent message");
+        check(agentMessage != null && agentMessage.message.equals("Agent message"), "authorized bounded agent message");
+        check(JoltPresentationCommand.decode(ownUid + 1, ownUid, JoltPresentationCommand.SHOW_AGENT_MESSAGE, 0, "Agent message") == null, "reject external sender");
+        check(JoltPresentationCommand.decode(ownUid, ownUid, JoltPresentationCommand.SHOW_AGENT_MESSAGE, 0, "bad\nline") == null, "reject multiline message");
         float[] first = new float[24], second = new float[24];
         JoltElectricFrame.fill(0, true, first);
         JoltElectricFrame.fill(280, true, second);

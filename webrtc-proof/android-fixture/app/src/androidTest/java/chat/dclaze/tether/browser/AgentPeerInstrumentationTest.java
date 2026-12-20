@@ -31,7 +31,7 @@ public final class AgentPeerInstrumentationTest extends ActivityInstrumentationT
         assertEquals("state:approval-pending", await(activity.events, "state:approval-pending", 3000));
         assertFalse(exists(instrumentation, "Connect agent?"));
         instrumentation.runOnMainSync(() -> activity.agent.onForeground());
-        click(instrumentation, "Allow");
+        click(instrumentation, "Ask each time");
         assertEquals("approved", await(activity.events, "approved", 3000));
         String offer = await(activity.events, "offer:", 15000).substring("offer:".length());
         instrumentation.runOnMainSync(() -> activity.acceptOffer(offer));
@@ -247,7 +247,7 @@ public final class AgentPeerInstrumentationTest extends ActivityInstrumentationT
         SystemClock.sleep(1000);
         long deadline = System.currentTimeMillis() + 8000;
         instrumentation.runOnMainSync(() -> assertTrue(activity.agent.requestHostConnection("abcdefghijklmnopqrstuv", deadline)));
-        click(instrumentation, "Allow");
+        click(instrumentation, "Ask each time");
         String offer = await(activity.events, "offer:", 6000).substring("offer:".length());
         instrumentation.runOnMainSync(() -> activity.acceptOffer(offer));
         String answer = await(activity.remote, "{", 6000);
@@ -285,7 +285,7 @@ public final class AgentPeerInstrumentationTest extends ActivityInstrumentationT
         assertFalse(exists(instrumentation, "Connect agent?"));
         assertEquals(0, call(origin, "GET", "/v1/rooms/" + id + "/state?after=0", peerToken, null).getJSONArray("messages").length());
         instrumentation.runOnMainSync(() -> activity.rendezvous.onForeground());
-        click(instrumentation, "Allow");
+        click(instrumentation, "Ask each time");
         JSONObject message = null;
         long until = SystemClock.elapsedRealtime() + 20000;
         while (SystemClock.elapsedRealtime() < until && message == null) {
@@ -321,7 +321,7 @@ public final class AgentPeerInstrumentationTest extends ActivityInstrumentationT
             assertTrue(activity.agent.requestHostConnection("abcdefghijklmnopqrstuv", deadline, "stun:10.0.2.2:34789"));
         });
         waitFor(instrumentation, "STUN service can see your public IP address");
-        click(instrumentation, "Allow");
+        click(instrumentation, "Ask each time");
         String offer = await(activity.events, "offer:", 25000).substring("offer:".length());
         assertTrue(new JSONObject(offer).getString("sdp").contains(" typ srflx"));
         instrumentation.runOnMainSync(() -> activity.agent.stop());

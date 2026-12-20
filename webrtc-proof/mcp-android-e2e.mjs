@@ -26,6 +26,8 @@ async function waitFor(check, timeout = 60000) {
 
 async function privateFile(name) {
   try {
+    // exec-out can report exit 0 even when cat writes an ENOENT diagnostic.
+    await exec(adb, ['-s', serial, 'shell', 'run-as', application, 'test', '-f', `files/${name}`], { timeout: 3000 });
     return await exec(adb, ['-s', serial, 'exec-out', 'run-as', application, 'cat', `files/${name}`], { timeout: 3000, maxBuffer: 4096 });
   } catch { return null; }
 }
@@ -71,8 +73,12 @@ async function main() {
     await waitFor(() => privateFile('mcp-fixture-jolt-ready'));
     const dismissed = await waitFor(async () => { const status = (await call('jolt_status')).data; return status.allowed ? status : null; });
     assert.equal(dismissed.floating, false, 'Fixture owner dismissed the overlay');
+    assert.equal(dismissed.canRestore, true, `Owner enabled restore (permission=${dismissed.overlayPermission}, setting=${dismissed.restoreEnabled})`);
     assert.equal((await call('show_jolt')).data.allowed, true, 'Owner-enabled overlay restore failed');
     await waitFor(async () => (await call('jolt_status')).data.floating);
+    assert.equal((await call('jolt_message', { text: 'MCP floating fixture' })).data.allowed, true);
+    await waitFor(() => privateFile('mcp-fixture-bubble-ready'));
+    process.stdout.write('Actual floating message appeared and was dismissed.\n');
     assert.equal((await call('jolt_react')).data.allowed, true);
     const sound = await call('jolt_sound'); assert.equal(typeof sound.data.allowed, 'boolean');
     process.stdout.write('Owner-enabled floating Jolt restored.\n');

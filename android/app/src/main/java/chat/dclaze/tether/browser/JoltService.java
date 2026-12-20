@@ -41,12 +41,14 @@ public final class JoltService extends Service implements SensorEventListener {
     private JoltDismissTarget dismissTarget;
     private JoltDismissGeometry dismissGeometry;
     private JoltSpeechBubble speechBubble;
+    private boolean agentBubble;
     private WindowManager.LayoutParams bubbleLayout;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable expireBubble = this::clearBubble;
     private final Messenger presentation = new Messenger(new Handler(Looper.getMainLooper(), message -> {
+        if (message.sendingUid != android.os.Process.myUid()) return true;
         JoltPresentationCommand command = JoltPresentationCommand.decode(
-            message.sendingUid, android.os.Process.myUid(), message.what, message.arg1);
+            message.sendingUid, android.os.Process.myUid(), message.what, message.arg1, message.peekData() == null ? null : message.peekData().getString("message"));
         if (command == null || jolt == null) return true;
         switch (command.operation) {
             case JoltPresentationCommand.SET_UPDATING:
@@ -54,6 +56,13 @@ public final class JoltService extends Service implements SensorEventListener {
                 break;
             case JoltPresentationCommand.SHOW_PROMPT:
                 showBubble(command.prompt);
+                break;
+            case JoltPresentationCommand.SHOW_AGENT_MESSAGE:
+                showBubble(command.message, true);
+                jolt.react();
+                break;
+            case JoltPresentationCommand.CLEAR_AGENT_MESSAGE:
+                if (agentBubble) clearBubble();
                 break;
             case JoltPresentationCommand.REACT:
                 jolt.react();
@@ -243,9 +252,12 @@ public final class JoltService extends Service implements SensorEventListener {
         }
     }
 
-    private void showBubble(JoltPrompt prompt) {
+    private void showBubble(JoltPrompt prompt) { showBubble(prompt.text, false); }
+
+    private void showBubble(String message, boolean isAgentMessage) {
         clearBubble();
-        speechBubble = new JoltSpeechBubble(this, prompt);
+        agentBubble = isAgentMessage;
+        speechBubble = new JoltSpeechBubble(this, message);
         speechBubble.setOnClickListener(view -> { clearBubble(); openBrowser(); });
         int width = Math.min(dp(208), Math.max(1, getResources().getDisplayMetrics().widthPixels - dp(24)));
         speechBubble.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
@@ -282,7 +294,7 @@ public final class JoltService extends Service implements SensorEventListener {
     private void clearBubble() {
         main.removeCallbacks(expireBubble);
         if (window != null && speechBubble != null) window.removeView(speechBubble);
-        speechBubble = null; bubbleLayout = null;
+        speechBubble = null; bubbleLayout = null; agentBubble = false;
     }
 
     private void openBrowser() { startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)); }

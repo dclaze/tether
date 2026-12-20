@@ -24,14 +24,20 @@ public final class JoltOverlayControl {
         if (prompt == null) throw new IllegalArgumentException("prompt must not be null");
         send(context, JoltPresentationCommand.SHOW_PROMPT, prompt.code);
     }
+    public static void showAgentMessage(Context context, String message) {
+        if (!JoltPresentationCommand.validMessage(message)) throw new IllegalArgumentException("Invalid agent message");
+        send(context, JoltPresentationCommand.SHOW_AGENT_MESSAGE, 0, message);
+    }
+    public static void clearAgentMessage(Context context) { send(context, JoltPresentationCommand.CLEAR_AGENT_MESSAGE, 0); }
     public static void react(Context context) { send(context, JoltPresentationCommand.REACT, 0); }
     public static void clearPrompt(Context context) { send(context, JoltPresentationCommand.CLEAR_PROMPT, 0); }
 
-    private static void send(Context context, int operation, int value) {
+    private static void send(Context context, int operation, int value) { send(context, operation, value, null); }
+    private static void send(Context context, int operation, int value, String message) {
         Context application = context.getApplicationContext();
         MAIN.post(() -> {
             if (client == null) client = new Client(application);
-            client.enqueue(operation, value);
+            client.enqueue(operation, value, message);
         });
     }
 
@@ -54,8 +60,10 @@ public final class JoltOverlayControl {
 
         Client(Context context) { this.context = context; }
 
-        void enqueue(int operation, int value) {
-            pending.add(Message.obtain(null, operation, value, 0));
+        void enqueue(int operation, int value, String text) {
+            Message message = Message.obtain(null, operation, value, 0);
+            if (text != null) { android.os.Bundle data = new android.os.Bundle(); data.putString("message", text); message.setData(data); }
+            pending.add(message);
             if (bound) return;
             serviceSince = runningSince(context);
             if (serviceSince < 0) { close(); return; }
