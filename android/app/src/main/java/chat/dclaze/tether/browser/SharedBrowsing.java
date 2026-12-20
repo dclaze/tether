@@ -38,7 +38,7 @@ import java.util.concurrent.Executors;
 final class SharedBrowsing {
     private final Activity activity;
     private final WebView web;
-    private final Button share;
+    private final ShareAction share;
     private final LinearLayout avatars;
     private final PointerOverlay pointers;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -57,7 +57,7 @@ final class SharedBrowsing {
     private JSONArray participants = new JSONArray();
     private final Runnable tick = this::poll;
 
-    SharedBrowsing(Activity activity, WebView web, Button share, LinearLayout avatars, PointerOverlay pointers) {
+    SharedBrowsing(Activity activity, WebView web, ShareAction share, LinearLayout avatars, PointerOverlay pointers) {
         this.activity = activity;
         this.web = web;
         this.share = share;
@@ -113,7 +113,7 @@ final class SharedBrowsing {
         } catch (IllegalArgumentException invalid) { toast("Enter an HTTPS relay address"); return; }
         starting = true;
         pendingCreates++;
-        share.setText("Starting…");
+        share.setStatus("Starting…");
         final int current = ++generation;
         io.execute(() -> {
             Session created = null;
@@ -130,10 +130,10 @@ final class SharedBrowsing {
                     return;
                 }
                 starting = false;
-                if (ready == null) { share.setText("Share"); toast("Could not connect to relay"); return; }
+                if (ready == null) { share.setStatus("Share"); toast("Could not connect to relay"); return; }
                 session = ready;
                 activity.getPreferences(Context.MODE_PRIVATE).edit().putString("shareRelay", base).apply();
-                share.setText("Live sharing");
+                share.setStatus("Live sharing");
                 cursor = 0;
                 copyLink();
                 poll();
@@ -184,7 +184,7 @@ final class SharedBrowsing {
         clearFrame();
         participants = new JSONArray();
         renderParticipants();
-        share.setText("Share");
+        share.setStatus("Share");
         if (ending != null) end(ending);
     }
 

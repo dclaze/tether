@@ -31,6 +31,11 @@ public final class TetherHomeUiTest extends ActivityInstrumentationTestCase2<Mai
             assertFullyVisible(connect);
             assertFullyVisible(share);
             assertFullyVisible(menu);
+            assertEquals("Share", share.getContentDescription().toString());
+            assertEquals("Settings", menu.getContentDescription().toString());
+            int target = Math.round(48 * activity.getResources().getDisplayMetrics().density);
+            assertTrue(share.getWidth() >= target && share.getHeight() >= target);
+            assertTrue(menu.getWidth() >= target && menu.getHeight() >= target);
             assertFalse(((View) field(activity, "agentStatus")).isShown());
             menu.performClick();
         });
@@ -189,7 +194,7 @@ public final class TetherHomeUiTest extends ActivityInstrumentationTestCase2<Mai
     }
 
     private static View findButton(View view, String text) {
-        if (view instanceof Button && text.contentEquals(((Button) view).getText())) return view;
+        if (view instanceof Button && (text.contentEquals(((Button) view).getText()) || text.contentEquals(view.getContentDescription() == null ? "" : view.getContentDescription()))) return view;
         if (view instanceof android.view.ViewGroup) {
             android.view.ViewGroup group = (android.view.ViewGroup) view;
             for (int i = 0; i < group.getChildCount(); i++) {

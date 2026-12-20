@@ -61,6 +61,8 @@ public final class MainActivity extends Activity {
     private ValueAnimator connectionWidthAnimation;
     private Button homeMenu;
     private TextView homeTitle;
+    private TextView homeWelcome;
+    private boolean assistantConnectedOnce;
     private boolean homeMode = true;
     private Button agentStatus;
     private TextView agentMessage;
@@ -92,6 +94,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        assistantConnectedOnce = getPreferences(MODE_PRIVATE).getBoolean("assistantConnectedOnce", false);
         joltSound = new JoltSound(this);
         if (state != null) {
             awaitingOverlayPermission = state.getBoolean("awaitingOverlayPermission");
@@ -181,19 +184,23 @@ public final class MainActivity extends Activity {
         agentStatus.setBackground(rounded(Color.rgb(222, 197, 235), 18));
         agentStatus.setOnClickListener(view -> showAgentMenu());
         sharingBar.addView(agentStatus, new LinearLayout.LayoutParams(dp(104), dp(40)));
-        Button shareButton = new Button(this);
-        shareButton.setText("Share"); shareButton.setAllCaps(false);
+        ShareAction shareButton = new ShareAction(this);
+        shareButton.setAllCaps(false);
         shareButton.setTextColor(Color.rgb(66, 39, 83));
         shareButton.setBackground(rounded(Color.rgb(222, 197, 235), 18));
-        LinearLayout.LayoutParams shareSize = new LinearLayout.LayoutParams(dp(112), dp(40));
+        LinearLayout.LayoutParams shareSize = new LinearLayout.LayoutParams(dp(48), dp(48));
         shareSize.setMargins(dp(8), dp(3), 0, dp(3));
         sharingBar.addView(shareButton, shareSize);
         homeMenu = new Button(this);
-        homeMenu.setText("More"); homeMenu.setAllCaps(false);
-        homeMenu.setTextColor(Color.rgb(66, 39, 83));
+        homeMenu.setText("");
+        homeMenu.setContentDescription("Settings");
+        homeMenu.setTooltipText("Settings");
+        homeMenu.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_settings, 0, 0, 0);
+        homeMenu.setPadding(dp(12), 0, dp(12), 0);
+        homeMenu.setMinWidth(0); homeMenu.setMinimumWidth(0);
         homeMenu.setBackground(rounded(Color.rgb(249, 241, 252), 18));
         homeMenu.setOnClickListener(view -> showHomeMenu());
-        LinearLayout.LayoutParams menuSize = new LinearLayout.LayoutParams(dp(68), dp(40));
+        LinearLayout.LayoutParams menuSize = new LinearLayout.LayoutParams(dp(48), dp(48));
         menuSize.setMargins(dp(8), dp(3), 0, dp(3));
         sharingBar.addView(homeMenu, menuSize);
         root.addView(sharingBar);
@@ -206,7 +213,14 @@ public final class MainActivity extends Activity {
         homeTitle.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         homeTitle.setTextColor(Color.rgb(60, 35, 72));
         homeTitle.setGravity(Gravity.CENTER);
-        root.addView(homeTitle, new LinearLayout.LayoutParams(-1, dp(48)));
+        root.addView(homeTitle, new LinearLayout.LayoutParams(-1, -2));
+        homeWelcome = new TextView(this);
+        homeWelcome.setText("Browse together with your AI assistant.");
+        homeWelcome.setTextSize(15);
+        homeWelcome.setTextColor(Color.rgb(66, 39, 83));
+        homeWelcome.setGravity(Gravity.CENTER);
+        homeWelcome.setPadding(dp(16), 0, dp(16), dp(8));
+        root.addView(homeWelcome, new LinearLayout.LayoutParams(-1, -2));
         hero = new LinearLayout(this); hero.setGravity(Gravity.CENTER);
         homeJolt = new JoltView(this); homeJolt.setContentDescription("Jolt settings"); homeJolt.setOnClickListener(v -> showJoltSettings());
         hero.addView(homeJolt, new LinearLayout.LayoutParams(dp(132), dp(132)));
@@ -276,6 +290,10 @@ public final class MainActivity extends Activity {
                     else connectionNoticeText = null;
                 }
                 boolean newlyConnected = state.startsWith("connected:") && !agentState.startsWith("connected:");
+                if (state.startsWith("connected:") && !assistantConnectedOnce) {
+                    assistantConnectedOnce = true;
+                    getPreferences(MODE_PRIVATE).edit().putBoolean("assistantConnectedOnce", true).apply();
+                }
                 agentState = state;
                 updateAgentConnectionAction(newlyConnected);
                 if ("stopped".equals(state) || "failed".equals(state) || "pairing-waiting".equals(state) || "pairing-paused".equals(state) || "pairing-revoking".equals(state)) {
@@ -582,6 +600,7 @@ public final class MainActivity extends Activity {
         agentStatus.setText(toolbarLabel);
         connectionNotice.setText(connectionNoticeText);
         connectionNotice.setVisibility(homeMode && interactiveSurface == null && connectionNoticeText != null ? View.VISIBLE : View.GONE);
+        homeWelcome.setVisibility(homeMode && interactiveSurface == null && !assistantConnectedOnce ? View.VISIBLE : View.GONE);
     }
 
     private void animateConnectionWidth(boolean connected, boolean newlyConnected) {
@@ -692,6 +711,7 @@ public final class MainActivity extends Activity {
         address.setVisibility(presentation || visible ? View.GONE : View.VISIBLE);
         browserToolbar.setGravity(presentation ? Gravity.END | Gravity.CENTER_VERTICAL : Gravity.CENTER_VERTICAL);
         homeTitle.setVisibility(visibility);
+        homeWelcome.setVisibility(visible && !assistantConnectedOnce ? View.VISIBLE : View.GONE);
         homeMenu.setVisibility(visibility);
         agentStatus.setVisibility(visible ? View.GONE : View.VISIBLE);
         hero.setVisibility(visibility);

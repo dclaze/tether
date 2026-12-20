@@ -198,6 +198,11 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             call("POST", "/v1/rooms/" + id + "/messages", peerToken, new JSONObject().put("type", "answer").put("iv", sealed.iv).put("ciphertext", sealed.ciphertext));
             assertEquals("open", awaitRemote("open", 15000));
             waitForAgentConnected(target);
+            assertTrue(app.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).getBoolean("assistantConnectedOnce", false));
+            Field welcomeField = MainActivity.class.getDeclaredField("homeWelcome");
+            welcomeField.setAccessible(true);
+            View welcome = (View) welcomeField.get(target);
+            instrumentation.runOnMainSync(() -> assertFalse("Welcome hides after the first verified connection", welcome.isShown()));
             capture("connected");
             Field browserField = MainActivity.class.getDeclaredField("web");
             browserField.setAccessible(true);
