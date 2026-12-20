@@ -39,6 +39,76 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
 
     public AgentConnectionEndToEndTest() { super(MainActivity.class); }
 
+    public void testCopiedInvitationSurvivesHome() throws Exception {
+        verifyCopiedInvitationAfterLeaving(false);
+    }
+
+    public void testCopiedInvitationSurvivesActivityDestruction() throws Exception {
+        verifyCopiedInvitationAfterLeaving(true);
+    }
+
+    private void verifyCopiedInvitationAfterLeaving(boolean destroy) throws Exception {
+        assertEquals(ORIGIN, BuildConfig.AGENT_SIGNALING_ORIGIN);
+        SSLSocketFactory previous = HttpsURLConnection.getDefaultSSLSocketFactory();
+        Instrumentation instrumentation = getInstrumentation();
+        Context app = instrumentation.getTargetContext();
+        ClipboardManager clipboard = app.getSystemService(ClipboardManager.class);
+        try {
+            trustFixtureCertificate();
+            app.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
+                .putBoolean("joltPromptShown", true).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
+            MainActivity activity = getActivity();
+            instrumentation.runOnMainSync(() -> {
+                clipboard.clearPrimaryClip();
+                Button button = findButton(activity.getWindow().getDecorView(), "Connect agent");
+                assertNotNull(button);
+                assertTrue(button.performClick());
+            });
+            click("Copy invitation");
+            for (int attempt = 0; attempt < 50 && !clipboard.hasPrimaryClip(); attempt++) SystemClock.sleep(100);
+            assertTrue("Invitation was copied", clipboard.hasPrimaryClip());
+            assertTrue("Clipboard marked sensitive", clipboard.getPrimaryClipDescription().getExtras().getBoolean(ClipDescription.EXTRA_IS_SENSITIVE));
+            JSONObject pasted = new JSONObject(clipboard.getPrimaryClip().getItemAt(0).getText().toString());
+
+            instrumentation.getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME);
+            instrumentation.waitForIdleSync();
+            SystemClock.sleep(1200);
+            if (destroy) {
+                instrumentation.runOnMainSync(activity::finish);
+                for (int attempt = 0; attempt < 50 && !activity.isDestroyed(); attempt++) SystemClock.sleep(100);
+                assertTrue("Activity destroyed while copied invite is pending", activity.isDestroyed());
+                SystemClock.sleep(1000);
+            }
+            String room = pasted.getString("id");
+            String peerToken;
+            try {
+                peerToken = call("POST", "/v1/rooms/" + room + "/join", pasted.getString("inviteToken"), new JSONObject()).getString("peerToken");
+            } catch (java.io.IOException failure) {
+                fail("Copied invitation room could not be joined after leaving Tether");
+                return;
+            }
+            SystemClock.sleep(3000);
+            JSONObject waiting = call("GET", "/v1/rooms/" + room + "/state?after=0", peerToken, null);
+            assertEquals("No offer before visible owner approval", 0, waiting.getJSONArray("messages").length());
+            android.content.Intent launch = new android.content.Intent(app, MainActivity.class)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            if (destroy) setActivity((MainActivity) instrumentation.startActivitySync(launch));
+            else app.startActivity(launch);
+            click("Ask each time");
+            boolean offered = false;
+            for (int attempt = 0; attempt < 45; attempt++) {
+                JSONObject state = call("GET", "/v1/rooms/" + room + "/state?after=0", peerToken, null);
+                if (state.getJSONArray("messages").length() > 0) { offered = true; break; }
+                SystemClock.sleep(500);
+            }
+            assertTrue("Visible owner approval enables the signaling offer", offered);
+            click("Agent");
+            click("Disconnect");
+        } finally {
+            HttpsURLConnection.setDefaultSSLSocketFactory(previous);
+        }
+    }
+
     public void testAppInvitationApprovalAndOpenUiRoundTrip() throws Exception {
         if (!ORIGIN.equals(BuildConfig.AGENT_SIGNALING_ORIGIN)) return;
         SSLSocketFactory previous = HttpsURLConnection.getDefaultSSLSocketFactory();
@@ -110,6 +180,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             JSONObject viewResult = new JSONObject(awaitRemote("{", 10000));
             assertTrue("Browser view must be approved", viewResult.getBoolean("allowed"));
             assertTrue(viewResult.getJSONObject("data").getString("image").startsWith("data:image/jpeg;base64,"));
+            assertAgentBubble(target, null);
             SystemClock.sleep(900);
             JSONObject tapRequest = new JSONObject().put("type", "tap").put("id", "app-tap").put("frame", viewResult.getJSONObject("data").getString("frame")).put("x", 0.5).put("y", 0.5);
             instrumentation.runOnMainSync(() -> remoteWeb.evaluateJavascript("window.testChannel.send(" + JSONObject.quote(tapRequest.toString()) + ")", null));
@@ -121,8 +192,15 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             JSONObject request = new JSONObject().put("type", "present_openui").put("id", "app-ui")
                 .put("source", "root = Card([text, buttons])\ntext = TextContent(\"Review the route\")\nbuttons = Buttons([button])\nbutton = Button(\"Explain\", @ToAssistant(\"Explain the route\"))");
             instrumentation.runOnMainSync(() -> remoteWeb.evaluateJavascript("window.testChannel.send(" + JSONObject.quote(request.toString()) + ")", null));
+            click("Deny");
+            assertFalse(new JSONObject(awaitRemote("{", 10000)).getBoolean("allowed"));
+            assertAgentBubble(target, null);
+            SystemClock.sleep(900);
+            request.put("id", "app-ui-approved");
+            instrumentation.runOnMainSync(() -> remoteWeb.evaluateJavascript("window.testChannel.send(" + JSONObject.quote(request.toString()) + ")", null));
             click("Allow once");
             assertTrue(new JSONObject(awaitRemote("{", 10000)).getBoolean("allowed"));
+            assertAgentBubble(target, "Your agent sent something to review.");
             Field field = MainActivity.class.getDeclaredField("interactiveRenderer");
             field.setAccessible(true);
             TetherOpenUI renderer = (TetherOpenUI) field.get(target);
@@ -256,6 +334,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
                 SystemClock.sleep(100);
             }
             assertTrue("Preapproved MCP navigation must load target", evaluate(browser, "document.title").contains("navigated"));
+            assertAgentBubble(activity, "Your agent is opening a page.");
             for (int attempt = 0; attempt < 100 && !evaluate(browser, "document.getElementById('query')?.value").equals("\"hello tethe\""); attempt++) SystemClock.sleep(100);
             assertEquals("Preapproved text and Backspace reached field", "\"hello tethe\"", evaluate(browser, "document.getElementById('query').value"));
             click("Allow once"); // Enter still needs review.
@@ -279,6 +358,8 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             instrumentation.runOnMainSync(() -> view.set((WebView) rendered.getView()));
             for (int attempt = 0; attempt < 80 && !evaluate(view.get(), "document.body?.innerText").contains("MCP fixture"); attempt++) SystemClock.sleep(100);
             assertTrue("MCP OpenUI must render", evaluate(view.get(), "document.body.innerText").contains("MCP fixture"));
+            assertAgentBubble(activity, "Your agent sent something to review.");
+            waitForOverlayWindows(app, 1);
             assertTrue(cardReady.createNewFile());
             WebView decision = null;
             for (int attempt = 0; attempt < 100; attempt++) {
@@ -291,11 +372,28 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
                 SystemClock.sleep(100);
             }
             assertNotNull("Decision card visibly rendered", decision);
-            JSONObject bounds = new JSONObject(evaluate(decision, "(()=>{const b=[...document.querySelectorAll('button')].find(e=>e.innerText==='Option B');if(!b)return {};const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,width:innerWidth}})()"));
+            assertAgentBubble(activity, "Your agent needs a choice. Review the card below.");
+            assertAgentReplyActions(activity, false);
+            waitForOverlayWindows(app, 1);
+            for (int attempt = 0; attempt < 100 && !message.getText().toString().contains("Review the options carefully."); attempt++) SystemClock.sleep(100);
+            assertAgentBubble(activity, "Review the options carefully.");
+            assertAgentReplyActions(activity, true);
+            waitForOverlayWindows(app, 1);
+            // The added bubble reduces the viewport. Scroll the actual option into view before physical input.
+            JSONObject bounds = new JSONObject(evaluate(decision, "(()=>{const b=[...document.querySelectorAll('button')].find(e=>e.innerText==='Option B');if(!b)return {};b.scrollIntoView({block:'center'});const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,width:innerWidth}})()"));
             int[] location = new int[2], size = new int[2]; WebView selected = decision;
-            instrumentation.runOnMainSync(() -> { selected.getLocationOnScreen(location); size[0] = selected.getWidth(); });
+            android.graphics.Rect visible = new android.graphics.Rect();
+            instrumentation.runOnMainSync(() -> {
+                selected.getLocationOnScreen(location);
+                size[0] = selected.getWidth();
+                size[1] = selected.getHeight();
+                assertTrue("Decision WebView must have a visible viewport", selected.getLocalVisibleRect(visible));
+            });
             double scale = size[0] / bounds.getDouble("width");
-            float tapX = location[0] + (float)(bounds.getDouble("x") * scale), tapY = location[1] + (float)(bounds.getDouble("y") * scale);
+            float localX = (float)(bounds.getDouble("x") * scale), localY = (float)(bounds.getDouble("y") * scale);
+            assertTrue("Decision option must be in the visible WebView: " + visible + " at " + localX + "," + localY,
+                visible.contains((int)localX, (int)localY));
+            float tapX = location[0] + localX, tapY = location[1] + localY;
             long time = SystemClock.uptimeMillis();
             MotionEvent touchDown = MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN, tapX, tapY, 0);
             MotionEvent touchUp = MotionEvent.obtain(time, time + 60, MotionEvent.ACTION_UP, tapX, tapY, 0);
@@ -304,6 +402,13 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             touchDown.recycle(); touchUp.recycle();
             for (int attempt = 0; attempt < 60 && rendererField.get(activity) != null; attempt++) SystemClock.sleep(100);
             assertNull("Decision button must close its card without another approval", rendererField.get(activity));
+            assertAgentBubble(activity, "Review the options carefully.");
+            instrumentation.runOnMainSync(() -> {
+                Button dismiss = findButton(activity.getWindow().getDecorView(), "Dismiss message");
+                assertNotNull(dismiss); assertTrue(dismiss.performClick());
+            });
+            assertAgentBubble(activity, null);
+            waitForOverlayWindows(app, 1);
             assertTrue(complete.createNewFile());
             for (int attempt = 0; attempt < 300 && !done.exists(); attempt++) SystemClock.sleep(100);
             assertTrue("MCP client confirmed same-session choice and cleanup", done.exists());
@@ -312,6 +417,27 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             app.stopService(new android.content.Intent(app, JoltService.class));
             invite.delete(); pending.delete(); ready.delete(); joltReady.delete(); bubbleReady.delete(); cardReady.delete(); complete.delete(); done.delete();
         }
+    }
+
+    private void assertAgentReplyActions(MainActivity activity, boolean expected) throws Exception {
+        Field field = MainActivity.class.getDeclaredField("agentReplyActions"); field.setAccessible(true);
+        View actions = (View) field.get(activity);
+        getInstrumentation().runOnMainSync(() -> assertEquals(expected, actions.isShown()));
+    }
+
+    private void assertAgentBubble(MainActivity activity, String expected) throws Exception {
+        Field rowField = MainActivity.class.getDeclaredField("agentMessageRow"); rowField.setAccessible(true);
+        Field messageField = MainActivity.class.getDeclaredField("agentMessage"); messageField.setAccessible(true);
+        View row = (View) rowField.get(activity);
+        android.widget.TextView message = (android.widget.TextView) messageField.get(activity);
+        getInstrumentation().runOnMainSync(() -> {
+            if (expected == null) assertFalse("No bubble should be visible", row.isShown());
+            else {
+                assertTrue("Jolt bubble must be visible", row.isShown());
+                assertTrue("Expected activity cue: " + message.getText(), message.getText().toString().contains(expected));
+                assertTrue("Jolt cue must be accessible", message.getContentDescription().toString().contains(expected));
+            }
+        });
     }
 
     private void waitForOverlayWindows(Context context, int expected) throws Exception {

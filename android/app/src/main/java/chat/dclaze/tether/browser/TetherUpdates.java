@@ -57,7 +57,7 @@ public final class TetherUpdates {
     }
 
     private static void check(Activity activity, boolean quiet) {
-        if (!CHECKING.compareAndSet(false, true)) return;
+        if (AgentSelfUpdate.inProgress(activity) || !CHECKING.compareAndSet(false, true)) return;
         if (quiet) activity.getPreferences(Context.MODE_PRIVATE).edit().putLong("tetherUpdateLastCheck", System.currentTimeMillis()).apply();
         WORKER.execute(() -> {
             File apk = null;
@@ -110,6 +110,51 @@ public final class TetherUpdates {
                 CHECKING.set(false);
             }
         });
+    }
+
+    static boolean checkInProgress() { return CHECKING.get(); }
+
+    /** Start one verified release check using the same source and signing rules as manual updates. */
+    static boolean requestAgentUpdate(Context context, java.util.function.BooleanSupplier authorized) {
+        Context app = context.getApplicationContext();
+        if (!AgentSelfUpdate.enabled(app) || AgentSelfUpdate.inProgress(app)
+            || !CHECKING.compareAndSet(false, true)) return false;
+        if (!app.getPackageManager().canRequestPackageInstalls()) {
+            AgentSelfUpdate.permissionRequired(app);
+            CHECKING.set(false);
+            return false;
+        }
+        AgentSelfUpdate.record(app, "checking", -1, -1);
+        WORKER.execute(() -> {
+            File apk = null;
+            try {
+                Release release = selectRelease(new JSONArray(new String(read(RELEASES, 2 * 1024 * 1024, true),
+                    java.nio.charset.StandardCharsets.UTF_8)));
+                if (release == null) throw new IllegalStateException("No Android preview release found.");
+                File directory = new File(app.getCacheDir(), "verified-updates");
+                if (!directory.isDirectory() && !directory.mkdirs()) throw new IllegalStateException("Cannot create update cache.");
+                apk = new File(directory, UUID.randomUUID().toString() + ".apk");
+                JoltOverlayControl.setUpdating(app, true);
+                try {
+                    download(release.url, apk);
+                    PackageInfo candidate = validateApk(app, apk);
+                    long version = versionCode(candidate);
+                    if (version <= versionCode(installedPackage(app))) {
+                        AgentSelfUpdate.record(app, "up_to_date", -1, -1);
+                    } else {
+                        AgentSelfUpdate.install(app, apk, version, authorized);
+                    }
+                } finally {
+                    JoltOverlayControl.setUpdating(app, false);
+                }
+            } catch (Exception failure) {
+                AgentSelfUpdate.record(app, "failed", -1, -1);
+            } finally {
+                if (apk != null) apk.delete();
+                CHECKING.set(false);
+            }
+        });
+        return true;
     }
 
     private static void openInstaller(Activity activity, File apk) {
@@ -222,12 +267,12 @@ public final class TetherUpdates {
         }
     }
 
-    private static PackageInfo installedPackage(Context activity) throws Exception {
+    static PackageInfo installedPackage(Context activity) throws Exception {
         int flags = Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
         return activity.getPackageManager().getPackageInfo(activity.getPackageName(), flags);
     }
 
-    private static long versionCode(PackageInfo info) {
+    static long versionCode(PackageInfo info) {
         return Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
     }
 

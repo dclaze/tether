@@ -7,6 +7,67 @@ import java.io.File;
 import java.io.FileOutputStream;
 
 public final class TetherUpdatesTest extends AndroidTestCase {
+    public void testAgentUpdateRequiresExplicitOptIn() throws Exception {
+        AgentSelfUpdate.setEnabled(getContext(), false);
+        assertFalse(TetherUpdates.requestAgentUpdate(getContext(), () -> true));
+        assertFalse(AgentSelfUpdate.status(getContext()).getBoolean("enabled"));
+    }
+
+    public void testReportInstalledOnlyAfterVersionReadback() throws Exception {
+        long installed = TetherUpdates.versionCode(TetherUpdates.installedPackage(getContext()));
+        AgentSelfUpdate.record(getContext(), "verifying", installed + 1, -1);
+        assertEquals("verifying", AgentSelfUpdate.status(getContext()).getString("state"));
+        AgentSelfUpdate.record(getContext(), "verifying", installed, -1);
+        assertEquals("installed", AgentSelfUpdate.status(getContext()).getString("state"));
+        AgentSelfUpdate.setEnabled(getContext(), false);
+    }
+
+    public void testFailedAbandonPreservesTargetSessionAndReadback() throws Exception {
+        long installed = TetherUpdates.versionCode(TetherUpdates.installedPackage(getContext()));
+        android.content.SharedPreferences prefs = getContext().getSharedPreferences("agent-self-update", 0);
+        AgentSelfUpdate.record(getContext(), "installing", installed + 1, Integer.MAX_VALUE);
+        AgentSelfUpdate.cancelPending(getContext(), id -> { throw new SecurityException("Already committed"); });
+        assertEquals("unresolved", AgentSelfUpdate.status(getContext()).getString("state"));
+        assertEquals(installed + 1, prefs.getLong("target", -1));
+        assertEquals(Integer.MAX_VALUE, prefs.getInt("session", -1));
+        assertTrue(prefs.getBoolean("cancelApproval", false));
+        AgentSelfUpdate.setEnabled(getContext(), false);
+        assertEquals(installed + 1, prefs.getLong("target", -1));
+        assertFalse(AgentSelfUpdate.enabled(getContext()));
+        // Simulate readback after an already accepted commit won the cancellation race.
+        AgentSelfUpdate.record(getContext(), "unresolved", installed, Integer.MAX_VALUE);
+        assertEquals("installed", AgentSelfUpdate.status(getContext()).getString("state"));
+    }
+
+    public void testSuccessfulAbandonRetainsTargetUntilReadback() throws Exception {
+        long installed = TetherUpdates.versionCode(TetherUpdates.installedPackage(getContext()));
+        AgentSelfUpdate.record(getContext(), "approval_required", installed + 1, 42);
+        AgentSelfUpdate.cancelPending(getContext(), id -> assertEquals(42, id));
+        assertEquals("cancelled", AgentSelfUpdate.status(getContext()).getString("state"));
+        assertEquals(installed + 1, AgentSelfUpdate.status(getContext()).getLong("targetVersionCode"));
+        AgentSelfUpdate.setEnabled(getContext(), false);
+        assertEquals(installed + 1, AgentSelfUpdate.status(getContext()).getLong("targetVersionCode"));
+    }
+
+    public void testRevokedUnresolvedSessionCannotResurrectApproval() throws Exception {
+        long installed = TetherUpdates.versionCode(TetherUpdates.installedPackage(getContext()));
+        android.content.SharedPreferences prefs = getContext().getSharedPreferences("agent-self-update", 0);
+        AgentSelfUpdate.setEnabled(getContext(), true);
+        AgentSelfUpdate.record(getContext(), "installing", installed + 1, Integer.MAX_VALUE);
+        AgentSelfUpdate.record(getContext(), "unresolved", installed + 1, Integer.MAX_VALUE);
+        AgentSelfUpdate.cancelOnRevocation(getContext());
+        assertTrue("Revocation must invalidate delayed approvals", prefs.getBoolean("cancelApproval", false));
+        android.content.Intent delayed = new android.content.Intent("chat.dclaze.tether.UPDATE_RESULT")
+            .putExtra(android.content.pm.PackageInstaller.EXTRA_SESSION_ID, Integer.MAX_VALUE)
+            .putExtra(android.content.pm.PackageInstaller.EXTRA_STATUS, android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION)
+            .putExtra(android.content.Intent.EXTRA_INTENT, new android.content.Intent(android.content.Intent.ACTION_VIEW));
+        new AgentSelfUpdate().onReceive(getContext(), delayed);
+        assertFalse("A late callback cannot resurrect approval", "approval_required".equals(AgentSelfUpdate.status(getContext()).getString("state")));
+        assertEquals(installed + 1, prefs.getLong("target", -1));
+        assertEquals(installed, AgentSelfUpdate.status(getContext()).getLong("installedVersionCode"));
+        AgentSelfUpdate.setEnabled(getContext(), false);
+    }
+
     private JSONObject release(String tag, String url) throws Exception {
         return new JSONObject().put("tag_name", tag).put("draft", false).put("prerelease", true)
             .put("assets", new JSONArray().put(new JSONObject().put("name", "tether-browser-preview.apk")

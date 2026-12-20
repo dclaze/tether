@@ -34,6 +34,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         default android.view.View canvas() { return null; }
         default boolean browserVisible() { return true; }
         default boolean onCanvasAction(String type, String message) { return false; }
+        default void onAgentContent(String activity) { }
         default JSONObject onCanvasState() { return new JSONObject(); }
         default void onBackgroundMessage(String message) { }
         default void onViewerMessage(String packet) { }
@@ -228,7 +229,11 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     public void destroyActivity(Activity activity) {
         requireMain();
         if (attachedActivity == activity) detach(activity);
-        if (!peer.retainsBackground() && pairing == null && !peer.isPairingSetup() && attachedActivity == null) close();
+        // A copied invitation and its unapproved claim can outlive one Activity.
+        // The room deadline still bounds its lifetime, and no transport is
+        // created until the owner returns to approve it.
+        boolean awaitingOwner = (waitingForPeer || pendingPeer) && !approved && System.currentTimeMillis() < expires;
+        if (!peer.retainsBackground() && pairing == null && !peer.isPairingSetup() && !awaitingOwner && attachedActivity == null) close();
     }
 
     private void publishState(String state) {
@@ -252,7 +257,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     }
 
     public void revokeBackgroundRestore() {
-        if (pairing != null || background.held(this)) stop();
+        if (pairing != null || background.held(this)) stopByOwner();
     }
 
     public boolean start(String httpsOrigin) {
@@ -407,9 +412,16 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         if (approved && !peer.retainsBackground() && pairing == null) stop();
     }
 
+    public void stopByOwner() {
+        requireMain();
+        if (!viewerMode) AgentSelfUpdate.cancelOnRevocation(context);
+        stop();
+    }
+
     public void stop() {
         requireMain();
         JSONObject revoked = pairing;
+        if (!viewerMode && revoked != null) AgentSelfUpdate.cancelOnRevocation(context);
         pairing = pairingCandidate = null;
         pairingEpoch++;
         pairApprovalPending = pairPollInFlight = false;
@@ -626,6 +638,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     @Override public android.view.View canvas() { return listener == null ? null : listener.canvas(); }
     @Override public boolean browserVisible() { return listener != null && listener.browserVisible(); }
     @Override public boolean onCanvasAction(String type, String message) { return listener != null && listener.onCanvasAction(type, message); }
+    @Override public void onAgentContent(String activity) { if (listener != null) listener.onAgentContent(activity); }
     @Override public JSONObject onCanvasState() { return listener == null ? new JSONObject() : listener.onCanvasState(); }
     @Override public void onState(String state) {
         if ("stopped".equals(state)) {
