@@ -60,7 +60,7 @@ export function buildStacks(app) {
   permit(execution, ['events:PutRule', 'events:DescribeRule', 'events:DeleteRule', 'events:PutTargets',
     'events:RemoveTargets', 'events:ListTargetsByRule', 'events:TagResource', 'events:UntagResource', 'events:ListTagsForResource'], [arns.rule]);
   const apiArn = `arn:${access.partition}:apigateway:${access.region}::/apis/${api.ref}`;
-  permit(execution, ['apigateway:GET', 'apigateway:POST', 'apigateway:PATCH', 'apigateway:PUT', 'apigateway:DELETE'], [apiArn, apiArn + '/*']);
+  permit(execution, ['apigateway:GET', 'apigateway:POST', 'apigateway:PATCH', 'apigateway:PUT', 'apigateway:DELETE', 'apigateway:TagResource', 'apigateway:UntagResource'], [apiArn, apiArn + '/*']);
 
   const provider = `arn:${access.partition}:iam::${access.account}:oidc-provider/token.actions.githubusercontent.com`;
   const github = new iam.Role(access, 'GitHubRole', {
