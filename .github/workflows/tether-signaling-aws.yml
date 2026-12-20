@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       deploy:
-        description: Deploy after the production environment and restricted CDK bootstrap are configured
+        description: Deploy after the production environment and dedicated AWS access stack are configured
         type: boolean
         default: false
 permissions:
@@ -84,7 +84,9 @@ jobs:
           ROLE_ARN: ${{ vars.TETHER_SIGNALING_GITHUB_ROLE_ARN }}
           ACCOUNT_ID: ${{ vars.TETHER_SIGNALING_AWS_ACCOUNT_ID }}
           REGION: ${{ vars.TETHER_SIGNALING_AWS_REGION }}
-        run: test -n "$ROLE_ARN" && test -n "$ACCOUNT_ID" && test -n "$REGION"
+          EXECUTION_ROLE: ${{ vars.TETHER_SIGNALING_EXECUTION_ROLE_ARN }}
+          API_ID: ${{ vars.TETHER_SIGNALING_API_ID }}
+        run: test -n "$ROLE_ARN" && test -n "$ACCOUNT_ID" && test -n "$REGION" && test -n "$EXECUTION_ROLE" && test -n "$API_ID"
       - name: Verify issued GitHub OIDC subject
         run: node sharing/aws/check-oidc.mjs
       - uses: aws-actions/configure-aws-credentials@v4
@@ -94,6 +96,14 @@ jobs:
           allowed-account-ids: ${{ vars.TETHER_SIGNALING_AWS_ACCOUNT_ID }}
       - run: npm ci --no-audit --no-fund
         working-directory: sharing/aws
-      - name: Deploy CDK stack
-        run: npx cdk deploy TetherSignaling --app 'node app.mjs' --require-approval never
+      - name: Synthesize and deploy CDK signaling stack
+        env:
+          EXECUTION_ROLE: ${{ vars.TETHER_SIGNALING_EXECUTION_ROLE_ARN }}
+          API_ID: ${{ vars.TETHER_SIGNALING_API_ID }}
+        run: |
+          npx cdk synth TetherSignaling --app 'node app.mjs' --quiet --output "$RUNNER_TEMP/tether-signal-cdk"
+          aws cloudformation deploy --template-file "$RUNNER_TEMP/tether-signal-cdk/TetherSignaling.template.json" \
+            --stack-name TetherSignaling --role-arn "$EXECUTION_ROLE" --parameter-overrides ApiId="$API_ID" \
+            --no-fail-on-empty-changeset
+          aws cloudformation describe-stacks --stack-name TetherSignaling --query 'Stacks[0].Outputs[?OutputKey==`ApiOrigin`].OutputValue' --output text
         working-directory: sharing/aws

@@ -32,36 +32,37 @@ DynamoDB TTL and provider backups do not promise immediate physical erasure.
 Alert on cleanup failure and verify idle-time deletion in the actual deployment.
 Application log retention is one day; provider-side retention is not verified.
 
-## Deployment gates
+## Deployment
 
-- Confirm the intended AWS account and region with the owner. Existing
-  `gimmickguy` credentials authenticate to account `186480064992`, but that
-  does not establish that it is the correct account for Tether.
-- The account already has a GitHub OIDC provider. The CDK access stack defines
-  a dedicated role scoped to the `tether-signaling-production` environment
-  and the immutable IDs of `dclaze/tether`. GitHub's repository OIDC settings
-  API reports `use_immutable_subject: true` and confirms that subject prefix;
-  the full environment subject has not yet been observed in an issued token.
-  The deployment workflow checks the actual issued subject and audience before
-  asking AWS for credentials, without printing the token. AWS STS independently
-  validates the token signature and trust. Other projects' roles must not be
-  reused.
-- A dedicated CDK bootstrap with qualifier `tethersig`, and a reviewed narrowly
-  scoped CloudFormation execution policy, are still required. The existing
-  `us-east-1` default bootstrap execution role has AdministratorAccess and must
-  not be reused. Initial bootstrap and access-role deployment require a
-  separately authorized AWS principal and owner coordination; neither has
-  been performed. All provisioned infrastructure must remain CDK-managed.
-- Protect the GitHub environment with reviewers and configure repository
-  variables `TETHER_SIGNALING_GITHUB_ROLE_ARN`,
-  `TETHER_SIGNALING_AWS_ACCOUNT_ID`, `TETHER_SIGNALING_AWS_REGION`, and
-  `TETHER_SIGNALING_DEPLOY_ENABLED` only after the above gates are met. The
-  environment does not currently exist; GitHub can otherwise create one
-  without reviewer protection. No static AWS credentials belong in GitHub.
-- The workflow verifies on pull requests and can deploy only by an explicit
-  dispatch from `main` when the deployment variable is enabled. No GitHub
-  deployment, public endpoint, cost alert, production
-  cleanup, cross-network connection or physical-device test has been verified.
+Doug selected profile `gimmickguy`, account `186480064992`, region
+`us-east-1`. The existing account-wide CDK bootstrap and unrelated application
+roles are not used.
+
+The CDK owner-access stack `TetherSignalingGitHubAccess` creates the dedicated
+HTTP API identity and three IAM roles, including a CloudFormation execution
+role limited to named signaling resources and this API ID. It creates no
+routes. Its GitHub OIDC trust has the immutable repository IDs and
+`tether-signaling-production` environment. Verify that environment permits
+deployments from main only and preserve the repository audience.
+
+The GitHub workflow synthesizes an inline CDK Lambda (the AWS Node runtime
+provides SDK v3), then deploys the CDK-generated template using CloudFormation
+and the dedicated execution role. It does not require assets, S3/CDK bootstrap,
+or IAM changes from GitHub. The workflow requires an explicit dispatch on
+main and verifies the expected issued OIDC subject. Set these repository
+variables from owner-access stack outputs:
+
+- `TETHER_SIGNALING_GITHUB_ROLE_ARN` — GitHubDeployRoleArn
+- `TETHER_SIGNALING_EXECUTION_ROLE_ARN` — ExecutionRoleArn
+- `TETHER_SIGNALING_API_ID` — ApiId
+- `TETHER_SIGNALING_AWS_ACCOUNT_ID` — 186480064992
+- `TETHER_SIGNALING_AWS_REGION` — us-east-1
+- `TETHER_SIGNALING_DEPLOY_ENABLED` — true once configuration is verified
+
+The API origin is the signaling stack ApiOrigin output. Verify actual synthetic
+pairing, approval and encrypted offer/answer through the service, and check
+physical room expiry. Direct production device connectivity requires a native
+app build configured with that API origin and approval by its human host.
 
 ## Local verification
 
