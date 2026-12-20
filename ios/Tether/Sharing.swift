@@ -14,7 +14,7 @@ final class Sharing {
     private var relay: Relay?
     private var stream: Task<Void, Never>?
     private var generation = UUID()
-    private var revoked = Set<String>()
+    private var granted = Set<String>()
 
     var isSharing: Bool { session != nil }
 
@@ -44,21 +44,26 @@ final class Sharing {
 
     private func poll(browser: Browser, relay: Relay, session: SharedSession) async {
         var cursor = 0
+        var viewports: [Int: BrowserViewport] = [:]
         do {
             while !Task.isCancelled && self.session == session {
-                if let frame = try await browser.capture() {
+                if let (frame, viewport) = try await browser.capture() {
                     try Task.checkCancellation()
-                    try await relay.upload(frame, session: session)
+                    let sequence = try await relay.upload(frame, session: session)
+                    viewports[sequence] = viewport
+                    viewports = viewports.filter { $0.key >= sequence - 10 }
                 }
                 try Task.checkCancellation()
                 let state = try await relay.state(session: session, after: cursor)
                 guard !Task.isCancelled, self.session == session else { return }
                 participants = state.participants
                 recentTaps = state.events.filter { $0.sequence > cursor && $0.action == "tap" && $0.position.valid }
-                for event in state.permittedTaps(after: cursor) {
+                for event in state.permittedControls(after: cursor) {
                     guard !Task.isCancelled, self.session == session else { return }
-                    if !revoked.contains(event.participantId) {
-                        await browser.applyTap(event.position)
+                    if granted.contains(event.participantId),
+                       let frameSequence = event.frameSequence,
+                       viewports[frameSequence] == browser.viewport {
+                        await browser.applyControl(event)
                     }
                 }
                 cursor = max(cursor, state.cursor)
@@ -75,12 +80,12 @@ final class Sharing {
         guard let relay, let session, !changingControls.contains(participant.id) else { return }
         changingControls.insert(participant.id)
         // Denying immediately also blocks any local tap still queued in an earlier poll.
-        if !allowed { revoked.insert(participant.id) }
+        if !allowed { granted.remove(participant.id) }
         defer { changingControls.remove(participant.id) }
         do {
             try await relay.control(session: session, participantID: participant.id, allowed: allowed)
             guard self.session == session else { return }
-            if allowed { revoked.remove(participant.id) }
+            if allowed { granted.insert(participant.id) }
             participants = participants.map { current in
                 guard current.id == participant.id else { return current }
                 return Participant(id: current.id, name: current.name, color: current.color,
@@ -93,6 +98,7 @@ final class Sharing {
 
     func stop(reason: String? = nil) async {
         generation = UUID()
+        let endingGeneration = generation
         starting = false
         stream?.cancel()
         stream = nil
@@ -102,7 +108,7 @@ final class Sharing {
         relay = nil
         participants = []
         recentTaps = []
-        revoked = []
+        granted = []
         changingControls = []
         error = reason
         guard let endingSession, let endingRelay else { return }
@@ -113,7 +119,9 @@ final class Sharing {
         do {
             try await endingRelay.end(session: endingSession)
         } catch {
-            self.error = "Sharing stopped locally. Relay termination could not be confirmed."
+            if generation == endingGeneration {
+                self.error = "Sharing stopped locally. Relay termination could not be confirmed."
+            }
         }
     }
 }
