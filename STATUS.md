@@ -1,3 +1,13 @@
+# Pixel overlay recovery — preview 10, 2026-12-19
+
+[Update tether for Android](https://github.com/dclaze/tether/releases/download/android-preview-20261219-10/tether-browser-preview.apk). Preview version `0.8.0-jolt-recovery-preview` keeps package `chat.dclaze.tether.browser.jolt2`, preserves preview 9's sound and site bridge, and uses the same preview signing certificate. Tag `android-preview-20261219-10` was built by successful Actions run `50564850009` from `bf5a084ea12836baf81e653a8235701129f3c226`; anonymous download and CI artifact have SHA-256 `317715aa3960693d0f705c39b4de6b51ac65ff8b238373356e0b3c86493535c8`. The exact download installed over preview 9 on the API 35 emulator.
+
+Doug's Pixel screenshot shows Android's "App was denied access" dialog. The APK was distributed via GitHub, and Android 15 compatibility requirements cover downloaded/local packages and overlay permission as restricted settings; the actual phone's installer source and Android version have not been independently inspected. The previous app lacked an automatic recovery after returning from a failed overlay attempt. The update offers a direct App info action and returns to overlay settings after the user chooses Android's restricted-setting control; it does not grant either permission.
+
+For the downloaded APK, an API 35 emulator was put in a synthetic restricted/overlay-denied state, produced the exact Android denial, and the Settings UI was used to allow restricted settings and the overlay. The service started and a screenshot comparison on the launcher detected 28,571 changed pixels in the overlay region. An earlier screenshot did not show Jolt immediately after the service appeared, so the visual test waits for the window and compares actual pixels instead of treating a service record as rendering proof; the cause of that initial blank capture was not established. Four Rust tests and the sound-bridge Android instrumentation test passed. Physical Pixel behavior, user consent, and battery performance remain unverified.
+
+---
+
 # Overlay restriction recovery — 2026-12-19, in progress
 
 Doug's Pixel screenshot shows tether 0.5.0's system "App was denied access" dialog for Display over other apps. The APK was distributed as a GitHub download; Android's compatibility rules identify local/downloaded installs and explicitly list overlay access as a restricted setting (https://source.android.com/docs/compatibility/15/android-15-cdd). The screenshot is consistent with this gate; the install source and Android version on Doug's phone have not been independently inspected. Google states the user must allow restricted settings from the app's App info menu (https://support.google.com/android/answer/12623953).

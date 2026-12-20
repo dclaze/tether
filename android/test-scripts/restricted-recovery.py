@@ -1,4 +1,6 @@
-import argparse,os,subprocess,time,xml.etree.ElementTree as ET,re
+# Requires Pillow and an English-language Android emulator; this resets the preview app.
+import argparse,io,os,subprocess,time,xml.etree.ElementTree as ET,re
+from PIL import Image, ImageChops
 parser=argparse.ArgumentParser(description="Exercise Android restricted-settings recovery on an emulator; this clears tether preview data and changes its app ops.")
 parser.add_argument('--serial',required=True,help='Android emulator serial, e.g. emulator-5554')
 parser.add_argument('--reset-emulator-app',action='store_true',required=True,help='Confirm this test may clear the preview app on the emulator')
@@ -26,14 +28,17 @@ def tap_tether():
   tree=dump()
   for n in tree.iter('node'):
    if n.attrib.get('text')=='tether': tapnode(n);return
-  shell('input','swipe','420','1380','420','700','350')
+  screen=Image.open(io.BytesIO(subprocess.check_output([ADB,'-s',serial,'exec-out','screencap','-p']))); w,h=screen.size
+  shell('input','swipe',str(w//2),str(int(h*.86)),str(w//2),str(int(h*.44)),'350')
  raise AssertionError('tether not found in overlay list')
 if shell('getprop','ro.kernel.qemu').strip() != '1': raise SystemExit('Android does not identify this device as an emulator.')
+shell('settings','put','system','accelerometer_rotation','0')
+shell('settings','put','system','user_rotation','0')
 shell('pm','clear',pkg)
 shell('appops','set',pkg,'ACCESS_RESTRICTED_SETTINGS','ignore')
 shell('appops','set',pkg,'SYSTEM_ALERT_WINDOW','deny')
 shell('am','start','-n',pkg+'/chat.dclaze.tether.browser.MainActivity')
-click('OPEN PERMISSION');tap_tether();click('Allow display over other apps');find('App was denied access');click('OK')
+click('OPEN PERMISSION');find('Display over other apps');tap_tether();click('Allow display over other apps');find('App was denied access');click('OK')
 for i in range(4):
  back();tree=dump()
  if any(n.attrib.get('text')=='Permission blocked?' for n in tree.iter('node')): break
@@ -45,5 +50,25 @@ for i in range(4):
  services=shell('dumpsys','activity','services')
  if 'chat.dclaze.tether.browser.JoltService' in services: break
 else: raise AssertionError('Jolt service did not start')
-shell('input','keyevent','3');time.sleep(.5)
-print('PASS: synthetic restricted state; system denial reproduced; in-app recovery; user-controlled restricted setting and overlay toggles; Jolt service started')
+shell('input','keyevent','3')
+match=None
+for i in range(30):
+ window=shell('dumpsys','window','windows')
+ match=re.search(r'Window\{[^}]+ u0 '+re.escape(pkg)+r'\}:[\s\S]*?mAttrs=\{\((\d+),(\d+)\)\((\d+)x(\d+)\)',window)
+ if match: break
+ time.sleep(.2)
+if not match: raise AssertionError('No Jolt overlay window found')
+x,y,w,h=map(int,match.groups());box=(x,y,x+w,y+h)
+def capture(): return Image.open(io.BytesIO(subprocess.check_output([ADB,'-s',serial,'exec-out','screencap','-p']))).convert('RGB').crop(box)
+snapshots=[]
+for i in range(6):
+ time.sleep(.7);snapshots.append(capture())
+shell('am','force-stop',pkg)
+for i in range(10):
+ if not re.search(r'Window\{[^}]+ u0 '+re.escape(pkg)+r'\}:',shell('dumpsys','window','windows')): break
+ time.sleep(.2)
+else: raise AssertionError('Overlay did not close for screenshot comparison')
+background=capture()
+changed=max(sum(max(pixel)>35 for pixel in ImageChops.difference(image,background).getdata()) for image in snapshots)
+if changed < 500: raise AssertionError(f'Overlay window existed but visible Jolt was not observed (changed pixels: {changed})')
+print(f'PASS: synthetic restricted state; system denial reproduced; user-controlled settings enabled; visible overlay ({changed} changed pixels)')
