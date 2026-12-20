@@ -253,7 +253,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     }
 
     public void revokeBackgroundRestore() {
-        if (pairing != null || background.held(this)) stop();
+        if (pairing != null || background.held(this)) stopByOwner();
     }
 
     public boolean start(String httpsOrigin) {
@@ -408,9 +408,16 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         if (approved && !peer.retainsBackground() && pairing == null) stop();
     }
 
+    public void stopByOwner() {
+        requireMain();
+        if (!viewerMode) AgentSelfUpdate.cancelOnRevocation(context);
+        stop();
+    }
+
     public void stop() {
         requireMain();
         JSONObject revoked = pairing;
+        if (!viewerMode && revoked != null) AgentSelfUpdate.cancelOnRevocation(context);
         pairing = pairingCandidate = null;
         pairingEpoch++;
         pairApprovalPending = pairPollInFlight = false;

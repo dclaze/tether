@@ -202,7 +202,7 @@ public final class AgentSessionService extends Service {
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (owner == null && intent != null && JoltService.STOP.equals(intent.getAction())) {
             AgentRendezvous restored = AgentRendezvous.restoreFromService(this, backgroundLifecycle());
-            if (restored != null) restored.stop();
+            if (restored != null) restored.stopByOwner();
             stopSelf();
             return START_NOT_STICKY;
         }
@@ -217,7 +217,7 @@ public final class AgentSessionService extends Service {
             }
         }
         if (owner == null) { stopSelf(); return START_NOT_STICKY; }
-        if (intent != null && JoltService.STOP.equals(intent.getAction())) { owner.stop(); return START_NOT_STICKY; }
+        if (intent != null && JoltService.STOP.equals(intent.getAction())) { owner.stopByOwner(); return START_NOT_STICKY; }
         bindOverlay();
         main.removeCallbacks(checkPermission);
         main.postDelayed(checkPermission, 2000);

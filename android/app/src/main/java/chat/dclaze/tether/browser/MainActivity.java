@@ -538,7 +538,7 @@ public final class MainActivity extends Activity {
         if ("invite-ready".equals(agentState)) {
             new AlertDialog.Builder(this).setTitle("Connect agent")
                 .setMessage("Copy the private invitation and paste it into a trusted conversation. The pasted invitation may be visible there.")
-                .setNegativeButton("Cancel connection", (dialog, which) -> agent.stop())
+                .setNegativeButton("Cancel connection", (dialog, which) -> agent.stopByOwner())
                 .setNeutralButton("Jolt settings", (dialog, which) -> new Handler(Looper.getMainLooper()).post(this::agentJoltSettings))
                 .setPositiveButton("Copy invitation", (dialog, which) -> {
                     if (agent.copyInvite()) Toast.makeText(this, "Invitation copied", Toast.LENGTH_SHORT).show();
@@ -563,7 +563,7 @@ public final class MainActivity extends Activity {
                     : agent.hasPairing() ? "Paired with the approved agent. Reconnecting when available. Disconnect revokes pairing."
                     : "Waiting for the agent. You will be asked to approve the connection.")
                 .setNeutralButton("Jolt settings", (dialog, which) -> new Handler(Looper.getMainLooper()).post(this::agentJoltSettings))
-                .setNegativeButton("Keep", null).setPositiveButton("Disconnect", (dialog, which) -> agent.stop()).show();
+                .setNegativeButton("Keep", null).setPositiveButton("Disconnect", (dialog, which) -> agent.stopByOwner()).show();
             return;
         }
         startAgentInvitation();

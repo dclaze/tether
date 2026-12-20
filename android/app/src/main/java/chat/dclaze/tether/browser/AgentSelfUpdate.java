@@ -42,8 +42,10 @@ public final class AgentSelfUpdate extends BroadcastReceiver {
     }
 
     static synchronized void record(Context context, String state, long target, int sessionId) {
-        preferences(context).edit().putString("state", state).putLong("target", target)
-            .putInt("session", sessionId).commit();
+        SharedPreferences.Editor edit = preferences(context).edit().putString("state", state).putLong("target", target)
+            .putInt("session", sessionId);
+        if ("installing".equals(state)) edit.remove("cancelApproval");
+        edit.commit();
     }
 
     /** A saved version is only installed when the package manager reports that version. */
@@ -107,6 +109,16 @@ public final class AgentSelfUpdate extends BroadcastReceiver {
         if (!value) {
             cancelPending(context);
             record(context, "disabled", -1, -1);
+        }
+    }
+
+    static synchronized void cancelOnRevocation(Context context) {
+        String state = preferences(context).getString("state", "idle");
+        if ("approval_required".equals(state)) cancelPending(context);
+        else if ("installing".equals(state)) {
+            // The OS may already be replacing the package. Do not claim cancellation,
+            // but refuse any intervening pending-user-action callback.
+            preferences(context).edit().putBoolean("cancelApproval", true).commit();
         }
     }
 
@@ -205,9 +217,8 @@ public final class AgentSelfUpdate extends BroadcastReceiver {
             long target = prefs.getLong("target", -1);
             if (result == PackageInstaller.STATUS_PENDING_USER_ACTION) {
                 Intent confirmation = intent.getParcelableExtra(Intent.EXTRA_INTENT);
-                if (!enabled(context) || confirmation == null) {
-                    context.getPackageManager().getPackageInstaller().abandonSession(id);
-                    record(context, "failed", target, -1);
+                if (!enabled(context) || prefs.getBoolean("cancelApproval", false) || confirmation == null) {
+                    cancelPending(context);
                     return;
                 }
                 pendingApproval = PendingIntent.getActivity(context, id, confirmation,
