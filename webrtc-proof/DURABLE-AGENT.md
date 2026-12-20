@@ -49,14 +49,14 @@ printf '%s\n' '{"type":"connect_persistent","arguments":{"pairFile":"/absolute/p
   node webrtc-proof/durable-agent.mjs call default
 ```
 
-The first caller receives a private App Link; the phone owner explicitly chooses persistent approval. After an approved room loses its direct connection, the machine checks the persistent grant and negotiates a fresh encrypted WebRTC room with the phone. The room itself still expires after approximately two minutes. Authorization is checked periodically (about every 15 seconds while connected). If a previously approved grant cannot be checked for 45 seconds, machine actions fail closed while reconnection is attempted.
+The first caller receives a private App Link; the phone owner explicitly chooses persistent approval. After an approved room loses its direct connection, the machine checks the persistent grant and negotiates a fresh encrypted WebRTC room with the phone. A failed helper or Chromium process is recreated while the grant remains available. Repeated offline attempts back off to five minutes with slower room polling, resetting after a connection or a changed grant state. The room itself still expires after approximately two minutes. Authorization is checked periodically (about every 15 seconds while connected). If a previously approved grant cannot be checked for 45 seconds, machine actions fail closed while reconnection is attempted.
 
 An ordinary connection remains available without machine enrollment. The persistent pairing does not grant new actions or survive owner revocation. A phone application must also be running with its applicable Android background permissions for a reconnect to succeed.
 
 - `stop` shuts the machine service down and suspends its current connection. It preserves an approved persistent credential.
 - `resume_persistent` with the same `pairFile` starts a fresh negotiation after restarting a stopped service. The server must still report the pair approved.
-- `disconnect` explicitly ends an active connection and revokes its persistent grant when present. If the persistent revoke cannot be confirmed, the credential is retained for retry.
-- `revoke_persistent` with the same `pairFile` revokes a grant while its peer is not running. The owner may also revoke on the phone. Confirmed revocation removes the stored machine credential.
+- `disconnect` explicitly ends an active connection and revokes its persistent grant when present. Revocation intent is persisted locally before contacting the server. If confirmation is unavailable, the service reports `revocation-pending`, retries with bounded backoff, and refuses to resume that credential.
+- `revoke_persistent` with the same `pairFile` revokes a grant while its peer is not running. The owner may also revoke on the phone. The authorization becomes revocation-only before a machine DELETE, and confirmed revocation removes the stored machine credential. A restarted login service retries any pending revoke instead of resuming the pair.
 
 ## Optional macOS login service
 

@@ -50,3 +50,43 @@ test('machine enrollment emits only public key material', async context => {
   await chmod(path, 0o644);
   await assert.rejects(readEnrollmentSeed(path), /Owner-private enrollment key/);
 });
+
+test('offline revoke atomically leaves a revocation-only credential until HTTP 200 or 404', async context => {
+  const { pairFileStatus, revokeStoredPair } = await import('./pair-store.mjs');
+  const directory = await mkdtemp(join(tmpdir(), 'tether-revoke-store-'));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'pair.json');
+  const record = {
+    origin: 'https://fixture.invalid',
+    pairId: randomBytes(16).toString('base64url'),
+    machineToken: randomBytes(32).toString('base64url'),
+    pairKey: randomBytes(32).toString('base64url')
+  };
+  await storePair(path, record);
+  const originalFetch = globalThis.fetch;
+  context.after(() => { globalThis.fetch = originalFetch; });
+  let response = 'offline', requests = 0;
+  globalThis.fetch = async (_url, options) => {
+    requests++;
+    assert.equal(options.method, 'DELETE');
+    assert.equal(await pairFileStatus(path), 'revocation-pending');
+    await assert.rejects(readPair(path), /revocation pending/);
+    if (response === 'offline') throw new Error('network unavailable');
+    return new Response(response === 200 ? '{"ended":true}' : null, { status: response });
+  };
+  await assert.rejects(revokeStoredPair(path), /network unavailable/);
+  assert.equal(await pairFileStatus(path), 'revocation-pending');
+  await assert.rejects(storePair(path, record), /revocation pending/);
+  assert.equal((await stat(path + '.revoking')).mode & 0o777, 0o600);
+  response = 403;
+  await assert.rejects(revokeStoredPair(path), /Pairing request failed/);
+  assert.equal(await pairFileStatus(path), 'revocation-pending');
+  response = 404;
+  await revokeStoredPair(path);
+  assert.equal(await pairFileStatus(path), 'missing');
+  assert.equal(requests, 3);
+  await storePair(path, record);
+  response = 200;
+  await revokeStoredPair(path);
+  assert.equal(await pairFileStatus(path), 'missing');
+});

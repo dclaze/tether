@@ -75,3 +75,45 @@ test('foreground login service can be stopped without installing a LaunchAgent',
   assert.equal((await callTether(name, { type: 'stop' })).ok, true);
   assert.deepEqual(await exited, [0, null]);
 });
+
+test('foreground login restarts with offline revocation pending rather than resuming control', { timeout: 25000 }, async context => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { spawn } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const { once } = await import('node:events');
+  const { markRevocationPending, pairFileStatus, storePair } = await import('./pair-store.mjs');
+  const directory = await mkdtemp(join(tmpdir(), 'tether-login-revoke-'));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const pairFile = join(directory, 'pair.json');
+  const name = `fixture-${randomBytes(4).toString('hex')}`;
+  const daemon = fileURLToPath(new URL('./durable-agent.mjs', import.meta.url));
+  await storePair(pairFile, {
+    origin: 'https://127.0.0.1:1',
+    pairId: randomBytes(16).toString('base64url'),
+    machineToken: randomBytes(32).toString('base64url'),
+    pairKey: randomBytes(32).toString('base64url')
+  });
+  await markRevocationPending(pairFile);
+  for (let restart = 0; restart < 2; restart++) {
+    const child = spawn(process.execPath, [daemon, 'launchd', name, pairFile], { stdio: 'ignore' });
+    const exited = once(child, 'close');
+    context.after(() => child.kill('SIGTERM'));
+    let status;
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const result = await callTether(name, { type: 'status' }).catch(() => null);
+      if (result?.ok) {
+        status = result.data.state;
+        assert.notEqual(status, 'joining');
+        assert.notEqual(status, 'connected');
+        if (status === 'revocation-pending') break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 30));
+    }
+    assert.equal(status, 'revocation-pending');
+    assert.equal(await pairFileStatus(pairFile), 'revocation-pending');
+    assert.equal((await callTether(name, { type: 'stop' })).ok, true);
+    assert.deepEqual(await exited, [0, null]);
+  }
+});

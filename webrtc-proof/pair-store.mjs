@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { lstat, open, unlink } from 'node:fs/promises';
+import { lstat, open, rename, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute } from 'node:path';
 
 const token = /^[A-Za-z0-9_-]{43}$/;
@@ -24,7 +24,7 @@ export async function verifyPairDirectory(path) {
   }
 }
 
-export async function readPair(path) {
+async function readRecord(path) {
   await verifyPairDirectory(path);
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
@@ -36,8 +36,58 @@ export async function readPair(path) {
   } finally { await handle.close(); }
 }
 
+function revokingPath(path) { return `${path}.revoking`; }
+
+async function exists(path) {
+  try { await lstat(path); return true; }
+  catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+}
+
+async function syncDirectory(path) {
+  const directory = await open(dirname(path), constants.O_RDONLY);
+  try {
+    await directory.sync();
+  } catch (error) {
+    // Some filesystems don't implement fsync on a directory. The rename still
+    // gives an atomic process-crash boundary on those filesystems.
+    if (!['EINVAL', 'ENOTSUP'].includes(error.code)) throw error;
+  } finally { await directory.close(); }
+}
+
+export async function pairFileStatus(path) {
+  await verifyPairDirectory(path);
+  if (await exists(revokingPath(path))) {
+    await readRecord(revokingPath(path));
+    return 'revocation-pending';
+  }
+  return await exists(path) ? 'present' : 'missing';
+}
+
+export async function readPair(path) {
+  if (await pairFileStatus(path) === 'revocation-pending') throw new Error('Persistent revocation pending');
+  const record = await readRecord(path);
+  if (await exists(revokingPath(path))) throw new Error('Persistent revocation pending');
+  return record;
+}
+
+export async function markRevocationPending(path) {
+  await verifyPairDirectory(path);
+  const tombstone = revokingPath(path);
+  if (await exists(tombstone)) return readRecord(tombstone);
+  // Validate the existing private file before moving its credential into the
+  // revocation-only location. Never send a DELETE before this atomic rename.
+  await readRecord(path);
+  try { await rename(path, tombstone); }
+  catch (error) {
+    if (error.code !== 'ENOENT' || !await exists(tombstone)) throw error;
+  }
+  await syncDirectory(path);
+  return readRecord(tombstone);
+}
+
 export async function storePair(path, record) {
   await verifyPairDirectory(path);
+  if (await exists(revokingPath(path))) throw new Error('Persistent revocation pending');
   const handle = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try {
     await handle.writeFile(JSON.stringify(validRecord(record)));
@@ -75,8 +125,9 @@ export async function pairRequest(record, suffix = '', method = 'GET', body, sig
 }
 
 export async function revokeStoredPair(path) {
-  const record = await readPair(path);
+  const record = await markRevocationPending(path);
   const result = await pairRequest(record, '', 'DELETE');
   if (result !== null && result.ended !== true) throw new Error('Pairing revocation could not be confirmed');
-  await removePair(path);
+  await unlink(revokingPath(path)).catch(error => { if (error.code !== 'ENOENT') throw error; });
+  await syncDirectory(path);
 }

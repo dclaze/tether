@@ -9,7 +9,7 @@ import {
   callTether, maximumCommand, maximumResponse, privateDirectory, privateSocket,
   serviceAvailable, serviceDirectory, serviceRoot
 } from './durable-client.mjs';
-import { readPair, verifyPairDirectory } from './pair-store.mjs';
+import { pairFileStatus, readPair, verifyPairDirectory } from './pair-store.mjs';
 
 const script = fileURLToPath(import.meta.url);
 const consoleScript = fileURLToPath(new URL('./mcp-console.mjs', import.meta.url));
@@ -61,7 +61,7 @@ function readSocketCommand(socket) {
   });
 }
 
-async function serve(directory, { autoResumeFile, foreground = false } = {}) {
+async function serve(directory, { autoPairCommand, foreground = false } = {}) {
   await privateDirectory(directory);
   process.umask(0o077);
   const socketPath = join(directory, 'agent.sock');
@@ -150,10 +150,10 @@ async function serve(directory, { autoResumeFile, foreground = false } = {}) {
     if (result.type === 'ready') {
       if (ready || stopping) return;
       ready = true;
-      if (autoResumeFile) {
+      if (autoPairCommand) {
         const internalId = randomUUID();
         pending = { socket: null, internalId };
-        child.stdin.write(JSON.stringify({ id: internalId, type: 'resume_persistent', arguments: { pairFile: autoResumeFile } }) + '\n');
+        child.stdin.write(JSON.stringify({ id: internalId, ...autoPairCommand }) + '\n');
       }
       server.listen(socketPath, async () => {
         try {
@@ -268,15 +268,18 @@ async function start(name = 'default') {
 
 async function launchdService(name, pairFile) {
   await verifyPairDirectory(pairFile);
-  let autoResumeFile;
-  try { await readPair(pairFile); autoResumeFile = pairFile; }
-  catch (error) {
-    if (error.code !== 'ENOENT') throw error;
+  let autoPairCommand;
+  const state = await pairFileStatus(pairFile);
+  if (state === 'present') {
+    await readPair(pairFile);
+    autoPairCommand = { type: 'resume_persistent', arguments: { pairFile } };
+  } else if (state === 'revocation-pending') {
+    autoPairCommand = { type: 'revoke_persistent', arguments: { pairFile } };
   }
   const { directory, owner } = await acquireDirectory(name);
   if (!owner) return;
   await writeFile(join(directory, 'service.json'), JSON.stringify({ pid: process.pid }), { mode: 0o600, flag: 'wx' });
-  await serve(directory, { autoResumeFile, foreground: true });
+  await serve(directory, { autoPairCommand, foreground: true });
 }
 
 try {

@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { createRequire } from 'node:module';
 import { constants } from 'node:fs';
-import { mkdtemp, open, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, open, readFile, writeFile, rm, unlink } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -12,7 +12,9 @@ import { fileURLToPath } from 'node:url';
 import { openSignal, sealSignal } from './signal-crypto.mjs';
 import { makePairEnrollmentProof, sealPairOffer } from './pair-crypto.mjs';
 import { readEnrollmentSeed } from './enrollment-key.mjs';
-import { pairRequest, readPair, removePair, revokeStoredPair, storePair, validatePairCreation, verifyPairDirectory } from './pair-store.mjs';
+import { markRevocationPending, pairRequest, readPair, removePair, revokeStoredPair, storePair, validatePairCreation, verifyPairDirectory } from './pair-store.mjs';
+
+import { pairLeaseMilliseconds, pairTransportAuthorized, reconnectDelay, roomPollInterval } from './reconnect-policy.mjs';
 
 const emit = value => process.stdout.write(`${JSON.stringify(value)}\n`);
 const require = createRequire(import.meta.url);
@@ -21,6 +23,7 @@ const root = dirname(fileURLToPath(import.meta.url));
 const abort = new AbortController();
 let browser, server, temporary, page, stopped = false, eventCounter = 0;
 let lines, ownedRoom, pair, pairFile, pairApproved = false, lastPairCheck = 0, readyToSend = false;
+const transportAuthorized = () => pairTransportAuthorized({ ready: readyToSend, approved: pairApproved, checkedAt: lastPairCheck });
 const sleep = ms => delay(ms, undefined, { signal: abort.signal }).catch(() => {});
 
 async function deleteRoom() {
@@ -35,6 +38,10 @@ async function shutdown(revoke = false) {
   stopped = true;
   abort.abort();
   readyToSend = false;
+  if (revoke && pair) {
+    try { await markRevocationPending(pairFile); }
+    catch { emit({ type: 'revocation', confirmed: false }); revoke = false; }
+  }
   if (lines) lines.close();
   if (browser) await browser.close().catch(() => {});
   if (revoke) {
@@ -127,7 +134,7 @@ async function checkPair() {
       return 'ended';
     }
     if (typeof state.approved !== 'boolean') throw new Error('Invalid pair state');
-    lastPairCheck = Date.now();
+    lastPairCheck = performance.now();
     if (state.approved) pairApproved = true;
     return state.approved ? 'approved' : 'pending';
   } catch {
@@ -135,7 +142,7 @@ async function checkPair() {
   }
 }
 
-async function runRoom(invitation, stun, mode) {
+async function runRoom(invitation, stun, mode, failures = 0) {
   let opened = null, lost = false;
   const currentPage = await browser.newPage();
   page = currentPage;
@@ -149,10 +156,11 @@ async function runRoom(invitation, stun, mode) {
       readyToSend = false;
       if (!pairFile) emit(event);
       else emit({ type: 'reconnecting' });
-    } else if (event.type === 'message' && readyToSend) {
+    } else if (event.type === 'message' && transportAuthorized()) {
       const path = join(temporary, `message-${++eventCounter}.json`);
       await writeFile(path, event.text, { mode: 0o600 });
-      emit({ type: 'message', path });
+      if (page === currentPage && transportAuthorized()) emit({ type: 'message', path });
+      else await unlink(path).catch(() => {});
     }
   });
   page.once('close', () => { lost = true; readyToSend = false; });
@@ -183,7 +191,7 @@ async function runRoom(invitation, stun, mode) {
       received = await openSignal(invitation.key, { session: invitation.id, expires: invitation.expiresAt, ...message });
       break;
     }
-    await sleep(mode === 'resume' ? 5000 : 2000);
+    await sleep(mode === 'resume' ? roomPollInterval(failures) : 2000);
   }
   if (!received || stopped) throw new Error('Invitation expired');
   const answer = await page.evaluate(({ offer, stunUrl }) => window.proof.answerOffer(offer, stunUrl), { offer: received, stunUrl: stun || null });
@@ -201,32 +209,58 @@ async function runRoom(invitation, stun, mode) {
   if (pairApproved && permission === 'unavailable') return;
   readyToSend = true;
   emit({ type: 'open', path: opened });
-  let nextCheck = Date.now() + 15000;
-  while (!stopped && !lost) {
-    await sleep(200);
-    if (!pair || Date.now() < nextCheck) continue;
-    const status = await checkPair();
-    // Pending approval can be declined while the ordinary session continues.
-    // A previously approved pair must stop on revocation or stale authorization.
-    if (pairApproved && (status === 'ended' || status === 'pending' || Date.now() - lastPairCheck >= 45000)) break;
-    nextCheck = Date.now() + 15000;
-  }
+  let nextCheck = performance.now() + 15000;
+  const leaseWatch = setInterval(() => {
+    if (!lost && pairApproved && !transportAuthorized()) {
+      readyToSend = false;
+      lost = true;
+      emit({ type: 'reconnecting' });
+      void currentPage.evaluate(() => window.proof.stop()).catch(() => {});
+    }
+  }, 500);
+  try {
+    while (!stopped && !lost) {
+      await sleep(200);
+      if (!pair || performance.now() < nextCheck) continue;
+      const status = await checkPair();
+      // Pending approval can be declined while the ordinary session continues.
+      // A previously approved pair must stop on revocation or stale authorization.
+      if (pairApproved && (status === 'ended' || status === 'pending' || !transportAuthorized())) break;
+      nextCheck = performance.now() + 15000;
+    }
+  } finally { clearInterval(leaseWatch); }
   readyToSend = false;
   if (!stopped) emit({ type: 'reconnecting' });
+  return true;
+}
+
+async function ensureBrowser() {
+  if (browser?.isConnected()) return;
+  browser = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}) });
 }
 
 async function resumeLoop(stun) {
+  let failures = 0, previousStatus;
   while (!stopped && pair) {
     emit({ type: 'reconnecting' });
     const status = await checkPair();
     if (status === 'ended') return;
+    if (status !== previousStatus) failures = 0;
+    previousStatus = status;
+    let connected = false;
     if (status === 'approved') {
-      try { await runRoom(await createRoom(pair.origin), stun, 'resume'); }
-      catch { /* Fresh room is bounded; never replay an action. */ }
+      try {
+        await ensureBrowser();
+        connected = await runRoom(await createRoom(pair.origin), stun, 'resume', failures) === true;
+      } catch { /* Fresh room is bounded; never replay an action. */ }
       if (page) { await page.close().catch(() => {}); page = null; }
       await deleteRoom();
     }
-    if (!stopped && pair) await sleep(15000);
+    if (connected) failures = 0;
+    else failures = Math.min(failures + 1, 6);
+    // After repeated offline attempts, create fewer rooms and poll those
+    // rooms more slowly. A successful connection or changed pair state resets.
+    if (!stopped && pair) await sleep(status === 'pending' ? 15000 : reconnectDelay(failures));
   }
 }
 
@@ -251,14 +285,19 @@ async function main() {
     } catch { outgoing.writeHead(500).end(); }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  browser = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}) });
+  await ensureBrowser();
   lines = createInterface({ input: process.stdin });
   lines.on('line', async line => {
     try {
       const command = JSON.parse(line);
       if (command.type === 'send') {
-        if (!readyToSend || (pairApproved && Date.now() - lastPairCheck >= 45000)) throw new Error('No current connection');
-        await page.evaluate(text => window.proof.send(text), command.text); emit({ type: 'sent' });
+        if (!transportAuthorized()) throw new Error('No current connection');
+        const leaseUntil = pairApproved ? performance.timeOrigin + lastPairCheck + pairLeaseMilliseconds : null;
+        await page.evaluate(({ text, leaseUntil }) => {
+          if (leaseUntil !== null && performance.timeOrigin + performance.now() >= leaseUntil) throw new Error('Authorization lease expired');
+          window.proof.send(text);
+        }, { text: command.text, leaseUntil });
+        emit({ type: 'sent' });
       } else if (command.type === 'stop' || command.type === 'revoke') {
         emit({ type: 'stopped' }); await shutdown(command.type === 'revoke');
       } else throw new Error('Unknown command');
