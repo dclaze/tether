@@ -32,10 +32,30 @@ struct PointerEvent: Codable {
     let action: String
     let allowed: Bool
     let frameSequence: Int?
+    let deltaX: Double?
+    let deltaY: Double?
+    let text: String?
+    let key: String?
     let x: Double
     let y: Double
 
     var position: PointerPosition { PointerPosition(x: x, y: y) }
+
+    var validControl: Bool {
+        guard position.valid, allowed, let frameSequence, frameSequence > 0 else { return false }
+        switch action {
+        case "tap": return true
+        case "scroll":
+            guard let deltaX, let deltaY else { return false }
+            return (-1000...1000).contains(deltaX) && (-1000...1000).contains(deltaY)
+        case "type":
+            guard let text else { return false }
+            return !text.isEmpty && text.utf16.count <= 200
+                && !text.unicodeScalars.contains { $0.value < 32 || $0.value == 127 }
+        case "key": return key == "Backspace" || key == "Enter"
+        default: return false
+        }
+    }
 }
 
 struct RelayState: Codable {
@@ -44,9 +64,9 @@ struct RelayState: Codable {
     let cursor: Int
     let expiresAt: Double
 
-    func permittedTaps(after sequence: Int) -> [PointerEvent] {
+    func permittedControls(after sequence: Int) -> [PointerEvent] {
         events.filter { event in
-            event.sequence > sequence && event.action == "tap" && event.allowed && event.position.valid
+            event.sequence > sequence && event.validControl
             && participants.contains { $0.id == event.participantId && $0.allowed }
         }.sorted { $0.sequence < $1.sequence }
     }
@@ -89,9 +109,11 @@ struct Relay: Sendable {
         return try JSONDecoder().decode(SharedSession.self, from: data)
     }
 
-    func upload(_ frame: FramePayload, session: SharedSession) async throws {
-        _ = try await request(path: ["v1", "sessions", session.id, "frame"], method: "POST",
+    func upload(_ frame: FramePayload, session: SharedSession) async throws -> Int {
+        struct Receipt: Decodable { let sequence: Int }
+        let data = try await request(path: ["v1", "sessions", session.id, "frame"], method: "POST",
                               token: session.hostToken, body: frame)
+        return try JSONDecoder().decode(Receipt.self, from: data).sequence
     }
 
     func state(session: SharedSession, after cursor: Int) async throws -> RelayState {
@@ -135,4 +157,19 @@ struct Relay: Sendable {
         guard (200..<300).contains(http.statusCode) else { throw RelayError.response(http.statusCode) }
         return data
     }
+}
+
+struct BrowserAddress {
+    static func destination(_ input: String) -> URL? {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        if let url = URL(string: text), let scheme = url.scheme?.lowercased(),
+           ["http", "https"].contains(scheme), url.host != nil { return url }
+        if !text.contains(where: \.isWhitespace), !text.contains("://"), text.contains("."),
+           let url = URL(string: "https://\(text)"), url.host != nil { return url }
+        var search = URLComponents(string: "https://www.google.com/search")
+        search?.queryItems = [URLQueryItem(name: "q", value: text)]
+        return search?.url
+    }
+
 }

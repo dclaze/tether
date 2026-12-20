@@ -207,7 +207,7 @@ struct BrowserScreen: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Anyone with the viewer link can see the live page, including visible personal information. Viewers begin view-only. You decide individually who can tap the page. Sharing stops when you leave the app.")
+            Text("Anyone with the viewer link can see the live page, including visible personal information. Viewers begin view-only. You decide individually who can tap, scroll and type on the page. Sharing stops when you leave the app.")
         }
         .onChange(of: phase) { _, newPhase in
             if newPhase == .background {
@@ -230,16 +230,16 @@ private struct PointerOverlay: View {
         GeometryReader { geometry in
             ForEach(participants) { participant in
                 if let pointer = participant.pointer, pointer.valid {
-                    ZStack {
-                        if taps.contains(where: { $0.participantId == participant.id }) {
-                            Circle().stroke(participant.tint, lineWidth: 3)
-                                .frame(width: 44, height: 44)
-                        }
-                        Circle().fill(participant.tint).frame(width: 11, height: 11)
-                            .overlay { Circle().strokeBorder(.white, lineWidth: 1) }
-                    }
-                    .position(x: geometry.size.width * pointer.x, y: geometry.size.height * pointer.y)
+                    Circle().fill(participant.tint).frame(width: 11, height: 11)
+                        .overlay { Circle().strokeBorder(.white, lineWidth: 1) }
+                        .position(x: geometry.size.width * pointer.x, y: geometry.size.height * pointer.y)
                 }
+            }
+            ForEach(taps, id: \.sequence) { tap in
+                let tint = participants.first { $0.id == tap.participantId }?.tint ?? .teal
+                Circle().stroke(tint, lineWidth: 3)
+                    .frame(width: 44, height: 44)
+                    .position(x: geometry.size.width * tap.x, y: geometry.size.height * tap.y)
             }
         }
     }
