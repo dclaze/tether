@@ -263,6 +263,10 @@ public final class MainActivity extends Activity {
             }
             @Override public void onInviteReady() { if (foreground) showAgentMenu(); }
             @Override public View canvas() { return root; }
+            @Override public void onBackgroundMessage(String message) {
+                agentMessage.setText("Jolt · " + message);
+                agentMessageRow.setVisibility(View.VISIBLE);
+            }
             @Override public boolean browserVisible() { return interactiveSurface == null; }
             @Override public boolean onCanvasAction(String type, String message) { return canvasAction(type, message); }
             @Override public JSONObject onCanvasState() {
@@ -346,18 +350,18 @@ public final class MainActivity extends Activity {
     }
 
     private void agentJoltSettings() {
-        boolean enabled = getPreferences(MODE_PRIVATE).getBoolean("agentRestoreJolt", false);
-        new AlertDialog.Builder(this).setTitle("Floating Jolt permission")
-            .setMessage("Allow a connected agent to restore Jolt after you dismiss it, even while Tether is in the background? This keeps only the approved attention connection active. Android's display-over-other-apps permission must already be enabled. This setting is " + (enabled ? "on." : "off."))
+        boolean enabled = getPreferences(MODE_PRIVATE).getBoolean("agentBackgroundAttention", false);
+        new AlertDialog.Builder(this).setTitle("Background Jolt attention")
+            .setMessage("Allow a connected agent to restore Jolt, show one-line messages, react, and play attention sounds when already unmuted, even while Tether is backgrounded? The connection cannot access your offscreen page. Messages appear on your screen. Android overlay and notifications permissions are required. This setting is " + (enabled ? "on." : "off."))
             .setNegativeButton("Cancel", null)
             .setPositiveButton(enabled ? "Disable restore" : "Allow restore", (dialog, which) -> {
                 if (!enabled && Build.VERSION.SDK_INT >= 33
                     && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                     requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 490);
                 } else {
-                    getPreferences(MODE_PRIVATE).edit().putBoolean("agentRestoreJolt", !enabled).apply();
+                    getPreferences(MODE_PRIVATE).edit().putBoolean("agentRestoreJolt", !enabled).putBoolean("agentBackgroundAttention", !enabled).apply();
                     if (enabled && agent != null) agent.revokeBackgroundRestore();
-                    else if (!enabled) Toast.makeText(this, "Background restoration starts with your next approved connection.", Toast.LENGTH_LONG).show();
+                    else if (!enabled) Toast.makeText(this, "Background Jolt attention starts with your next approved connection.", Toast.LENGTH_LONG).show();
                 }
             }).show();
     }
@@ -365,8 +369,8 @@ public final class MainActivity extends Activity {
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
         if (requestCode == 490 && results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            getPreferences(MODE_PRIVATE).edit().putBoolean("agentRestoreJolt", true).apply();
-            Toast.makeText(this, "Background restoration starts with your next approved connection.", Toast.LENGTH_LONG).show();
+            getPreferences(MODE_PRIVATE).edit().putBoolean("agentRestoreJolt", true).putBoolean("agentBackgroundAttention", true).apply();
+            Toast.makeText(this, "Background Jolt attention starts with your next approved connection.", Toast.LENGTH_LONG).show();
         }
     }
 
@@ -408,7 +412,7 @@ public final class MainActivity extends Activity {
             new AlertDialog.Builder(this).setTitle("Agent connection")
                 .setMessage(agentState.startsWith("connected:")
                     ? (agentState.endsWith(":session") ? "Session control granted. " : "Agent connected. ")
-                        + (agent.backgroundAllowed() ? "Leaving Tether pauses page control; the agent can still restore Jolt. Disconnect ends access." : "Leaving Tether or choosing Disconnect ends access.")
+                        + (agent.backgroundAllowed() ? "Leaving Tether pauses page control; approved Jolt attention stays connected. Disconnect ends access." : "Leaving Tether or choosing Disconnect ends access.")
                     : "Waiting for the agent. You will be asked to approve the connection.")
                 .setNeutralButton("Jolt settings", (dialog, which) -> new Handler(Looper.getMainLooper()).post(this::agentJoltSettings))
                 .setNegativeButton("Keep", null).setPositiveButton("Disconnect", (dialog, which) -> agent.stop()).show();

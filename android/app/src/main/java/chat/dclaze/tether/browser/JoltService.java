@@ -37,7 +37,7 @@ public final class JoltService extends Service implements SensorEventListener {
     static final String SIGNAL = "chat.dclaze.tether.browser.SIGNAL_JOLT";
     static final String HOLD_AGENT = "hold-agent";
     static final String HOLD_TOKEN = "agentHold";
-    static final int RESTORE_AGENT = 100, RELEASE_AGENT = 101, AGENT_RESULT = 102, REGISTER_AGENT = 103;
+    static final int RESTORE_AGENT = 100, RELEASE_AGENT = 101, AGENT_RESULT = 102, REGISTER_AGENT = 103, AGENT_MESSAGE = 104, AGENT_REACT = 105, AGENT_SOUND = 106;
     private String agentHold;
     private IBinder agentClient;
     private IBinder.DeathRecipient agentDeath;
@@ -54,19 +54,41 @@ public final class JoltService extends Service implements SensorEventListener {
     private final Runnable expireBubble = this::clearBubble;
     private final Messenger presentation = new Messenger(new Handler(Looper.getMainLooper(), message -> {
         if (message.sendingUid == android.os.Process.myUid()
-            && (message.what == RESTORE_AGENT || message.what == RELEASE_AGENT || message.what == REGISTER_AGENT)) {
+            && (message.what == RESTORE_AGENT || message.what == RELEASE_AGENT || message.what == REGISTER_AGENT
+                || message.what == AGENT_MESSAGE || message.what == AGENT_REACT || message.what == AGENT_SOUND)) {
             String token = message.getData().getString(HOLD_TOKEN);
             boolean authorized = agentHold != null && agentHold.equals(token);
             if (authorized && message.what == REGISTER_AGENT && message.replyTo != null) {
                 registerAgentClient(token, message.replyTo.getBinder());
                 return true;
             }
-            if (authorized && agentClient != null && message.what == RESTORE_AGENT && Settings.canDrawOverlays(this)
+            if (authorized && agentClient != null && Settings.canDrawOverlays(this)
                 && getSystemService(PowerManager.class).isInteractive()
-                && !getSystemService(android.app.KeyguardManager.class).isDeviceLocked()
-                && showOverlay()) {
-                awaitRestored(token, message.replyTo, message.arg2, 20);
-                return true;
+                && !getSystemService(android.app.KeyguardManager.class).isDeviceLocked()) {
+                if (message.what == RESTORE_AGENT && showOverlay()) {
+                    awaitRestored(token, message.replyTo, message.arg2, 20);
+                    return true;
+                }
+                if (isFloating()) {
+                    if (message.what == AGENT_MESSAGE && !this.dragged) {
+                        String text = message.getData().getString("message");
+                        if (JoltPresentationCommand.validMessage(text)) {
+                            showBubble(text, true);
+                            jolt.react();
+                            awaitAgentBubble(token, speechBubble, message.replyTo, message.arg2, 20);
+                            return true;
+                        }
+                    } else if (message.what == AGENT_REACT) {
+                        jolt.react();
+                        replyRestored(message.replyTo, message.arg2, true);
+                        return true;
+                    } else if (message.what == AGENT_SOUND) {
+                        boolean scheduled = this.sound != null && this.sound.play(JoltSound.Cue.ATTENTION, true);
+                        if (scheduled) jolt.react();
+                        replyRestored(message.replyTo, message.arg2, scheduled);
+                        return true;
+                    }
+                }
             }
             if (authorized && message.what == RELEASE_AGENT) {
                 releaseAgentHold();
@@ -191,6 +213,7 @@ public final class JoltService extends Service implements SensorEventListener {
     private void releaseAgentHold() {
         clearAgentClient();
         agentHold = null;
+        if (agentBubble) clearBubble();
         if (isFloating()) updateNotification(); else stopSelf();
     }
 
@@ -202,6 +225,13 @@ public final class JoltService extends Service implements SensorEventListener {
         } else if (attempts <= 0) {
             replyRestored(reply, request, false);
         } else main.postDelayed(() -> awaitRestored(token, reply, request, attempts - 1), 50);
+    }
+
+    private void awaitAgentBubble(String token, View bubble, Messenger reply, int request, int attempts) {
+        if (agentHold == null || !agentHold.equals(token) || !Settings.canDrawOverlays(this) || bubble != speechBubble) replyRestored(reply, request, false);
+        else if (bubble.isAttachedToWindow() && bubble.getVisibility() == View.VISIBLE) replyRestored(reply, request, true);
+        else if (attempts <= 0) replyRestored(reply, request, false);
+        else main.postDelayed(() -> awaitAgentBubble(token, bubble, reply, request, attempts - 1), 50);
     }
 
     private void replyRestored(Messenger reply, int request, boolean restored) {
@@ -231,7 +261,7 @@ public final class JoltService extends Service implements SensorEventListener {
         Notification notification = new Notification.Builder(this, "jolt")
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setContentTitle(held ? "Tether agent connected" : "Jolt is floating")
-            .setContentText(held ? "Agent can restore Jolt. Tap Stop to disconnect." : "Tap Jolt to open tether, or drag it down to dismiss.")
+            .setContentText(held ? "Agent attention active. Tap Stop to disconnect." : "Tap Jolt to open tether, or drag it down to dismiss.")
             .setContentIntent(open).setOngoing(true)
             .addAction(new Notification.Action.Builder(null, held ? "Stop" : "Dismiss", stop).build()).build();
         startForeground(41, notification);

@@ -35,11 +35,12 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         default boolean browserVisible() { return true; }
         default boolean onCanvasAction(String type, String message) { return false; }
         default JSONObject onCanvasState() { return new JSONObject(); }
+        default void onBackgroundMessage(String message) { }
     }
 
     public interface BackgroundLifecycle {
         default boolean prepare(Activity activity, AgentRendezvous session) { return false; }
-        default void restore(AgentRendezvous session, java.util.function.Consumer<Boolean> reply) { reply.accept(false); }
+        default void attention(AgentRendezvous session, String type, String message, java.util.function.Consumer<Boolean> reply) { reply.accept(false); }
         default boolean held(AgentRendezvous session) { return false; }
         default void release(AgentRendezvous session) { }
     }
@@ -50,6 +51,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     private Listener listener;
     private Activity attachedActivity;
     private String currentState = "stopped";
+    private String pendingAttentionMessage;
     private final AgentPeer peer;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService network = new ThreadPoolExecutor(0, 1, 10, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
@@ -112,8 +114,15 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         return attachedActivity != null && foreground && background.prepare(attachedActivity, this);
     }
 
-    @Override public void restoreInBackground(java.util.function.Consumer<Boolean> reply) {
-        background.restore(this, reply);
+    @Override public void backgroundAttention(String type, String message, java.util.function.Consumer<Boolean> reply) {
+        long current = generation;
+        background.attention(this, type, message, allowed -> {
+            if (allowed && current == generation && "jolt_message".equals(type)) {
+                if (foreground && listener != null) listener.onBackgroundMessage(message);
+                else pendingAttentionMessage = message;
+            }
+            reply.accept(allowed && current == generation);
+        });
     }
 
     public void revokeBackgroundRestore() {
@@ -174,7 +183,15 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         } catch (Exception unavailable) { return false; }
     }
 
-    public void onForeground() { requireMain(); foreground = true; peer.onForeground(); }
+    public void onForeground() {
+        requireMain();
+        foreground = true;
+        peer.onForeground();
+        if (listener != null && pendingAttentionMessage != null) {
+            listener.onBackgroundMessage(pendingAttentionMessage);
+            pendingAttentionMessage = null;
+        }
+    }
 
     public void onBackground() {
         requireMain();
@@ -191,6 +208,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         stunServer = null;
         expires = cursor = 0;
         waitingForPeer = pendingPeer = approved = networkApproved = false;
+        pendingAttentionMessage = null;
         peer.stop();
         background.release(this);
         if (origin != null && id != null && token != null) deleteRoom(origin, id, token);

@@ -63,6 +63,7 @@ async function main() {
       return result.state === 'connected' ? result : null;
     });
     assert.equal(status.path, 'direct'); process.stdout.write('Direct authenticated fixture connected.\n');
+    await exec(adb, ['-s', serial, 'shell', 'run-as', application, 'touch', 'files/background-connected']);
     await waitFor(() => privateFile('background-ready'));
     if (process.env.TETHER_BACKGROUND_DISABLED === '1') {
       await waitFor(async () => (await call('status')).data.state === 'closed');
@@ -71,13 +72,17 @@ async function main() {
     } else {
       await sleep(1000);
       assert.equal((await call('view')).data.allowed, false, 'Background page view must be denied');
+      assert.equal((await call('view_canvas')).data.allowed, false, 'Background canvas must be denied');
       await sleep(1000);
       assert.equal((await call('show_jolt')).data.allowed, true, 'Approved background Jolt restoration must succeed');
       await waitFor(() => privateFile('background-restored'));
+      assert.equal((await call('jolt_message', { text: 'Background fixture attention' })).data.allowed, true, 'Background Jolt message must attach');
+      assert.equal((await call('jolt_react')).data.allowed, true, 'Background Jolt reaction must be scheduled');
+      assert.equal((await call('jolt_sound')).data.allowed, false, 'Muted background sound must be denied');
       await exec(adb, ['-s', serial, 'shell', 'run-as', application, 'touch', 'files/background-acknowledged']);
       await waitFor(() => privateFile('background-done'));
       await waitFor(async () => (await call('status')).data.state === 'closed');
-      process.stdout.write('Home → drag dismiss → MCP restore attached Jolt; revoke disconnected.\n');
+      process.stdout.write('Home → drag dismiss → MCP restore + message + reaction, muted sound denied; owner stop disconnected.\n');
     }
     await call('stop');
   } finally {

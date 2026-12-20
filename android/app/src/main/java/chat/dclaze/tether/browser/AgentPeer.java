@@ -45,7 +45,7 @@ public final class AgentPeer {
         default JSONObject onCanvasState() { return new JSONObject(); }
         default void onHostApproved() { }
         default boolean prepareBackgroundRestore() { return false; }
-        default void restoreInBackground(java.util.function.Consumer<Boolean> reply) { reply.accept(false); }
+        default void backgroundAttention(String type, String message, java.util.function.Consumer<Boolean> reply) { reply.accept(false); }
         default void onOffer(String privateOfferJson) { }
     }
 
@@ -182,7 +182,7 @@ public final class AgentPeer {
         if (pendingOffer == null || dialog != null || !active(requestGeneration)) return;
         dialog = new AlertDialog.Builder(activity)
             .setTitle("Connect agent?")
-            .setMessage("Grant session lets the agent see and operate visible Tether, present content, direct Jolt, and perform ordinary browser actions until you disconnect. Known consequential taps and Enter still require review. Ask each time requires approval for every action. Leaving Tether suspends all page control. When you opt in to background Jolt restoration, only that capability remains connected; otherwise leaving Tether disconnects. Disconnect always ends access." + (stunServer == null ? "" : " The configured STUN service can see your public IP address."))
+            .setMessage("Grant session lets the agent see and operate visible Tether, present content, direct Jolt, and perform ordinary browser actions until you disconnect. Known consequential taps and Enter still require review. Ask each time requires approval for every action. Leaving Tether suspends all page control. When you opt in to background Jolt attention, only restore, one-line messages, reactions and unmuted cues remain connected; otherwise leaving Tether disconnects. Disconnect always ends access." + (stunServer == null ? "" : " The configured STUN service can see your public IP address."))
             .setNegativeButton("Deny", (ignored, which) -> stop())
             .setNeutralButton("Ask each time", (ignored, which) -> allowConnection(requestGeneration, false))
             .setPositiveButton("Grant session", (ignored, which) -> allowConnection(requestGeneration, true))
@@ -305,8 +305,10 @@ public final class AgentPeer {
             if (dialog != null || SystemClock.elapsedRealtime() - lastRequestAt < 750) { sendResult(id, false, null); return; }
             lastRequestAt = SystemClock.elapsedRealtime();
             if (!active(requestGeneration)) {
-                if (retainsBackground() && "show_jolt".equals(type)) {
-                    listener.restoreInBackground(ok -> {
+                boolean attention = "show_jolt".equals(type) || "jolt_react".equals(type)
+                    || "jolt_sound".equals(type) || ("jolt_message".equals(type) && validText(request.optString("text")));
+                if (retainsBackground() && attention) {
+                    listener.backgroundAttention(type, request.optString("text"), ok -> {
                         if (sessionActive(requestGeneration) && connected) sendResult(id, ok, null);
                     });
                 } else sendResult(id, false, null);

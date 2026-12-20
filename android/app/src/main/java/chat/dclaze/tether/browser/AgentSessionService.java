@@ -65,12 +65,15 @@ public final class AgentSessionService extends Service {
     static AgentRendezvous.BackgroundLifecycle backgroundLifecycle() {
         return new AgentRendezvous.BackgroundLifecycle() {
             @Override public boolean prepare(Activity activity, AgentRendezvous session) {
-                return activity.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).getBoolean("agentRestoreJolt", false)
+                return activity.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).getBoolean("agentBackgroundAttention", false)
                     && acquire(activity, session);
             }
-            @Override public void restore(AgentRendezvous session, Consumer<Boolean> reply) {
-                if (application == null || !application.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).getBoolean("agentRestoreJolt", false)) reply.accept(false);
-                else AgentSessionService.restore(session, reply);
+            @Override public void attention(AgentRendezvous session, String type, String message, Consumer<Boolean> reply) {
+                if (application == null) { reply.accept(false); return; }
+                android.content.SharedPreferences settings = application.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE);
+                if (!settings.getBoolean("agentBackgroundAttention", false)
+                    || ("jolt_sound".equals(type) && !settings.getBoolean("joltSoundEnabled", true))) { reply.accept(false); return; }
+                AgentSessionService.attention(session, type, message, reply);
             }
             @Override public boolean held(AgentRendezvous session) { return heldBy(session); }
             @Override public void release(AgentRendezvous session) { AgentSessionService.release(session); }
@@ -96,12 +99,22 @@ public final class AgentSessionService extends Service {
 
     static boolean heldBy(AgentRendezvous session) { return owner == session; }
 
-    static void restore(AgentRendezvous session, Consumer<Boolean> reply) {
+    static void attention(AgentRendezvous session, String type, String text, Consumer<Boolean> reply) {
         if (owner != session || live == null || live.jolt == null || !session.backgroundAllowed()
             || live.pending != null || !Settings.canDrawOverlays(live)) { reply.accept(false); return; }
+        int operation;
+        switch (type) {
+            case "show_jolt": operation = JoltService.RESTORE_AGENT; break;
+            case "jolt_message":
+                if (!JoltPresentationCommand.validMessage(text)) { reply.accept(false); return; }
+                operation = JoltService.AGENT_MESSAGE; break;
+            case "jolt_react": operation = JoltService.AGENT_REACT; break;
+            case "jolt_sound": operation = JoltService.AGENT_SOUND; break;
+            default: reply.accept(false); return;
+        }
         live.pending = reply;
         live.requestId++;
-        if (!live.send(JoltService.RESTORE_AGENT, live.requestId)) { live.finishRestore(false); return; }
+        if (!live.send(operation, live.requestId, operation == JoltService.AGENT_MESSAGE ? text : null)) { live.finishRestore(false); return; }
         live.main.postDelayed(live.restoreTimeout, 3000);
     }
 
@@ -126,7 +139,7 @@ public final class AgentSessionService extends Service {
         PendingIntent stop = PendingIntent.getService(this, 11, new Intent(this, AgentSessionService.class).setAction(JoltService.STOP), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification notification = new Notification.Builder(this, "agent-session")
             .setSmallIcon(android.R.drawable.ic_menu_view).setContentTitle("Tether agent attention active")
-            .setContentText("The connected agent can restore Jolt. Stop to disconnect.")
+            .setContentText("The connected agent can direct Jolt attention. Stop to disconnect.")
             .setContentIntent(open).setOngoing(true).addAction(new Notification.Action.Builder(null, "Stop", stop).build()).build();
         startForeground(42, notification);
     }
@@ -150,11 +163,14 @@ public final class AgentSessionService extends Service {
         }
     }
 
-    private boolean send(int operation, int request) {
+    private boolean send(int operation, int request) { return send(operation, request, null); }
+
+    private boolean send(int operation, int request, String text) {
         if (jolt == null || holdToken == null) return false;
         Message message = Message.obtain(null, operation, 0, request);
         Bundle data = new Bundle();
         data.putString(JoltService.HOLD_TOKEN, holdToken);
+        if (text != null) data.putString("message", text);
         message.setData(data);
         message.replyTo = result;
         try { jolt.send(message); return true; }

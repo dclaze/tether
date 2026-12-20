@@ -36,14 +36,15 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
         File invitation = new File(context.getFilesDir(), "background-invitation.json");
         File pending = new File(context.getFilesDir(), "background-invitation.tmp");
         File ready = new File(context.getFilesDir(), "background-ready");
+        File connected = new File(context.getFilesDir(), "background-connected");
         File restored = new File(context.getFilesDir(), "background-restored");
         File done = new File(context.getFilesDir(), "background-done");
         File acknowledged = new File(context.getFilesDir(), "background-acknowledged");
-        for (File file : new File[]{invitation, pending, ready, restored, done, acknowledged}) file.delete();
+        for (File file : new File[]{invitation, pending, ready, restored, done, acknowledged, connected}) file.delete();
 
         context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
-            .putBoolean("joltPromptShown", true).putBoolean("agentRestoreJolt", false)
-            .putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
+            .putBoolean("joltPromptShown", true).putBoolean("agentRestoreJolt", !enabled).putBoolean("agentBackgroundAttention", false)
+            .putBoolean("joltSoundEnabled", false).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
         shell("appops set " + pkg + " SYSTEM_ALERT_WINDOW allow");
         context.getSharedPreferences("joltPlacement", Context.MODE_PRIVATE).edit().clear().commit();
         MainActivity activity = getActivity();
@@ -73,7 +74,7 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
                         == android.content.pm.PackageManager.PERMISSION_GRANTED, "Owner approved notification permission");
                 }
                 waitFor(() -> context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE)
-                    .getBoolean("agentRestoreJolt", false), "Owner enabled background restore through UI");
+                    .getBoolean("agentBackgroundAttention", false), "Owner enabled background attention through UI");
                 instrumentation.runOnMainSync(() -> {
                     Button button = findButton(activity.getWindow().getDecorView(), "Connect agent");
                     assertNotNull(button);
@@ -97,6 +98,7 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
                 catch (IllegalAccessException e) { throw new AssertionError(e); }
             }, "Connected to external MCP");
             if (enabled) waitFor(agent::backgroundAllowed, "Foreground-service grant active");
+            waitFor(connected::exists, "External MCP observed the connected session");
 
             shell("input keyevent KEYCODE_HOME");
             SystemClock.sleep(1000);
@@ -115,10 +117,15 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
                 waitFor(floating::get, "MCP restore reattaches the actual overlay");
                 assertTrue(agent.backgroundAllowed());
                 assertTrue(restored.createNewFile());
-                waitFor(acknowledged::exists, "MCP received attachment acknowledgement");
+                waitFor(acknowledged::exists, "MCP received overlay and message acknowledgements");
+                waitForOverlayWindows(context, 2);
                 // Return to Tether and recreate Activity without replacing the authenticated peer.
-                shell("am start -n " + pkg + "/chat.dclaze.tether.browser.MainActivity");
+                shell("am start -f 0x10020000 -n " + pkg + "/chat.dclaze.tether.browser.MainActivity");
                 SystemClock.sleep(500);
+                Field messageField = MainActivity.class.getDeclaredField("agentMessage");
+                messageField.setAccessible(true);
+                android.widget.TextView message = (android.widget.TextView) messageField.get(activity);
+                waitFor(() -> message.getText().toString().contains("Background fixture attention"), "Background attention message is retained for reply in Tether");
                 instrumentation.runOnMainSync(activity::recreate);
                 SystemClock.sleep(1000);
                 assertTrue("Session survives activity recreation", agent.backgroundAllowed());
@@ -143,8 +150,22 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
                 context.stopService(new Intent(context, JoltService.class));
             });
             context.unregisterReceiver(state);
-            context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit().putBoolean("agentRestoreJolt", false).commit();
+            context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit().putBoolean("agentRestoreJolt", false).putBoolean("agentBackgroundAttention", false).commit();
         }
+    }
+
+    private void waitForOverlayWindows(Context context, int expected) throws Exception {
+        for (int attempt = 0; attempt < 60; attempt++) {
+            android.os.ParcelFileDescriptor fd = getInstrumentation().getUiAutomation().executeShellCommand("dumpsys window windows");
+            int count = 0;
+            try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(new android.os.ParcelFileDescriptor.AutoCloseInputStream(fd)))) {
+                String line;
+                while ((line = reader.readLine()) != null) if (line.contains("Window #") && line.contains("u0 " + context.getPackageName() + "}")) count++;
+            }
+            if (count == expected) return;
+            SystemClock.sleep(100);
+        }
+        fail("Expected " + expected + " actual Jolt overlay windows");
     }
 
     private void shell(String command) throws Exception {
