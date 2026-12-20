@@ -1,7 +1,7 @@
 import { createServer } from 'node:https';
 import { Readable } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRendezvous } from '../../sharing/rendezvous.mjs';
 
 const db = new DatabaseSync(':memory:');
@@ -24,6 +24,12 @@ if (process.env.TETHER_FIXTURE_PAIR_ENROLLMENT) {
 const handle = createRendezvous({ db: DB, rateKey: 'f'.repeat(43) });
 const server = createServer({ key: readFileSync(new URL('./app/build/fixture-tls.key', import.meta.url)), cert: readFileSync(new URL('./app/build/generated/fixture-res/raw/tether_fixture_ca.pem', import.meta.url)) }, async (incoming, outgoing) => {
   if (!incoming.url.startsWith('/teststage/')) return outgoing.writeHead(404).end();
+  // Test-only outage injection. This is checked on every request, including
+  // pooled HTTPS connections, so the revoke cannot accidentally succeed.
+  if (process.env.TETHER_FIXTURE_REVOKE_BLOCK_FILE && existsSync(process.env.TETHER_FIXTURE_REVOKE_BLOCK_FILE) &&
+      incoming.method === 'DELETE' && /^\/teststage\/v1\/pairs\/[A-Za-z0-9_-]{22}$/.test(incoming.url)) {
+    return outgoing.writeHead(503, { 'Content-Type': 'application/json' }).end('{"error":"Fixture revoke unavailable"}');
+  }
   const headers = new Headers(incoming.headers);
   headers.set('CF-Connecting-IP', '203.0.113.8');
   const response = await handle(new Request(`https://localhost:28765${incoming.url.slice('/teststage'.length)}`, {
