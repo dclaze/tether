@@ -2,7 +2,7 @@ import { pathToFileURL } from 'node:url';
 
 export function checkClaims(claims) {
   if (claims.aud !== 'sts.amazonaws.com' ||
-      claims.sub !== 'repo:dclaze@1400324/tether@1503428688:environment:tether-signaling-production') {
+      claims.sub !== 'repo:dclaze@1400324/tether@1503428688:environment:tether-signaling-production-v2') {
     throw new Error('GitHub OIDC subject or audience differs from the configured AWS trust');
   }
 }

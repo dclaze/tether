@@ -25,7 +25,19 @@ test('CDK isolates signaling, limits throughput, schedules cleanup and scopes Gi
     } } })
   ]) } });
   const policies = JSON.stringify(identity.findResources('AWS::IAM::Policy'));
+  identity.hasResourceProperties('AWS::IAM::Role', { RoleName: 'TetherSignalingGitHubRole',
+    AssumeRolePolicyDocument: { Statement: Match.arrayWith([Match.objectLike({
+      Effect: 'Deny', Action: 'sts:AssumeRoleWithWebIdentity'
+    })]) } });
+  identity.hasResourceProperties('AWS::IAM::Role', { RoleName: 'TetherSignalingGitHubRoleV2',
+    AssumeRolePolicyDocument: { Statement: Match.arrayWith([Match.objectLike({
+      Effect: 'Allow', Action: 'sts:AssumeRoleWithWebIdentity', Condition: { StringEquals: {
+        'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
+        'token.actions.githubusercontent.com:sub': 'repo:dclaze@1400324/tether@1503428688:environment:tether-signaling-production-v2'
+      } }
+    })]) } });
   identity.resourceCountIs('AWS::ApiGatewayV2::Api', 1);
+  assert.match(policies, /"Effect":"Deny","Resource":"\*"/);
   assert.match(policies, /TetherSignaling\/\*/);
   assert.doesNotMatch(policies, /cdk-hnb659fds|cdk-tethersig|AdministratorAccess/);
   template.resourceCountIs('AWS::IAM::Role', 0);

@@ -1,0 +1,59 @@
+name: Tether signaling production
+on:
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: Deploy the reviewed main revision to the dedicated Tether signaling stack
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  verify:
+    uses: ./.github/workflows/tether-signaling-aws.yml
+  deploy:
+    if: github.ref == 'refs/heads/main' && inputs.deploy && vars.TETHER_SIGNALING_DEPLOY_ENABLED_V2 == 'true'
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: tether-signaling-production-v2
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: tether-signaling-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: sharing/aws/package-lock.json
+      - name: Check deployment configuration
+        env:
+          ROLE_ARN: ${{ vars.TETHER_SIGNALING_GITHUB_ROLE_ARN_V2 }}
+          ACCOUNT_ID: ${{ vars.TETHER_SIGNALING_AWS_ACCOUNT_ID }}
+          REGION: ${{ vars.TETHER_SIGNALING_AWS_REGION }}
+          EXECUTION_ROLE: ${{ vars.TETHER_SIGNALING_EXECUTION_ROLE_ARN }}
+          API_ID: ${{ vars.TETHER_SIGNALING_API_ID }}
+        run: test -n "$ROLE_ARN" && test -n "$ACCOUNT_ID" && test -n "$REGION" && test -n "$EXECUTION_ROLE" && test -n "$API_ID"
+      - name: Verify issued GitHub OIDC subject
+        run: node sharing/aws/check-oidc.mjs
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.TETHER_SIGNALING_GITHUB_ROLE_ARN_V2 }}
+          aws-region: ${{ vars.TETHER_SIGNALING_AWS_REGION }}
+          allowed-account-ids: ${{ vars.TETHER_SIGNALING_AWS_ACCOUNT_ID }}
+      - run: npm ci --no-audit --no-fund
+        working-directory: sharing/aws
+      - name: Synthesize and deploy CDK signaling stack
+        env:
+          EXECUTION_ROLE: ${{ vars.TETHER_SIGNALING_EXECUTION_ROLE_ARN }}
+          API_ID: ${{ vars.TETHER_SIGNALING_API_ID }}
+        run: |
+          npx cdk synth TetherSignaling --app 'node app.mjs' --quiet --output "$RUNNER_TEMP/tether-signal-cdk"
+          aws cloudformation deploy --template-file "$RUNNER_TEMP/tether-signal-cdk/TetherSignaling.template.json" \
+            --stack-name TetherSignaling --role-arn "$EXECUTION_ROLE" --parameter-overrides ApiId="$API_ID" \
+            --no-fail-on-empty-changeset
+          aws cloudformation describe-stacks --stack-name TetherSignaling --query 'Stacks[0].Outputs[?OutputKey==`ApiOrigin`].OutputValue' --output text
+        working-directory: sharing/aws

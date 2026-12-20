@@ -39,25 +39,29 @@ Doug selected profile `gimmickguy`, account `186480064992`, region
 roles are not used.
 
 The CDK owner-access stack `TetherSignalingGitHubAccess` creates the dedicated
-HTTP API identity and three IAM roles, including a CloudFormation execution
+HTTP API identity and dedicated IAM roles, including a CloudFormation execution
 role limited to named signaling resources and this API ID. It creates no
 routes. Its GitHub OIDC trust has the immutable repository IDs and
-`tether-signaling-production` environment. Verify that environment permits
+`tether-signaling-production-v2` environment. Verify that environment permits
 deployments from main only and preserve the repository audience.
 
-The GitHub workflow synthesizes an inline CDK Lambda (the AWS Node runtime
+The manually dispatched `tether-signaling-deploy.yml` workflow synthesizes an inline CDK Lambda (the AWS Node runtime
 provides SDK v3), then deploys the CDK-generated template using CloudFormation
 and the dedicated execution role. It does not require assets, S3/CDK bootstrap,
 or IAM changes from GitHub. The workflow requires an explicit dispatch on
 main and verifies the expected issued OIDC subject. Set these repository
 variables from owner-access stack outputs:
 
-- `TETHER_SIGNALING_GITHUB_ROLE_ARN` — GitHubDeployRoleArn
+- `TETHER_SIGNALING_GITHUB_ROLE_ARN_V2` — GitHubDeployRoleArnV2
 - `TETHER_SIGNALING_EXECUTION_ROLE_ARN` — ExecutionRoleArn
 - `TETHER_SIGNALING_API_ID` — ApiId
 - `TETHER_SIGNALING_AWS_ACCOUNT_ID` — 186480064992
 - `TETHER_SIGNALING_AWS_REGION` — us-east-1
-- `TETHER_SIGNALING_DEPLOY_ENABLED` — true once configuration is verified
+- `TETHER_SIGNALING_DEPLOY_ENABLED_V2` — true once configuration is verified
+
+The retired `TetherSignalingGitHubRole` has explicit federation and
+identity-policy denials to prevent stale deployment runs and existing sessions
+from accessing AWS. The old deployment flag remains false. Do not reactivate it.
 
 The API origin is the signaling stack ApiOrigin output. GET or HEAD /viewer
 serves a session-independent generic browser shell bundled from the canonical
