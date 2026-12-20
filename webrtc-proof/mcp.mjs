@@ -10,7 +10,7 @@ export function createServer(peer = new AgentPeerBridge()) {
   const safe = handler => async input => {
     try { return await handler(input); }
     catch (error) {
-      const allowed = /^(Agent is not connected|Another action is awaiting a response|Already connecting or connected|Invalid STUN server|Persistent pairing enrollment required|Pairing credential already exists|Persistent revocation pending|Persistent revocation could not be confirmed|Action timed out|Connection ended)/;
+      const allowed = /^(Agent is not connected|Another action is awaiting a response|Already connecting or connected|Invalid STUN server|Persistent pairing enrollment required|Pairing credential already exists|Reserved persistent revocation path|Persistent revocation pending|Persistent revocation could not be confirmed|Action timed out|Connection ended)/;
       return { isError: true, content: [{ type: 'text', text: allowed.test(error.message) ? error.message : 'Tether operation failed; check status before retrying.' }] };
     }
   };

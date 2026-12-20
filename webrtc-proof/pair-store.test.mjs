@@ -78,6 +78,12 @@ test('offline revoke atomically leaves a revocation-only credential until HTTP 2
   assert.equal(await pairFileStatus(path), 'revocation-pending');
   await assert.rejects(storePair(path, record), /revocation pending/);
   assert.equal((await stat(path + '.revoking')).mode & 0o777, 0o600);
+  assert.deepEqual(Object.keys(JSON.parse(await readFile(path + '.revoking', 'utf8'))).sort(), ['machineToken', 'origin', 'pairId']);
+  await assert.rejects(readPair(path + '.revoking'), /Reserved persistent revocation path/);
+  await assert.rejects(pairFileStatus(path + '.REVOKING'), /Reserved persistent revocation path/);
+  await assert.rejects(storePair(path + '.revoking', record), /Reserved persistent revocation path/);
+  await assert.rejects(removePair(path + '.revoking'), /Reserved persistent revocation path/);
+  await assert.rejects(revokeStoredPair(path + '.revoking'), /Reserved persistent revocation path/);
   response = 403;
   await assert.rejects(revokeStoredPair(path), /Pairing request failed/);
   assert.equal(await pairFileStatus(path), 'revocation-pending');

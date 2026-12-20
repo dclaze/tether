@@ -1,19 +1,29 @@
 import { constants } from 'node:fs';
 import { lstat, open, rename, unlink } from 'node:fs/promises';
-import { dirname, isAbsolute } from 'node:path';
+import { basename, dirname, isAbsolute } from 'node:path';
+
+import { randomUUID } from 'node:crypto';
 
 const token = /^[A-Za-z0-9_-]{43}$/;
 const pairId = /^[A-Za-z0-9_-]{22}$/;
 
-function validRecord(record) {
-  if (!record || Object.keys(record).sort().join(',') !== 'machineToken,origin,pairId,pairKey'
-      || !pairId.test(record.pairId) || !token.test(record.machineToken) || !token.test(record.pairKey)) {
+function validRecord(record, revocation = false) {
+  const keys = record ? Object.keys(record).sort().join(',') : '';
+  const full = keys === 'machineToken,origin,pairId,pairKey';
+  const reduced = keys === 'machineToken,origin,pairId';
+  if ((!full && !(revocation && reduced)) ||
+      !pairId.test(record.pairId) || !token.test(record.machineToken) || (full && !token.test(record.pairKey))) {
     throw new Error('Invalid persistent pairing credential');
   }
   const origin = new URL(record.origin);
   if (origin.protocol !== 'https:' || origin.username || origin.password || origin.search || origin.hash ||
       !/^(?:\/[A-Za-z0-9._~-]+)*\/?$/.test(origin.pathname)) throw new Error('Invalid pairing origin');
   return { ...record, origin: origin.toString().replace(/\/$/, '') };
+}
+
+async function verifyPairPath(path) {
+  await verifyPairDirectory(path);
+  if (/\.revoking$/i.test(basename(path))) throw new Error('Reserved persistent revocation path');
 }
 
 export async function verifyPairDirectory(path) {
@@ -24,7 +34,7 @@ export async function verifyPairDirectory(path) {
   }
 }
 
-async function readRecord(path) {
+async function readRecord(path, revocation = false) {
   await verifyPairDirectory(path);
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
@@ -32,7 +42,7 @@ async function readRecord(path) {
     if (!metadata.isFile() || metadata.uid !== process.getuid() || (metadata.mode & 0o077) !== 0 || metadata.size > 4096) {
       throw new Error('Private pairing credential required');
     }
-    return validRecord(JSON.parse(await handle.readFile('utf8')));
+    return validRecord(JSON.parse(await handle.readFile('utf8')), revocation);
   } finally { await handle.close(); }
 }
 
@@ -55,9 +65,9 @@ async function syncDirectory(path) {
 }
 
 export async function pairFileStatus(path) {
-  await verifyPairDirectory(path);
+  await verifyPairPath(path);
   if (await exists(revokingPath(path))) {
-    await readRecord(revokingPath(path));
+    await readRecord(revokingPath(path), true);
     return 'revocation-pending';
   }
   return await exists(path) ? 'present' : 'missing';
@@ -71,9 +81,9 @@ export async function readPair(path) {
 }
 
 export async function markRevocationPending(path) {
-  await verifyPairDirectory(path);
+  await verifyPairPath(path);
   const tombstone = revokingPath(path);
-  if (await exists(tombstone)) return readRecord(tombstone);
+  if (await exists(tombstone)) return reduceTombstone(tombstone);
   // Validate the existing private file before moving its credential into the
   // revocation-only location. Never send a DELETE before this atomic rename.
   await readRecord(path);
@@ -82,11 +92,35 @@ export async function markRevocationPending(path) {
     if (error.code !== 'ENOENT' || !await exists(tombstone)) throw error;
   }
   await syncDirectory(path);
-  return readRecord(tombstone);
+  return reduceTombstone(tombstone);
+}
+
+async function reduceTombstone(path) {
+  const stored = await readRecord(path, true);
+  if (!Object.hasOwn(stored, 'pairKey')) return stored;
+  // First move the original atomically out of the normal credential path,
+  // then replace the revocation-only file without its encryption key. A
+  // crash between those operations still leaves a reserved, non-resumable file.
+  const { pairKey, ...record } = stored;
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  let handle;
+  try {
+    handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    await handle.writeFile(JSON.stringify(record));
+    await handle.sync();
+    await handle.close();
+    handle = undefined;
+    await rename(temporary, path);
+    await syncDirectory(path);
+  } finally {
+    await handle?.close().catch(() => {});
+    await unlink(temporary).catch(() => {});
+  }
+  return record;
 }
 
 export async function storePair(path, record) {
-  await verifyPairDirectory(path);
+  await verifyPairPath(path);
   if (await exists(revokingPath(path))) throw new Error('Persistent revocation pending');
   const handle = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try {
@@ -99,7 +133,7 @@ export async function storePair(path, record) {
 }
 
 export async function removePair(path) {
-  await verifyPairDirectory(path);
+  await verifyPairPath(path);
   await unlink(path);
 }
 

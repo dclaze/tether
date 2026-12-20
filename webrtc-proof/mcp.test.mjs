@@ -202,6 +202,7 @@ test('revocation tombstone retries after a new peer instance starts, without lau
     }
   });
   context.after(() => after.close());
+  await assert.rejects(after.resumePersistent({ pairFile: pairFile + '.revoking', stun: '' }), /Reserved persistent revocation path/);
   assert.equal((await after.resumePersistent({ pairFile, stun: '' })).state, 'revocation-pending');
   assert.equal(launches, 0);
   await waitFor(() => after.status().state === 'closed');
