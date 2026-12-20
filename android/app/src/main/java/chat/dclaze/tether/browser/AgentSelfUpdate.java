@@ -24,6 +24,7 @@ import java.io.FileInputStream;
 import java.io.OutputStream;
 import java.util.concurrent.FutureTask;
 import java.util.function.BooleanSupplier;
+import java.util.function.IntConsumer;
 
 /** Owner-opted-in self-update. Android retains final authority over installation. */
 public final class AgentSelfUpdate extends BroadcastReceiver {
@@ -63,9 +64,11 @@ public final class AgentSelfUpdate extends BroadcastReceiver {
                     state = "installed";
                     record(context, state, target, -1);
                 }
-            } else if (session >= 0 && context.getPackageManager().getPackageInstaller().getSessionInfo(session) == null) {
-                state = "failed";
-                record(context, state, target, -1);
+            } else if (session >= 0 && !"cancelled".equals(state) && !"unresolved".equals(state)
+                && context.getPackageManager().getPackageInstaller().getSessionInfo(session) == null) {
+                // The session may disappear before package readback or a terminal receipt.
+                state = "unresolved";
+                record(context, state, target, session);
             }
             data.put("enabled", enabled(context)).put("installedVersionCode", installed)
                 .put("state", state).put("targetVersionCode", target)
@@ -76,7 +79,10 @@ public final class AgentSelfUpdate extends BroadcastReceiver {
 
     static boolean inProgress(Context context) {
         String state = status(context).optString("state");
-        return "installing".equals(state) || "approval_required".equals(state);
+        if ("installing".equals(state) || "approval_required".equals(state)) return true;
+        int id = preferences(context).getInt("session", -1);
+        return "unresolved".equals(state) && id >= 0
+            && context.getPackageManager().getPackageInstaller().getSessionInfo(id) != null;
     }
 
     static void settings(Activity activity) {
@@ -107,8 +113,13 @@ public final class AgentSelfUpdate extends BroadcastReceiver {
     static synchronized void setEnabled(Context context, boolean value) {
         preferences(context).edit().putBoolean(ALLOWED, value).commit();
         if (!value) {
-            cancelPending(context);
-            record(context, "disabled", -1, -1);
+            String state = preferences(context).getString("state", "idle");
+            if ("installing".equals(state) || "approval_required".equals(state) || "unresolved".equals(state)) {
+                cancelPending(context);
+            } else {
+                // Retain any terminal installation receipt and its target after opt-out.
+                notificationManager(context).cancel(NOTIFICATION_ID);
+            }
         }
     }
 
@@ -122,16 +133,33 @@ public final class AgentSelfUpdate extends BroadcastReceiver {
         }
     }
 
-    private static synchronized void cancelPending(Context context) {
-        int id = preferences(context).getInt("session", -1);
-        if (id >= 0) {
-            try { context.getPackageManager().getPackageInstaller().abandonSession(id); }
-            catch (RuntimeException alreadyFinished) { }
-        }
-        record(context, "cancelled", -1, -1);
+    private static void cancelPending(Context context) {
+        cancelPending(context, context.getPackageManager().getPackageInstaller()::abandonSession);
+    }
+
+    // Injectable abandon operation for testing the race where an OS commit wins.
+    static synchronized void cancelPending(Context context, IntConsumer abandon) {
+        SharedPreferences prefs = preferences(context);
+        int id = prefs.getInt("session", -1);
+        long target = prefs.getLong("target", -1);
+        String previousState = prefs.getString("state", "idle");
+        prefs.edit().putBoolean("cancelApproval", true).commit();
         if (pendingApproval != null) pendingApproval.cancel();
         pendingApproval = null;
         notificationManager(context).cancel(NOTIFICATION_ID);
+        if (id >= 0) {
+            try {
+                abandon.accept(id);
+                // An installing session may have moved beyond the abandon point before
+                // that call returned. Await its receipt or installed-version readback.
+                record(context, "approval_required".equals(previousState) ? "cancelled" : "unresolved", target, id);
+            } catch (RuntimeException alreadyFinished) {
+                // Keep correlating this session's receipt and independently verify
+                // the installed version: Android may already have accepted the update.
+                record(context, "unresolved", target, id);
+            }
+        }
+        status(context);
     }
 
     static Intent permissionIntent(Context context) {
@@ -228,7 +256,11 @@ public final class AgentSelfUpdate extends BroadcastReceiver {
             } else {
                 notificationManager(context).cancel(NOTIFICATION_ID);
                 pendingApproval = null;
-                record(context, result == PackageInstaller.STATUS_SUCCESS ? "verifying" : "failed", target, -1);
+                String state = result == PackageInstaller.STATUS_SUCCESS ? "verifying" : "failed";
+                if (result == PackageInstaller.STATUS_FAILURE_ABORTED && prefs.getBoolean("cancelApproval", false)) {
+                    state = "cancelled";
+                }
+                record(context, state, target, -1);
                 status(context);
             }
         }

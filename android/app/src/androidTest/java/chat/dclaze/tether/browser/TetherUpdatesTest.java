@@ -22,6 +22,33 @@ public final class TetherUpdatesTest extends AndroidTestCase {
         AgentSelfUpdate.setEnabled(getContext(), false);
     }
 
+    public void testFailedAbandonPreservesTargetSessionAndReadback() throws Exception {
+        long installed = TetherUpdates.versionCode(TetherUpdates.installedPackage(getContext()));
+        android.content.SharedPreferences prefs = getContext().getSharedPreferences("agent-self-update", 0);
+        AgentSelfUpdate.record(getContext(), "installing", installed + 1, Integer.MAX_VALUE);
+        AgentSelfUpdate.cancelPending(getContext(), id -> { throw new SecurityException("Already committed"); });
+        assertEquals("unresolved", AgentSelfUpdate.status(getContext()).getString("state"));
+        assertEquals(installed + 1, prefs.getLong("target", -1));
+        assertEquals(Integer.MAX_VALUE, prefs.getInt("session", -1));
+        assertTrue(prefs.getBoolean("cancelApproval", false));
+        AgentSelfUpdate.setEnabled(getContext(), false);
+        assertEquals(installed + 1, prefs.getLong("target", -1));
+        assertFalse(AgentSelfUpdate.enabled(getContext()));
+        // Simulate readback after an already accepted commit won the cancellation race.
+        AgentSelfUpdate.record(getContext(), "unresolved", installed, Integer.MAX_VALUE);
+        assertEquals("installed", AgentSelfUpdate.status(getContext()).getString("state"));
+    }
+
+    public void testSuccessfulAbandonRetainsTargetUntilReadback() throws Exception {
+        long installed = TetherUpdates.versionCode(TetherUpdates.installedPackage(getContext()));
+        AgentSelfUpdate.record(getContext(), "approval_required", installed + 1, 42);
+        AgentSelfUpdate.cancelPending(getContext(), id -> assertEquals(42, id));
+        assertEquals("cancelled", AgentSelfUpdate.status(getContext()).getString("state"));
+        assertEquals(installed + 1, AgentSelfUpdate.status(getContext()).getLong("targetVersionCode"));
+        AgentSelfUpdate.setEnabled(getContext(), false);
+        assertEquals(installed + 1, AgentSelfUpdate.status(getContext()).getLong("targetVersionCode"));
+    }
+
     private JSONObject release(String tag, String url) throws Exception {
         return new JSONObject().put("tag_name", tag).put("draft", false).put("prerelease", true)
             .put("assets", new JSONArray().put(new JSONObject().put("name", "tether-browser-preview.apk")
