@@ -234,7 +234,7 @@ public final class AgentPeer {
         }
         AlertDialog.Builder approval = new AlertDialog.Builder(activity)
             .setTitle("Approve assistant?")
-            .setMessage("Grant session: view and control visible Tether and Jolt. Consequential actions still ask.\n\nAsk each time: approve every action; leaving disconnects.\n\nBackground Jolt requires session grant and opt-in. Page control pauses. Disconnect ends access." + (stunServer == null ? "" : "\n\nSTUN can see your public IP."))
+            .setMessage("Grant session: view and control visible Tether and Jolt. Some sensitive actions still ask.\n\nAsk each time: approve every action; leaving disconnects.\n\nBackground Jolt requires session grant and opt-in. Page control pauses. Disconnect ends access." + (stunServer == null ? "" : "\n\nSTUN can see your public IP."))
             .setNegativeButton("Deny", (ignored, which) -> stop())
             .setNeutralButton("Ask each time", (ignored, which) -> allowConnection(requestGeneration, false))
             .setPositiveButton("Grant session", (ignored, which) -> allowConnection(requestGeneration, true, offered && persistent.isChecked()))
