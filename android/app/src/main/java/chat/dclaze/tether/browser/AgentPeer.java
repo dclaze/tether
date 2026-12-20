@@ -406,7 +406,9 @@ public final class AgentPeer {
                 if ("update_status".equals(type)) {
                     sendResult(id, true, AgentSelfUpdate.status(context));
                 } else {
-                    boolean scheduled = TetherUpdates.requestAgentUpdate(context);
+                    boolean scheduled = TetherUpdates.requestAgentUpdate(context, () ->
+                        connected && sessionControl && sessionActive(requestGeneration)
+                            && (active(requestGeneration) || retainsBackground()));
                     sendResult(id, scheduled, AgentSelfUpdate.status(context));
                 }
                 return;

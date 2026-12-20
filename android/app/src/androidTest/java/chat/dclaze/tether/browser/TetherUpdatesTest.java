@@ -9,7 +9,7 @@ import java.io.FileOutputStream;
 public final class TetherUpdatesTest extends AndroidTestCase {
     public void testAgentUpdateRequiresExplicitOptIn() throws Exception {
         AgentSelfUpdate.setEnabled(getContext(), false);
-        assertFalse(TetherUpdates.requestAgentUpdate(getContext()));
+        assertFalse(TetherUpdates.requestAgentUpdate(getContext(), () -> true));
         assertFalse(AgentSelfUpdate.status(getContext()).getBoolean("enabled"));
     }
 

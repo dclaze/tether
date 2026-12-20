@@ -115,7 +115,7 @@ public final class TetherUpdates {
     static boolean checkInProgress() { return CHECKING.get(); }
 
     /** Start one verified release check using the same source and signing rules as manual updates. */
-    static boolean requestAgentUpdate(Context context) {
+    static boolean requestAgentUpdate(Context context, java.util.function.BooleanSupplier authorized) {
         Context app = context.getApplicationContext();
         if (!AgentSelfUpdate.enabled(app) || AgentSelfUpdate.inProgress(app)
             || !CHECKING.compareAndSet(false, true)) return false;
@@ -142,7 +142,7 @@ public final class TetherUpdates {
                     if (version <= versionCode(installedPackage(app))) {
                         AgentSelfUpdate.record(app, "up_to_date", -1, -1);
                     } else {
-                        AgentSelfUpdate.install(app, apk, version);
+                        AgentSelfUpdate.install(app, apk, version, authorized);
                     }
                 } finally {
                     JoltOverlayControl.setUpdating(app, false);

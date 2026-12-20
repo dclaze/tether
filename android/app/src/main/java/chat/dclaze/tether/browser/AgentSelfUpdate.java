@@ -13,6 +13,8 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageInstaller;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 
 import org.json.JSONObject;
@@ -20,6 +22,8 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.OutputStream;
+import java.util.concurrent.FutureTask;
+import java.util.function.BooleanSupplier;
 
 /** Owner-opted-in self-update. Android retains final authority over installation. */
 public final class AgentSelfUpdate extends BroadcastReceiver {
@@ -129,7 +133,7 @@ public final class AgentSelfUpdate extends BroadcastReceiver {
         notifyOwner(context, "Tether updates need install permission", "Tap to review Android's install permission.", open);
     }
 
-    static void install(Context context, File apk, long version) throws Exception {
+    static void install(Context context, File apk, long version, BooleanSupplier authorized) throws Exception {
         // Revalidate immediately before sending the archive to the package installer.
         if (TetherUpdates.versionCode(TetherUpdates.validateApk(context, apk)) != version
             || version <= TetherUpdates.versionCode(TetherUpdates.installedPackage(context))) {
@@ -152,18 +156,33 @@ public final class AgentSelfUpdate extends BroadcastReceiver {
                 while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
                 session.fsync(output);
             }
-            synchronized (AgentSelfUpdate.class) {
-                if (!enabled(context)) return;
-                if (!context.getPackageManager().canRequestPackageInstalls()) {
-                    permissionRequired(context);
-                    return;
+            // Serialize the final authorization check with AgentPeer's main-thread
+            // connection lifecycle so an expired or revoked session cannot commit.
+            FutureTask<Boolean> commit = new FutureTask<>(() -> {
+                synchronized (AgentSelfUpdate.class) {
+                    if (!enabled(context) || !authorized.getAsBoolean()) {
+                        record(context, "cancelled", -1, -1);
+                        return false;
+                    }
+                    if (!context.getPackageManager().canRequestPackageInstalls()) {
+                        permissionRequired(context);
+                        return false;
+                    }
+                    Intent receipt = new Intent(context, AgentSelfUpdate.class).setAction(ACTION_RESULT);
+                    PendingIntent callback = PendingIntent.getBroadcast(context, id, receipt,
+                        PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0));
+                    record(context, "installing", version, id);
+                    session.commit(callback.getIntentSender());
+                    return true;
                 }
-                Intent receipt = new Intent(context, AgentSelfUpdate.class).setAction(ACTION_RESULT);
-                PendingIntent callback = PendingIntent.getBroadcast(context, id, receipt,
-                    PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0));
-                record(context, "installing", version, id);
-                session.commit(callback.getIntentSender());
-                committed = true;
+            });
+            if (Looper.myLooper() == Looper.getMainLooper()) commit.run();
+            else new Handler(Looper.getMainLooper()).post(commit);
+            try { committed = commit.get(); }
+            catch (InterruptedException interrupted) {
+                commit.cancel(false);
+                Thread.currentThread().interrupt();
+                throw interrupted;
             }
         } finally {
             if (!committed) installer.abandonSession(id);

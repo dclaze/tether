@@ -3,14 +3,32 @@ package chat.dclaze.tether.browser;
 import android.test.AndroidTestCase;
 import java.io.File;
 
-/** Optional on-device fixture: owner-approved replacement of this test APK, which may stop this process. */
+/** Optional on-device fixture: a newer same-signer APK in the app's private files directory. */
 public final class AgentUpdateInstallFixtureTest extends AndroidTestCase {
-    public void testInstallNewerFixture() throws Exception {
+    private File fixture() {
         File candidate = new File(getContext().getFilesDir(), "agent-update-fixture.apk");
-        assertTrue("Place a newer same-signer APK in the app's private files directory", candidate.isFile());
+        return candidate.isFile() ? candidate : null;
+    }
+
+    public void testRejectsRevokedAuthorizationBeforeCommit() throws Exception {
+        File candidate = fixture();
+        if (candidate == null) return;
+        assertTrue("Fixture needs Android install permission", getContext().getPackageManager().canRequestPackageInstalls());
+        long installed = TetherUpdates.versionCode(TetherUpdates.installedPackage(getContext()));
+        long version = TetherUpdates.versionCode(TetherUpdates.validateApk(getContext(), candidate));
+        assertTrue(version > installed);
+        AgentSelfUpdate.setEnabled(getContext(), true);
+        AgentSelfUpdate.install(getContext(), candidate, version, () -> false);
+        assertEquals("cancelled", AgentSelfUpdate.status(getContext()).getString("state"));
+        assertEquals(installed, TetherUpdates.versionCode(TetherUpdates.installedPackage(getContext())));
+    }
+
+    public void testInstallNewerFixture() throws Exception {
+        File candidate = fixture();
+        if (candidate == null) return;
         assertTrue("Fixture needs Android install permission", getContext().getPackageManager().canRequestPackageInstalls());
         AgentSelfUpdate.setEnabled(getContext(), true);
         long version = TetherUpdates.versionCode(TetherUpdates.validateApk(getContext(), candidate));
-        AgentSelfUpdate.install(getContext(), candidate, version);
+        AgentSelfUpdate.install(getContext(), candidate, version, () -> true);
     }
 }
