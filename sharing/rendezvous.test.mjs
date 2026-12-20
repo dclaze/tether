@@ -6,9 +6,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import worker, { createRendezvous } from './rendezvous.mjs';
 import { createSignalKey, sealSignal, openSignal } from './rendezvous-crypto.mjs';
-import { sealPairOffer, openPairOffer } from '../webrtc-proof/pair-crypto.mjs';
+import { sealPairOffer, openPairOffer, makePairEnrollmentProof } from '../webrtc-proof/pair-crypto.mjs';
 
-function fixture(start = 1_800_000_000_000) {
+const enrollmentId = 'test-machine';
+const enrollmentKey = createSignalKey();
+const enrollments = JSON.stringify({ [enrollmentId]: { slot: 0, key: enrollmentKey } });
+
+function fixture(start = 1_800_000_000_000, maxRooms = 2, configured = enrollments) {
   const db = new DatabaseSync(':memory:');
   db.exec(readFileSync(new URL('rendezvous-schema.sql', import.meta.url), 'utf8'));
   const binding = { prepare(sql) {
@@ -18,7 +22,7 @@ function fixture(start = 1_800_000_000_000) {
   } };
   let now = start;
   db.prepare('INSERT INTO rendezvous_maintenance (id, completed_at) VALUES (?, ?)').run('cleanup', now);
-  const handle = createRendezvous({ db: binding, rateKey: 'r'.repeat(43), clock: () => now, maxRooms: 2 });
+  const handle = createRendezvous({ db: binding, rateKey: 'r'.repeat(43), clock: () => now, maxRooms, enrollments: configured });
   const send = async (path, method = 'GET', token, data, ip = '203.0.113.1') => {
     const result = await handle(new Request('https://signal.test' + path, { method, headers: {
       'CF-Connecting-IP': ip, ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -150,9 +154,13 @@ test('persistent owner approval survives room expiry and handler restart, binds 
   t.after(() => f.db.close());
   const room = (await f.send('/v1/rooms', 'POST', null, {})).body;
   const { peerToken } = (await f.send(`/v1/rooms/${room.id}/join`, 'POST', room.inviteToken, {})).body;
-  assert.equal((await f.send('/v1/pairs', 'POST', room.hostToken, { roomId: room.id })).status, 403);
-  const created = await f.send('/v1/pairs', 'POST', peerToken, { roomId: room.id });
+  const enrollmentBody = { roomId: room.id, enrollmentId, proof: await makePairEnrollmentProof(enrollmentKey, enrollmentId, room.id, peerToken) };
+  assert.equal((await f.send('/v1/pairs', 'POST', room.hostToken, enrollmentBody, '203.0.113.5')).status, 403);
+  const invalidProof = await makePairEnrollmentProof(createSignalKey(), enrollmentId, room.id, peerToken);
+  assert.equal((await f.send('/v1/pairs', 'POST', peerToken, { ...enrollmentBody, proof: invalidProof }, '203.0.113.5')).status, 403);
+  const created = await f.send('/v1/pairs', 'POST', peerToken, enrollmentBody);
   assert.equal(created.status, 201);
+  assert.equal((await f.send('/v1/pairs', 'POST', peerToken, enrollmentBody, '203.0.113.5')).status, 409);
   const { pairId, phoneToken, machineToken } = created.body;
   const path = `/v1/pairs/${pairId}`;
   assert.equal((await f.send(path + '/state')).status, 401);
@@ -195,4 +203,30 @@ test('persistent owner approval survives room expiry and handler restart, binds 
   assert.equal((await f.send(path + '/state', 'GET', machineToken)).status, 404);
   assert.equal((await f.send(path + '/approve', 'POST', phoneToken, {})).status, 404);
   assert.equal(f.db.prepare('SELECT COUNT(*) AS count FROM rendezvous_pairs').get().count, 0);
+});
+
+test('persistent enrollment is disabled by default and designated machine capacity is four durable slots', async t => {
+  const disabled = fixture(Date.now(), 8, '{}');
+  const f = fixture(Date.now(), 8);
+  t.after(() => { f.db.close(); disabled.db.close(); });
+  async function newPair(fixture, ip) {
+    const room = (await fixture.send('/v1/rooms', 'POST', null, {}, ip)).body;
+    const { peerToken } = (await fixture.send(`/v1/rooms/${room.id}/join`, 'POST', room.inviteToken, {}, ip)).body;
+    const proof = await makePairEnrollmentProof(enrollmentKey, enrollmentId, room.id, peerToken);
+    return fixture.send('/v1/pairs', 'POST', peerToken, { roomId: room.id, enrollmentId, proof }, ip);
+  }
+  assert.equal((await newPair(disabled, '203.0.113.10')).status, 403);
+  assert.equal((await disabled.send('/v1/rooms', 'POST', null, {})).status, 201);
+  const approved = [];
+  for (let index = 0; index < 4; index++) {
+    const result = await newPair(f, `203.0.113.${10 + index}`);
+    assert.equal(result.status, 201);
+    const { pairId, phoneToken } = result.body;
+    assert.match(pairId[0], /^[A-D]$/);
+    approved.push(result.body);
+    assert.equal((await f.send(`/v1/pairs/${pairId}/approve`, 'POST', phoneToken, {})).status, 200);
+  }
+  assert.equal((await newPair(f, '203.0.113.20')).status, 503);
+  await f.send(`/v1/pairs/${approved[0].pairId}`, 'DELETE', approved[0].phoneToken);
+  assert.equal((await newPair(f, '203.0.113.21')).status, 201);
 });

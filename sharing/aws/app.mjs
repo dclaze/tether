@@ -1,4 +1,4 @@
-import { App, Stack, CfnOutput, CfnParameter, BootstraplessSynthesizer, Duration, RemovalPolicy, Aws } from 'aws-cdk-lib';
+import { App, Stack, CfnOutput, CfnParameter, BootstraplessSynthesizer, Duration, RemovalPolicy, SecretValue, Aws } from 'aws-cdk-lib';
 import { aws_apigatewayv2 as apigateway, aws_dynamodb as dynamodb,
   aws_events as events, aws_events_targets as targets, aws_iam as iam, aws_lambda as lambda,
   aws_logs as logs, aws_secretsmanager as secrets } from 'aws-cdk-lib';
@@ -20,6 +20,7 @@ function roleArn(stack, name) {
 function resourceArns(stack) {
   return {
     table: `arn:${stack.partition}:dynamodb:${stack.region}:${stack.account}:table/${resourceName}`,
+    pairSecret: `arn:${stack.partition}:secretsmanager:${stack.region}:${stack.account}:secret:${resourceName}-pair-enrollments-??????`,
     secret: `arn:${stack.partition}:secretsmanager:${stack.region}:${stack.account}:secret:${resourceName}-rate-key-??????`,
     logs: `arn:${stack.partition}:logs:${stack.region}:${stack.account}:log-group:/aws/lambda/${resourceName}`,
     service: `arn:${stack.partition}:lambda:${stack.region}:${stack.account}:function:${resourceName}`,
@@ -49,7 +50,7 @@ export function buildStacks(app) {
   permit(execution, ['dynamodb:CreateTable', 'dynamodb:DescribeTable', 'dynamodb:UpdateTable', 'dynamodb:DeleteTable',
     'dynamodb:DescribeTimeToLive', 'dynamodb:UpdateTimeToLive', 'dynamodb:ListTagsOfResource', 'dynamodb:TagResource', 'dynamodb:UntagResource'], [arns.table]);
   permit(execution, ['secretsmanager:CreateSecret', 'secretsmanager:UpdateSecret', 'secretsmanager:DescribeSecret',
-    'secretsmanager:GetSecretValue', 'secretsmanager:DeleteSecret', 'secretsmanager:TagResource', 'secretsmanager:UntagResource'], [arns.secret]);
+    'secretsmanager:GetSecretValue', 'secretsmanager:DeleteSecret', 'secretsmanager:TagResource', 'secretsmanager:UntagResource'], [arns.secret, arns.pairSecret]);
   permit(execution, ['secretsmanager:GetRandomPassword'], ['*']);
   permit(execution, ['logs:CreateLogGroup', 'logs:DeleteLogGroup', 'logs:PutRetentionPolicy', 'logs:DeleteRetentionPolicy',
     'logs:TagResource', 'logs:UntagResource', 'logs:ListTagsForResource', 'logs:TagLogGroup', 'logs:UntagLogGroup', 'logs:ListTagsLogGroup'], [arns.logs, arns.logs + ':*']);
@@ -107,6 +108,10 @@ export function buildStacks(app) {
   table.node.defaultChild.onDemandThroughput = { maxReadRequestUnits: 20, maxWriteRequestUnits: 10 };
   const rateKey = new secrets.Secret(stack, 'RateKey', { secretName: resourceName + '-rate-key',
     generateSecretString: { passwordLength: 48, excludePunctuation: true } });
+  // Starts empty and is populated by the owner through Secrets Manager.
+  // Each authorized machine receives its own unique enrollment key privately.
+  const pairEnrollments = new secrets.Secret(stack, 'PairEnrollments', { secretName: resourceName + '-pair-enrollments',
+    secretStringValue: SecretValue.unsafePlainText('{}') });
   const logGroup = new logs.LogGroup(stack, 'FunctionLogs', { logGroupName: '/aws/lambda/' + resourceName,
     retention: logs.RetentionDays.ONE_DAY, removalPolicy: RemovalPolicy.DESTROY });
   // AWS Lambda Node.js includes SDK v3. Inline the protocol, adapter and
@@ -118,7 +123,7 @@ export function buildStacks(app) {
     functionName: resourceName, role: iam.Role.fromRoleArn(stack, 'ImportedRuntimeRole', roleArn(stack, runtimeRoleName), { mutable: false }),
     runtime: lambda.Runtime.NODEJS_24_X, handler: 'index.handler', code: lambda.Code.fromInline(code), logGroup,
     timeout: Duration.seconds(60), memorySize: 256, reservedConcurrentExecutions: 2,
-    environment: { TETHER_TABLE: table.tableName, TETHER_RATE_KEY: rateKey.secretValue.unsafeUnwrap() }
+    environment: { TETHER_TABLE: table.tableName, TETHER_RATE_KEY: rateKey.secretValue.unsafeUnwrap(), TETHER_PAIR_ENROLLMENTS: pairEnrollments.secretValue.unsafeUnwrap() }
   });
   const integration = new apigateway.CfnIntegration(stack, 'Proxy', { apiId: apiId.valueAsString,
     integrationType: 'AWS_PROXY', integrationUri: service.functionArn, payloadFormatVersion: '2.0' });
