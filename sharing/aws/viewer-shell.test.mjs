@@ -78,15 +78,13 @@ test('single-response viewer renders, strips fragment, rejects agent invite and 
       const url = role => `http://127.0.0.1:${server.address().port}/viewer#invite=${Buffer.from(invite(role)).toString('base64url')}`;
       await page.goto(url('agent'));
       assert.equal(new URL(page.url()).hash, '');
-      assert.equal(await page.locator('#invite').inputValue(), invite('agent'));
-      await page.locator('#name').fill('Synthetic viewer');
-      await page.getByRole('button', { name: 'Join view-only' }).click();
+      assert.equal(await page.locator('#invite').inputValue(), '');
       await page.locator('#error').waitFor({ state: 'visible' });
       assert.equal(relayRequests.length, 0);
       assert.equal(await page.locator('#frame').isVisible(), false);
-      await page.goto('about:blank');
       await page.goto(url('viewer'));
-      assert.equal(new URL(page.url()).hash, '');
+      await page.waitForFunction(() => location.hash === '');
+      assert.equal(relayRequests.length, 0);
       assert.equal(await page.locator('#invite').inputValue(), invite('viewer'));
       await page.locator('#name').fill('Synthetic viewer');
       await page.getByRole('button', { name: 'Join view-only' }).click();
@@ -96,7 +94,7 @@ test('single-response viewer renders, strips fragment, rejects agent invite and 
       assert.equal(await page.locator('#frame').isVisible(), false);
       assert.equal(await page.locator('#controls').isVisible(), false);
       assert.equal(errors.length, 0, errors.join('\n'));
-      assert.deepEqual(localRequests, ['/viewer', '/viewer']);
+      assert.deepEqual(localRequests, ['/viewer']);
     } finally {
       if (browser) await browser.close();
       await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
