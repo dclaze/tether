@@ -31,4 +31,7 @@ test('CDK isolates signaling, limits throughput, schedules cleanup and scopes Gi
   template.resourceCountIs('AWS::IAM::Role', 0);
   template.resourceCountIs('AWS::IAM::Policy', 0);
   template.hasResourceProperties('AWS::Lambda::Function', { Code: { ZipFile: Match.anyValue() } });
+  const [lambda] = Object.values(template.findResources('AWS::Lambda::Function'));
+  assert.match(lambda.Properties.Code.ZipFile, /Join a shared session/);
+  assert.ok(Buffer.byteLength(JSON.stringify(template.toJSON())) < 51_200, 'CloudFormation inline template limit');
 });
