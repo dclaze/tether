@@ -14,6 +14,7 @@ export class AgentPeerBridge {
     this.path = null;
     this.child = null;
     this.pending = null;
+    this.linkPending = null;
     this.events = [];
     this.lastRequest = 0;
     this.processing = Promise.resolve();
@@ -25,6 +26,24 @@ export class AgentPeerBridge {
     if (this.child) throw new Error('Already connecting or connected');
     if (stun && !/^stun:[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/.test(stun)) throw new Error('Invalid STUN server');
     const args = [joinScript, ...(inviteFile ? ['--invite-file', inviteFile] : ['--clipboard']), ...(stun ? [`--stun=${stun}`] : [])];
+    this.launch(args);
+    return this.status();
+  }
+
+  async createLink({ stun } = {}) {
+    if (this.child) throw new Error('Already connecting or connected');
+    if (stun && !/^stun:[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/.test(stun)) throw new Error('Invalid STUN server');
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.child) this.fail(this.child);
+      }, 45000);
+      this.linkPending = { resolve, reject, timer };
+      try { this.launch([joinScript, '--create-link', ...(stun ? [`--stun=${stun}`] : [])]); }
+      catch (error) { clearTimeout(timer); this.linkPending = null; reject(error); }
+    });
+  }
+
+  launch(args) {
     const child = this.start(process.execPath, args, { stdio: ['pipe', 'pipe', 'ignore'], env: process.env });
     this.child = child;
     this.state = 'joining';
@@ -37,14 +56,21 @@ export class AgentPeerBridge {
     child.on('error', () => this.fail(child));
     child.on('close', () => { lines.close(); this.fail(child); });
     child.stdin.on('error', () => this.fail(child));
-    return this.status();
   }
 
   async receive(line, child) {
     if (this.child !== child || line.length > 4096) return;
     const event = JSON.parse(line);
     if (this.state === 'closing' && event.type !== 'closed' && event.type !== 'failed') return;
-    if (event.type === 'joining' || event.type === 'awaiting-owner-approval' || event.type === 'answer-sent') {
+    if (event.type === 'invitation' && this.linkPending) {
+      const url = new URL(event.link);
+      if (url.protocol !== 'https:' || url.search || !url.pathname.endsWith('/connect') || !/^#invite=[A-Za-z0-9_-]+$/.test(url.hash)
+          || !Number.isSafeInteger(event.expiresAt) || event.expiresAt <= Date.now() || event.expiresAt > Date.now() + 125000) throw new Error('Invalid link');
+      const pending = this.linkPending; this.linkPending = null;
+      clearTimeout(pending.timer);
+      this.state = 'awaiting-owner-approval';
+      pending.resolve({ state: this.state, link: event.link, expiresAt: event.expiresAt });
+    } else if (event.type === 'joining' || event.type === 'awaiting-owner-approval' || event.type === 'answer-sent') {
       if (this.state !== 'connected') this.state = event.type;
     } else if (event.type === 'open') {
       this.state = 'connected';
@@ -76,6 +102,11 @@ export class AgentPeerBridge {
     this.child = null;
     this.state = 'closed';
     this.path = null;
+    if (this.linkPending) {
+      clearTimeout(this.linkPending.timer);
+      this.linkPending.reject(new Error('Connection ended before an invitation was created'));
+      this.linkPending = null;
+    }
     if (this.pending) {
       clearTimeout(this.pending.timer);
       this.pending.reject(new Error('Connection ended; action outcome may be unknown'));

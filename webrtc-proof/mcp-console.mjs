@@ -7,7 +7,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const names = {
-  connect: 'tether_connect', status: 'tether_status', view: 'tether_view', tap: 'tether_tap', scroll: 'tether_scroll', navigate: 'tether_navigate', type_text: 'tether_type_text', key: 'tether_key',
+  connect: 'tether_connect', connect_link: 'tether_connect_link', status: 'tether_status', view: 'tether_view', tap: 'tether_tap', scroll: 'tether_scroll', navigate: 'tether_navigate', type_text: 'tether_type_text', key: 'tether_key',
   present_openui: 'tether_present_openui', present_decision: 'tether_present_decision', view_canvas: 'tether_view_canvas', jolt_message: 'tether_jolt_message', jolt_react: 'tether_jolt_react', jolt_sound: 'tether_jolt_sound', show_jolt: 'tether_show_jolt', jolt_status: 'tether_jolt_status', close_openui: 'tether_close_openui', show_home: 'tether_show_home', events: 'tether_events', disconnect: 'tether_disconnect'
 };
 const client = new Client({ name: 'tether-local-console', version: '1' });

@@ -306,7 +306,7 @@ public final class MainActivity extends Activity {
             updateMode();
         }
         if (state == null) root.post(() -> TetherUpdates.checkQuietly(this));
-        if (state == null && !Settings.canDrawOverlays(this) && !getPreferences(MODE_PRIVATE).getBoolean("joltPromptShown", false)) {
+        if (state == null && !Intent.ACTION_VIEW.equals(getIntent().getAction()) && !Settings.canDrawOverlays(this) && !getPreferences(MODE_PRIVATE).getBoolean("joltPromptShown", false)) {
             getPreferences(MODE_PRIVATE).edit().putBoolean("joltPromptShown", true).apply();
             root.post(this::requestJolt);
         }
@@ -613,6 +613,7 @@ public final class MainActivity extends Activity {
         foreground = true;
         if (agentListener != null) { agent = AgentRendezvous.attach(this, web, agentListener, AgentSessionService.backgroundLifecycle()); agent.onForeground(); }
         if (directViewer != null) directViewer.onForeground();
+        consumeAgentLink();
         refreshJoltState();
         if (joltButton != null) joltButton.setAwake(true);
         if (homeJolt != null) homeJolt.setAwake(hero.getVisibility() == View.VISIBLE);
@@ -630,6 +631,24 @@ public final class MainActivity extends Activity {
             });
         }
     }
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (foreground) consumeAgentLink();
+    }
+
+    private void consumeAgentLink() {
+        Intent incoming = getIntent();
+        if (incoming == null || !Intent.ACTION_VIEW.equals(incoming.getAction())) return;
+        android.net.Uri uri = incoming.getData();
+        // Do not retain the capability in this Activity's Intent, saved state or clipboard.
+        incoming.setData(null);
+        setIntent(new Intent(this, MainActivity.class));
+        if (uri == null || agent == null || !agent.adoptAgentLink(uri.toString())) {
+            Toast.makeText(this, "Invitation expired, invalid, or another agent is active", Toast.LENGTH_LONG).show();
+        }
+    }
+
     @Override protected void onPause() { foreground = false; if (agent != null) agent.detach(this); if (sharing != null) sharing.stop(); if (directViewer != null) directViewer.onBackground(); if (joltButton != null) joltButton.setAwake(false); if (homeJolt != null) homeJolt.setAwake(false); super.onPause(); }
     private void startJolt() { startForegroundService(new Intent(this, JoltService.class)); }
     private void setJoltActive(boolean active) {
