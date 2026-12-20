@@ -1,0 +1,31 @@
+import { createServer } from 'node:https';
+import { Readable } from 'node:stream';
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
+import { createRendezvous } from '../../sharing/rendezvous.mjs';
+
+const db = new DatabaseSync(':memory:');
+db.exec(readFileSync(new URL('../../sharing/rendezvous-schema.sql', import.meta.url), 'utf8'));
+db.prepare("INSERT INTO rendezvous_maintenance (id, completed_at) VALUES ('cleanup', ?)").run(Date.now());
+setInterval(() => db.prepare("UPDATE rendezvous_maintenance SET completed_at = ? WHERE id = 'cleanup'").run(Date.now()), 60000).unref();
+const DB = { prepare(sql) {
+  const statement = db.prepare(sql);
+  return { first: async () => statement.get(), bind: (...values) => ({ first: async () => {
+    try { return statement.get(...values); } catch (error) { process.stderr.write(`fixture database: ${error.message}\n`); throw error; }
+  }, run: async () => {
+    try { return { meta: { changes: Number(statement.run(...values).changes) } }; } catch (error) { process.stderr.write(`fixture database: ${error.message}\n`); throw error; }
+  } }) };
+} };
+const handle = createRendezvous({ db: DB, rateKey: 'f'.repeat(43) });
+const server = createServer({ key: readFileSync(new URL('./app/build/fixture-tls.key', import.meta.url)), cert: readFileSync(new URL('./app/build/generated/fixture-res/raw/tether_fixture_ca.pem', import.meta.url)) }, async (incoming, outgoing) => {
+  if (!incoming.url.startsWith('/teststage/')) return outgoing.writeHead(404).end();
+  const headers = new Headers(incoming.headers);
+  headers.set('CF-Connecting-IP', '203.0.113.8');
+  const response = await handle(new Request(`https://localhost:28765${incoming.url.slice('/teststage'.length)}`, {
+    method: incoming.method, headers, body: ['GET', 'HEAD'].includes(incoming.method) ? undefined : Readable.toWeb(incoming), duplex: 'half'
+  }));
+  const route = incoming.url.replace(/\/v1\/rooms\/[A-Za-z0-9_-]{22}/, '/v1/rooms/:room');
+  process.stdout.write(`${incoming.method} ${route} ${response.status}\n`);
+  outgoing.writeHead(response.status, Object.fromEntries(response.headers)).end(Buffer.from(await response.arrayBuffer()));
+});
+server.listen(28765, '127.0.0.1', () => process.stdout.write('fixture ready\n'));
