@@ -170,16 +170,19 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
     }
 
     public void testExternalMcpControlsBrowser() throws Exception {
-        if (!ORIGIN.equals(BuildConfig.AGENT_SIGNALING_ORIGIN)) return;
+        if (!BuildConfig.SHARE_RELAY_FIXTURE || BuildConfig.AGENT_SIGNALING_ORIGIN.isEmpty()) return;
         SSLSocketFactory previous = HttpsURLConnection.getDefaultSSLSocketFactory();
         Context app = getInstrumentation().getTargetContext();
         java.io.File invite = new java.io.File(app.getFilesDir(), "mcp-fixture-invitation.json");
         java.io.File pending = new java.io.File(app.getFilesDir(), "mcp-fixture-invitation.tmp");
         java.io.File ready = new java.io.File(app.getFilesDir(), "mcp-fixture-ready");
+        java.io.File joltReady = new java.io.File(app.getFilesDir(), "mcp-fixture-jolt-ready");
+        java.io.File cardReady = new java.io.File(app.getFilesDir(), "mcp-fixture-card-ready");
         java.io.File complete = new java.io.File(app.getFilesDir(), "mcp-fixture-complete");
-        invite.delete(); pending.delete(); ready.delete(); complete.delete();
+        java.io.File done = new java.io.File(app.getFilesDir(), "mcp-fixture-done");
+        invite.delete(); pending.delete(); ready.delete(); joltReady.delete(); cardReady.delete(); complete.delete(); done.delete();
         try {
-            trustFixtureCertificate();
+            if (ORIGIN.equals(BuildConfig.AGENT_SIGNALING_ORIGIN)) trustFixtureCertificate();
             app.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
                 .putBoolean("joltPromptShown", true).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
             MainActivity activity = getActivity();
@@ -198,7 +201,8 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
                 output.write(clipboard.getPrimaryClip().getItemAt(0).getText().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
             }
             assertTrue("Invitation must be published atomically", pending.renameTo(invite));
-            click("Allow");
+            click("Session control");
+            click("Grant session");
             waitForAgentConnected(activity);
             Field browserField = MainActivity.class.getDeclaredField("web");
             browserField.setAccessible(true);
@@ -217,51 +221,34 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             for (int attempt = 0; attempt < 80 && !evaluate(browser, "document.body?.innerText").contains("Test control"); attempt++) SystemClock.sleep(100);
             assertTrue("Fixture page must render", evaluate(browser, "document.body.innerText").contains("Test control"));
             assertTrue(ready.createNewFile());
-            click("Allow once");
-            SystemClock.sleep(500);
-            click("Allow once");
-            for (int attempt = 0; attempt < 50 && !evaluate(browser, "document.title").contains("tapped"); attempt++) SystemClock.sleep(100);
-            assertTrue("MCP tap must activate the page", evaluate(browser, "document.title").contains("tapped"));
-            SystemClock.sleep(500);
-            click("Allow once");
-            SystemClock.sleep(500);
-            click("Allow once");
-            java.util.concurrent.atomic.AtomicInteger scrollPosition = new java.util.concurrent.atomic.AtomicInteger();
-            for (int attempt = 0; attempt < 50 && scrollPosition.get() == 0; attempt++) {
-                instrumentation.runOnMainSync(() -> scrollPosition.set(browser.getScrollY()));
-                if (scrollPosition.get() == 0) SystemClock.sleep(100);
+            Field messageField = MainActivity.class.getDeclaredField("agentMessage"); messageField.setAccessible(true);
+            android.widget.TextView message = (android.widget.TextView) messageField.get(activity);
+            for (int attempt = 0; attempt < 100 && !message.getText().toString().contains("MCP Jolt fixture"); attempt++) SystemClock.sleep(100);
+            assertTrue("Agent-authored Jolt message rendered", message.getText().toString().contains("MCP Jolt fixture"));
+            click("Reply");
+            setDialogText("My fixture reply");
+            click("Send reply");
+            instrumentation.getUiAutomation().executeShellCommand("appops set " + app.getPackageName() + " SYSTEM_ALERT_WINDOW allow").close();
+            click("Agent full"); click("Jolt settings"); click("Allow restore");
+            // Exercise the actual overlay service attachment and owner dismissal lifecycle.
+            instrumentation.runOnMainSync(() -> activity.startForegroundService(new android.content.Intent(activity, JoltService.class)));
+            waitForFloating(activity, true);
+            instrumentation.runOnMainSync(() -> activity.stopService(new android.content.Intent(activity, JoltService.class)));
+            waitForFloating(activity, false);
+            assertTrue(joltReady.createNewFile());
+            waitForFloating(activity, true);
+            for (int attempt = 0; attempt < 100 && !evaluate(browser, "document.title").contains("tapped"); attempt++) SystemClock.sleep(100);
+            assertTrue("Preapproved MCP tap activates page", evaluate(browser, "document.title").contains("tapped"));
+            for (int attempt = 0; attempt < 100; attempt++) {
+                if (evaluate(browser, "document.title").contains("navigated")) break;
+                SystemClock.sleep(100);
             }
-            assertTrue("MCP scroll must move the page", scrollPosition.get() > 0);
-            SystemClock.sleep(500);
-            click("Allow once");
-            for (int attempt = 0; attempt < 50 && !evaluate(browser, "document.title").contains("navigated"); attempt++) SystemClock.sleep(100);
-            assertTrue("MCP navigation must load the target", evaluate(browser, "document.title").contains("navigated"));
-            SystemClock.sleep(500);
-            click("Allow once");
-            SystemClock.sleep(500);
-            click("Allow once");
-            for (int attempt = 0; attempt < 50 && !evaluate(browser, "document.activeElement?.id").contains("query"); attempt++) SystemClock.sleep(100);
-            assertTrue("MCP tap must focus the text field", evaluate(browser, "document.activeElement?.id").contains("query"));
-            SystemClock.sleep(500);
-            click("Allow once");
-            SystemClock.sleep(500);
-            click("Allow once");
-            for (int attempt = 0; attempt < 50 && !evaluate(browser, "document.getElementById('query').value").contains("hello tether"); attempt++) SystemClock.sleep(100);
-            assertTrue("MCP text entry must reach the field", evaluate(browser, "document.getElementById('query').value").contains("hello tether"));
-            SystemClock.sleep(500);
-            click("Allow once");
-            SystemClock.sleep(500);
-            click("Allow once");
-            for (int attempt = 0; attempt < 50 && !evaluate(browser, "document.getElementById('query').value").equals("\"hello tethe\""); attempt++) SystemClock.sleep(100);
-            assertEquals("MCP Backspace must edit the field", "\"hello tethe\"", evaluate(browser, "document.getElementById('query').value"));
-            SystemClock.sleep(500);
-            click("Allow once");
-            SystemClock.sleep(500);
-            click("Allow once");
+            assertTrue("Preapproved MCP navigation must load target", evaluate(browser, "document.title").contains("navigated"));
+            for (int attempt = 0; attempt < 100 && !evaluate(browser, "document.getElementById('query')?.value").equals("\"hello tethe\""); attempt++) SystemClock.sleep(100);
+            assertEquals("Preapproved text and Backspace reached field", "\"hello tethe\"", evaluate(browser, "document.getElementById('query').value"));
+            click("Allow once"); // Enter still needs review.
             for (int attempt = 0; attempt < 50 && !evaluate(browser, "document.title").contains("submitted"); attempt++) SystemClock.sleep(100);
-            assertTrue("MCP Enter must submit the form", evaluate(browser, "document.title").contains("submitted"));
-            SystemClock.sleep(500);
-            click("Allow once");
+            assertTrue("MCP Enter submits the synthetic form", evaluate(browser, "document.title").contains("submitted"));
             Field rendererField = MainActivity.class.getDeclaredField("interactiveRenderer");
             rendererField.setAccessible(true);
             TetherOpenUI renderer = null;
@@ -280,12 +267,69 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             instrumentation.runOnMainSync(() -> view.set((WebView) rendered.getView()));
             for (int attempt = 0; attempt < 80 && !evaluate(view.get(), "document.body?.innerText").contains("MCP fixture"); attempt++) SystemClock.sleep(100);
             assertTrue("MCP OpenUI must render", evaluate(view.get(), "document.body.innerText").contains("MCP fixture"));
+            assertTrue(cardReady.createNewFile());
+            WebView decision = null;
+            for (int attempt = 0; attempt < 100; attempt++) {
+                TetherOpenUI next = (TetherOpenUI) rendererField.get(activity);
+                if (next != null && next != renderer) {
+                    AtomicReference<WebView> nextView = new AtomicReference<>();
+                    instrumentation.runOnMainSync(() -> nextView.set((WebView) next.getView()));
+                    if (evaluate(nextView.get(), "document.body?.innerText").contains("Choose fixture")) { decision = nextView.get(); break; }
+                }
+                SystemClock.sleep(100);
+            }
+            assertNotNull("Decision card visibly rendered", decision);
+            JSONObject bounds = new JSONObject(evaluate(decision, "(()=>{const b=[...document.querySelectorAll('button')].find(e=>e.innerText==='Option B');if(!b)return {};const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,width:innerWidth}})()"));
+            int[] location = new int[2], size = new int[2]; WebView selected = decision;
+            instrumentation.runOnMainSync(() -> { selected.getLocationOnScreen(location); size[0] = selected.getWidth(); });
+            double scale = size[0] / bounds.getDouble("width");
+            float tapX = location[0] + (float)(bounds.getDouble("x") * scale), tapY = location[1] + (float)(bounds.getDouble("y") * scale);
+            long time = SystemClock.uptimeMillis();
+            MotionEvent touchDown = MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN, tapX, tapY, 0);
+            MotionEvent touchUp = MotionEvent.obtain(time, time + 60, MotionEvent.ACTION_UP, tapX, tapY, 0);
+            touchDown.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN); touchUp.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+            instrumentation.sendPointerSync(touchDown); SystemClock.sleep(60); instrumentation.sendPointerSync(touchUp);
+            touchDown.recycle(); touchUp.recycle();
+            for (int attempt = 0; attempt < 60 && rendererField.get(activity) != null; attempt++) SystemClock.sleep(100);
+            assertNull("Decision button must close its card without another approval", rendererField.get(activity));
             assertTrue(complete.createNewFile());
-            SystemClock.sleep(1500);
+            for (int attempt = 0; attempt < 300 && !done.exists(); attempt++) SystemClock.sleep(100);
+            assertTrue("MCP client confirmed same-session choice and cleanup", done.exists());
         } finally {
             HttpsURLConnection.setDefaultSSLSocketFactory(previous);
-            invite.delete(); pending.delete(); ready.delete(); complete.delete();
+            app.stopService(new android.content.Intent(app, JoltService.class));
+            invite.delete(); pending.delete(); ready.delete(); joltReady.delete(); cardReady.delete(); complete.delete(); done.delete();
         }
+    }
+
+    private void waitForFloating(MainActivity activity, boolean expected) throws Exception {
+        Field field = MainActivity.class.getDeclaredField("joltActive"); field.setAccessible(true);
+        for (int i = 0; i < 100; i++) { if (field.getBoolean(activity) == expected) return; SystemClock.sleep(100); }
+        fail("Floating Jolt did not become " + expected);
+    }
+    private void injectTap(long down, int action, float x, float y) {
+        MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0);
+        event.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+        try { getInstrumentation().getUiAutomation().injectInputEvent(event, true); } finally { event.recycle(); }
+        SystemClock.sleep(60);
+    }
+    private void setDialogText(String value) throws Exception {
+        for (int i = 0; i < 80; i++) {
+            AccessibilityNodeInfo root = getInstrumentation().getUiAutomation().getRootInActiveWindow();
+            AccessibilityNodeInfo edit = findEditable(root);
+            if (edit != null) {
+                android.os.Bundle args = new android.os.Bundle(); args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value);
+                if (edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return;
+            }
+            SystemClock.sleep(100);
+        }
+        fail("Reply input not found");
+    }
+    private static AccessibilityNodeInfo findEditable(AccessibilityNodeInfo node) {
+        if (node == null) return null;
+        if (node.isEditable()) return node;
+        for (int i=0; i<node.getChildCount(); i++) { AccessibilityNodeInfo found = findEditable(node.getChild(i)); if (found != null) return found; }
+        return null;
     }
 
     private void trustFixtureCertificate() throws Exception {
@@ -329,7 +373,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
     private void waitForAgentConnected(MainActivity activity) throws Exception {
         for (int attempt = 0; attempt < 320; attempt++) {
             AtomicReference<Button> button = new AtomicReference<>();
-            getInstrumentation().runOnMainSync(() -> button.set(findButton(activity.getWindow().getDecorView(), "Agent on")));
+            getInstrumentation().runOnMainSync(() -> { Button active = findButton(activity.getWindow().getDecorView(), "Agent full"); button.set(active == null ? findButton(activity.getWindow().getDecorView(), "Agent on") : active); });
             if (button.get() != null) return;
             SystemClock.sleep(100);
         }

@@ -44,6 +44,8 @@ import org.json.JSONObject;
 public final class MainActivity extends Activity {
     private WebView web;
     private EditText address;
+    private LinearLayout browserToolbar;
+    private Button browserBack;
     private ProgressBar progress;
     private boolean awaitingOverlayPermission;
     private boolean awaitingAppInfo;
@@ -55,8 +57,11 @@ public final class MainActivity extends Activity {
     private Button homeAction;
     private Button connectAgent;
     private Button agentStatus;
+    private TextView agentMessage;
+    private LinearLayout agentMessageRow;
     private AgentRendezvous agent;
     private String agentState = "stopped";
+    private long agentSessionEpoch;
     private Button checkUpdates;
     private boolean foreground;
     private boolean joltActive;
@@ -95,10 +100,12 @@ public final class MainActivity extends Activity {
             return insets;
         });
         LinearLayout toolbar = new LinearLayout(this);
+        browserToolbar = toolbar;
         toolbar.setPadding(dp(10), dp(8), dp(10), dp(8));
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
         toolbar.setBackgroundColor(Color.rgb(91, 56, 111));
         Button back = new Button(this);
+        browserBack = back;
         back.setText("‹"); back.setTextSize(25); back.setTextColor(Color.WHITE); back.setAllCaps(false); back.setPadding(0,0,0,0);
         back.setBackground(rounded(Color.rgb(117, 76, 136), 14)); back.setContentDescription("Back");
         back.setOnClickListener(v -> goBack());
@@ -123,6 +130,24 @@ public final class MainActivity extends Activity {
         joltButton.setOnClickListener(v -> requestJolt());
         toolbar.addView(joltButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
         root.addView(toolbar);
+        agentMessageRow = new LinearLayout(this);
+        agentMessageRow.setOrientation(LinearLayout.VERTICAL);
+        agentMessageRow.setBackgroundColor(Color.rgb(249, 241, 252));
+        agentMessageRow.setVisibility(View.GONE);
+        agentMessage = new TextView(this);
+        agentMessage.setTextColor(Color.rgb(66, 39, 83));
+        agentMessage.setTextSize(16);
+        agentMessage.setPadding(dp(16), dp(8), dp(16), dp(8));
+        agentMessage.setBackgroundColor(Color.rgb(249, 241, 252));
+        agentMessageRow.addView(agentMessage);
+        LinearLayout replyActions = new LinearLayout(this);
+        replyActions.setGravity(Gravity.END);
+        Button replyToJolt = new Button(this); replyToJolt.setText("Reply"); replyToJolt.setAllCaps(false);
+        replyToJolt.setOnClickListener(v -> replyToJolt()); replyActions.addView(replyToJolt);
+        Button dismissMessage = new Button(this); dismissMessage.setText("Dismiss message"); dismissMessage.setAllCaps(false);
+        dismissMessage.setOnClickListener(v -> clearAgentMessage()); replyActions.addView(dismissMessage);
+        agentMessageRow.addView(replyActions);
+        root.addView(agentMessageRow);
         LinearLayout sharingBar = new LinearLayout(this);
         sharingBar.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         sharingBar.setPadding(dp(8), 0, dp(8), 0);
@@ -226,27 +251,98 @@ public final class MainActivity extends Activity {
         agent = new AgentRendezvous(this, web, new AgentRendezvous.Listener() {
             @Override public void onState(String state) {
                 agentState = state;
-                agentStatus.setText(state.startsWith("connected:") ? "Agent on" : "Agent");
+                agentStatus.setText(state.endsWith(":session") ? "Agent full" : state.startsWith("connected:") ? "Agent on" : "Agent");
+                if ("stopped".equals(state) || "failed".equals(state)) {
+                    agentSessionEpoch++;
+                    clearAgentMessage();
+                    closeInteractiveContent();
+                }
                 if ("approval-pending".equals(state) && !foreground) JoltOverlayControl.showPrompt(MainActivity.this, JoltPrompt.CONNECTION_REVIEW);
                 if ("failed".equals(state) && foreground) Toast.makeText(MainActivity.this, "Agent connection failed", Toast.LENGTH_SHORT).show();
             }
             @Override public void onInviteReady() { if (foreground) showAgentMenu(); }
-            @Override public boolean onOpenUi(String source) {
+            @Override public View canvas() { return root; }
+            @Override public boolean browserVisible() { return interactiveSurface == null; }
+            @Override public boolean onCanvasAction(String type, String message) { return canvasAction(type, message); }
+            @Override public JSONObject onCanvasState() {
+                try { return new JSONObject().put("floating", joltActive).put("canRestore", Settings.canDrawOverlays(MainActivity.this) && getPreferences(MODE_PRIVATE).getBoolean("agentRestoreJolt", false)); }
+                catch (org.json.JSONException ignored) { return new JSONObject(); }
+            }
+            @Override public boolean onDecision(String source, org.json.JSONArray options) {
+                long epoch = agentSessionEpoch;
+                java.util.Set<String> choices = new java.util.HashSet<>();
+                for (int i = 0; i < options.length(); i++) choices.add(options.optString(i));
                 return showInteractiveContent(source, suggestion -> {
-                    if (!agent.sendSuggestion(suggestion)) Toast.makeText(MainActivity.this, "Agent is no longer connected", Toast.LENGTH_SHORT).show();
+                    if (epoch != agentSessionEpoch || !agent.sendSuggestion(suggestion)) Toast.makeText(MainActivity.this, "Agent is no longer connected", Toast.LENGTH_SHORT).show();
+                    else closeInteractiveContent();
+                }, choices);
+            }
+            @Override public boolean onOpenUi(String source) {
+                long epoch = agentSessionEpoch;
+                return showInteractiveContent(source, suggestion -> {
+                    if (epoch != agentSessionEpoch || !agent.sendSuggestion(suggestion)) Toast.makeText(MainActivity.this, "Agent is no longer connected", Toast.LENGTH_SHORT).show();
                 });
             }
         });
         setContentView(root);
         IntentFilter stateFilter = new IntentFilter(JoltService.STATE_CHANGED);
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(joltState, stateFilter, "chat.dclaze.tether.browser.INTERNAL_STATE", null, Context.RECEIVER_NOT_EXPORTED);
-        else registerReceiver(joltState, stateFilter, "chat.dclaze.tether.browser.INTERNAL_STATE", null);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(joltState, stateFilter, getPackageName() + ".INTERNAL_STATE", null, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(joltState, stateFilter, getPackageName() + ".INTERNAL_STATE", null);
         if (state == null || web.restoreState(state) == null) showHome();
         if (state == null) root.post(() -> TetherUpdates.checkQuietly(this));
         if (state == null && !Settings.canDrawOverlays(this) && !getPreferences(MODE_PRIVATE).getBoolean("joltPromptShown", false)) {
             getPreferences(MODE_PRIVATE).edit().putBoolean("joltPromptShown", true).apply();
             root.post(this::requestJolt);
         }
+    }
+
+    private boolean canvasAction(String type, String message) {
+        if (!foreground || isFinishing() || isDestroyed()) return false;
+        switch (type) {
+            case "jolt_message":
+                agentMessage.setText("Jolt · " + message);
+                agentMessage.setContentDescription("Jolt message. " + message);
+                agentMessageRow.setVisibility(View.VISIBLE);
+                // Fall through to the visible companion reaction.
+            case "jolt_react":
+                joltButton.react();
+                if (hero.isShown()) homeJolt.react();
+                if (joltActive) JoltOverlayControl.react(this);
+                return true;
+            case "jolt_sound":
+                boolean enabled = getPreferences(MODE_PRIVATE).getBoolean("joltSoundEnabled", true);
+                boolean played = joltSound.play(JoltSound.Cue.ATTENTION, enabled);
+                if (played) { joltButton.react(); if (hero.isShown()) homeJolt.react(); if (joltActive) JoltOverlayControl.react(this); }
+                return played;
+            case "show_jolt":
+                if (!Settings.canDrawOverlays(this) || !getPreferences(MODE_PRIVATE).getBoolean("agentRestoreJolt", false)) return false;
+                try { if (!joltActive) startJolt(); else refreshJoltState(); return true; } catch (RuntimeException unavailable) { return false; }
+            case "close_openui": closeInteractiveContent(); return true;
+            case "show_home": closeInteractiveContent(); showHome(); return true;
+            default: return false;
+        }
+    }
+
+    private void clearAgentMessage() { if (agentMessage != null) { agentMessage.setText(""); agentMessageRow.setVisibility(View.GONE); } }
+
+    private void replyToJolt() {
+        long epoch = agentSessionEpoch;
+        EditText reply = new EditText(this);
+        reply.setHint("Your message");
+        reply.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(1000)});
+        new AlertDialog.Builder(this).setTitle("Reply to Jolt").setView(reply)
+            .setNegativeButton("Cancel", null).setPositiveButton("Send reply", (dialog, which) -> {
+                String text = reply.getText().toString().trim();
+                if (!text.isEmpty() && (epoch != agentSessionEpoch || !agent.sendSuggestion(text))) Toast.makeText(this, "Agent is no longer connected", Toast.LENGTH_SHORT).show();
+            }).show();
+    }
+
+    private void agentJoltSettings() {
+        boolean enabled = getPreferences(MODE_PRIVATE).getBoolean("agentRestoreJolt", false);
+        new AlertDialog.Builder(this).setTitle("Floating Jolt permission")
+            .setMessage("Allow a connected agent to restore Jolt after you dismiss it? Android's display-over-other-apps permission must already be enabled. This setting is " + (enabled ? "on." : "off."))
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton(enabled ? "Disable restore" : "Allow restore", (dialog, which) -> getPreferences(MODE_PRIVATE).edit().putBoolean("agentRestoreJolt", !enabled).apply()).show();
     }
 
     private void showHome() {
@@ -284,7 +380,8 @@ public final class MainActivity extends Activity {
         }
         if (!"stopped".equals(agentState) && !"failed".equals(agentState)) {
             new AlertDialog.Builder(this).setTitle("Agent connection")
-                .setMessage(agentState.startsWith("connected:") ? "Agent connected. Leaving Tether disconnects it." : "Waiting for the agent. You will be asked to approve the connection.")
+                .setMessage(agentState.endsWith(":session") ? "Session control granted for up to 10 minutes. Leaving Tether disconnects it." : agentState.startsWith("connected:") ? "Agent connected. Leaving Tether disconnects it." : "Waiting for the agent. You will be asked to approve the connection.")
+                .setNeutralButton("Jolt settings", (dialog, which) -> new Handler(Looper.getMainLooper()).post(this::agentJoltSettings))
                 .setNegativeButton("Keep", null).setPositiveButton("Disconnect", (dialog, which) -> agent.stop()).show();
             return;
         }
@@ -312,25 +409,34 @@ public final class MainActivity extends Activity {
         homeJolt.setAwake(visible);
     }
     boolean showInteractiveContent(String source, java.util.function.Consumer<String> onSuggestion) {
+        return showInteractiveContent(source, onSuggestion, null);
+    }
+    private boolean showInteractiveContent(String source, java.util.function.Consumer<String> onSuggestion, java.util.Set<String> decisionChoices) {
         if (!foreground || isFinishing() || isDestroyed()) return false;
         closeInteractiveContent();
         try {
-            interactiveRenderer = new TetherOpenUI(this, suggestion -> new AlertDialog.Builder(this)
-                .setTitle("Send this suggestion?")
-                .setMessage(suggestion)
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Send", (dialog, which) -> onSuggestion.accept(suggestion))
-                .show());
+            interactiveRenderer = new TetherOpenUI(this, suggestion -> {
+                if (decisionChoices != null) {
+                    if (decisionChoices.contains(suggestion)) onSuggestion.accept(suggestion);
+                    return;
+                }
+                new AlertDialog.Builder(this).setTitle("Send this suggestion?").setMessage(suggestion)
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Send", (dialog, which) -> onSuggestion.accept(suggestion)).show();
+            });
             interactiveSurface = new LinearLayout(this);
             interactiveSurface.setOrientation(LinearLayout.VERTICAL);
             interactiveSurface.setBackgroundColor(Color.WHITE);
             Button close = new Button(this);
-            close.setText("Close"); close.setAllCaps(false);
+            close.setText(decisionChoices == null ? "Close" : "Close decision card"); close.setAllCaps(false);
             close.setOnClickListener(view -> closeInteractiveContent());
             interactiveSurface.addView(close);
             interactiveSurface.addView(interactiveRenderer.getView(), new LinearLayout.LayoutParams(-1, 0, 1));
             browserSurface.addView(interactiveSurface, new FrameLayout.LayoutParams(-1, -1));
             setHomeControlsVisible(false);
+            browserBack.setVisibility(View.GONE);
+            address.setVisibility(View.GONE);
+            browserToolbar.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
             interactiveRenderer.render(source, false);
             return true;
         } catch (UnsupportedOperationException | IllegalArgumentException error) {
@@ -349,6 +455,9 @@ public final class MainActivity extends Activity {
         }
         if (interactiveSurface != null) { browserSurface.removeView(interactiveSurface); interactiveSurface = null; }
         if (hadInteractiveContent && !isFinishing() && !isDestroyed()) {
+            browserBack.setVisibility(View.VISIBLE);
+            address.setVisibility(View.VISIBLE);
+            browserToolbar.setGravity(Gravity.CENTER_VERTICAL);
             String url = web.getUrl();
             setHomeControlsVisible(url != null && url.startsWith("https://tether.invalid/"));
         }

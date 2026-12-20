@@ -24,6 +24,7 @@ public final class JoltOverlayControl {
         if (prompt == null) throw new IllegalArgumentException("prompt must not be null");
         send(context, JoltPresentationCommand.SHOW_PROMPT, prompt.code);
     }
+    public static void react(Context context) { send(context, JoltPresentationCommand.REACT, 0); }
     public static void clearPrompt(Context context) { send(context, JoltPresentationCommand.CLEAR_PROMPT, 0); }
 
     private static void send(Context context, int operation, int value) {

@@ -42,7 +42,7 @@ async function main() {
     const invitation = join(directory, 'invite.json');
     await writeFile(invitation, copied, { mode: 0o600 });
     consoleProcess = spawn(process.execPath, [fileURLToPath(new URL('./mcp-console.mjs', import.meta.url))], { stdio: ['pipe', 'pipe', 'pipe'], env: {
-      ...process.env, NODE_EXTRA_CA_CERTS: certificate, NODE_OPTIONS: '--dns-result-order=ipv4first', CHROMIUM_PATH: process.env.CHROMIUM_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+      ...process.env, ...(!process.env.TETHER_HOSTED_FIXTURE ? { NODE_EXTRA_CA_CERTS: certificate } : {}), NODE_OPTIONS: '--dns-result-order=ipv4first', CHROMIUM_PATH: process.env.CHROMIUM_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
     } });
     const events = [];
     createInterface({ input: consoleProcess.stdout }).on('line', line => events.push(JSON.parse(line)));
@@ -62,8 +62,21 @@ async function main() {
       if (result.state === 'closed') throw new Error('MCP peer disconnected during pairing');
       return result.state === 'connected' ? result : null;
     });
-    assert.equal(status.path, 'direct');
+    assert.equal(status.path, 'direct'); process.stdout.write('Direct authenticated fixture connected.\n');
     await waitFor(() => privateFile('mcp-fixture-ready'));
+    assert.equal((await call('show_jolt')).data.allowed, false, 'Restore must default off');
+    assert.equal((await call('jolt_message', { text: 'MCP Jolt fixture' })).data.allowed, true);
+    await waitFor(async () => (await call('events')).data.events.some(event => event.text === 'My fixture reply'));
+    process.stdout.write('Jolt message and reply received.\n');
+    await waitFor(() => privateFile('mcp-fixture-jolt-ready'));
+    const dismissed = await waitFor(async () => { const status = (await call('jolt_status')).data; return status.allowed ? status : null; });
+    assert.equal(dismissed.floating, false, 'Fixture owner dismissed the overlay');
+    assert.equal((await call('show_jolt')).data.allowed, true, 'Owner-enabled overlay restore failed');
+    await waitFor(async () => (await call('jolt_status')).data.floating);
+    assert.equal((await call('jolt_react')).data.allowed, true);
+    const sound = await call('jolt_sound'); assert.equal(typeof sound.data.allowed, 'boolean');
+    process.stdout.write('Owner-enabled floating Jolt restored.\n');
+    const canvas = await call('view_canvas'); assert.equal(canvas.data.allowed, true); assert.ok((await readFile(canvas.imagePath)).length > 100);
     const view = await call('view');
     assert.equal(view.data?.allowed, true, 'MCP screenshot was not approved');
     assert.ok((await readFile(view.imagePath)).length > 100);
@@ -94,12 +107,21 @@ async function main() {
     assert.equal(enter.data?.allowed, true, 'MCP Enter was not approved');
     const presentation = await call('present_openui', { source: 'root = Card([text])\ntext = TextContent("MCP fixture")' });
     assert.equal(presentation.data?.allowed, true, 'MCP OpenUI was not approved');
+    process.stdout.write('Browser controls and OpenUI dispatched.\n');
+    await waitFor(() => privateFile('mcp-fixture-card-ready'));
+    assert.equal((await call('view_canvas')).data.allowed, true);
+    assert.equal((await call('present_decision', { title: 'Choose fixture', options: ['Option A', 'Option B'] })).data.allowed, true);
+    await waitFor(async () => (await call('events')).data.events.some(event => event.text === 'Option B'));
+    process.stdout.write('Decision choice returned to connected agent.\n');
     await waitFor(() => privateFile('mcp-fixture-complete'));
+    assert.equal((await call('close_openui')).data.allowed, true);
+    assert.equal((await call('show_home')).data.allowed, true);
     await call('disconnect');
     await call('stop');
     await waitFor(() => consoleProcess.exitCode !== null, 5000);
     await assert.rejects(stat(view.imagePath), { code: 'ENOENT' });
-    process.stdout.write('Android MCP fixture passed: direct view, tap, scroll, navigation, text entry, keys and OpenUI.\n');
+    await exec(adb, ['-s', serial, 'shell', 'run-as', application, 'touch', 'files/mcp-fixture-done']);
+    process.stdout.write('Android MCP fixture passed: session grant, Jolt message/reply/restore, canvas, browser actions, OpenUI and decision choice.\n');
   } finally {
     if (consoleProcess && consoleProcess.exitCode === null) consoleProcess.kill();
     await rm(directory, { recursive: true, force: true });

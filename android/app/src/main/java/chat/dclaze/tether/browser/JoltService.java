@@ -55,6 +55,9 @@ public final class JoltService extends Service implements SensorEventListener {
             case JoltPresentationCommand.SHOW_PROMPT:
                 showBubble(command.prompt);
                 break;
+            case JoltPresentationCommand.REACT:
+                jolt.react();
+                break;
             case JoltPresentationCommand.CLEAR_PROMPT:
                 clearBubble();
                 break;
@@ -108,8 +111,11 @@ public final class JoltService extends Service implements SensorEventListener {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT);
         layout.gravity = Gravity.TOP | Gravity.START;
-        layout.x = Math.max(0, getResources().getDisplayMetrics().widthPixels - size - dp(10));
-        layout.y = dp(130);
+        android.content.SharedPreferences placement = getSharedPreferences("joltPlacement", MODE_PRIVATE);
+        int maxX = Math.max(0, getResources().getDisplayMetrics().widthPixels - size);
+        int maxY = Math.max(0, getResources().getDisplayMetrics().heightPixels - size);
+        layout.x = Math.min(maxX, Math.max(0, placement.getInt("x", maxX - dp(10))));
+        layout.y = Math.min(maxY, Math.max(0, placement.getInt("y", dp(130))));
         jolt.setOnClickListener(view -> openBrowser());
         jolt.setOnLongClickListener(view -> { stopSelf(); return true; });
         jolt.setOnTouchListener((view, event) -> handleTouch(event));
@@ -172,8 +178,10 @@ public final class JoltService extends Service implements SensorEventListener {
                 boolean dismiss = dragged && isOverDismissTarget();
                 boolean click = !dragged;
                 boolean longClick = click && SystemClock.uptimeMillis() - downAt > 650;
+                boolean moved = dragged;
                 cancelDrag();
                 if (dismiss) stopSelf();
+                else if (moved) getSharedPreferences("joltPlacement", MODE_PRIVATE).edit().putInt("x", layout.x).putInt("y", layout.y).apply();
                 else if (longClick) jolt.performLongClick();
                 else if (click) jolt.performClick();
                 return true;

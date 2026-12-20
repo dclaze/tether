@@ -48,7 +48,7 @@ test('MCP exposes only implemented phone actions and preserves approval', async 
   const [left, right] = InMemoryTransport.createLinkedPair();
   await server.connect(left); await client.connect(right);
   t.after(async () => { await close(); await client.close(); await server.close(); });
-  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), ['tether_connect', 'tether_disconnect', 'tether_events', 'tether_key', 'tether_navigate', 'tether_present_openui', 'tether_scroll', 'tether_status', 'tether_tap', 'tether_type_text', 'tether_view']);
+  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), ['tether_close_openui', 'tether_connect', 'tether_disconnect', 'tether_events', 'tether_jolt_message', 'tether_jolt_react', 'tether_jolt_sound', 'tether_jolt_status', 'tether_key', 'tether_navigate', 'tether_present_decision', 'tether_present_openui', 'tether_scroll', 'tether_show_home', 'tether_show_jolt', 'tether_status', 'tether_tap', 'tether_type_text', 'tether_view', 'tether_view_canvas']);
   assert.equal((await client.callTool({ name: 'tether_connect', arguments: {} })).structuredContent.state, 'joining');
   assert.equal(calls[0].input.stun, 'stun:stun.l.google.com:19302');
   const view = await client.callTool({ name: 'tether_view', arguments: {} });

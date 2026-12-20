@@ -1,7 +1,7 @@
 package chat.dclaze.tether.browser;
 
 final class JoltPresentationCommand {
-    static final int SET_UPDATING = 1, SHOW_PROMPT = 2, CLEAR_PROMPT = 3;
+    static final int SET_UPDATING = 1, SHOW_PROMPT = 2, CLEAR_PROMPT = 3, REACT = 4;
     final int operation;
     final boolean updating;
     final JoltPrompt prompt;
@@ -20,6 +20,8 @@ final class JoltPresentationCommand {
             case SHOW_PROMPT:
                 JoltPrompt prompt = JoltPrompt.fromCode(value);
                 return prompt == null ? null : new JoltPresentationCommand(operation, false, prompt);
+            case REACT:
+                return value == 0 ? new JoltPresentationCommand(operation, false, null) : null;
             case CLEAR_PROMPT:
                 return value == 0 ? new JoltPresentationCommand(operation, false, null) : null;
             default:

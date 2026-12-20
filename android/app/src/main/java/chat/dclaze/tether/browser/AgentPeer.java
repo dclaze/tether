@@ -37,6 +37,11 @@ public final class AgentPeer {
         void onAnswer(String privateAnswerJson);
         void onState(String state);
         boolean onOpenUi(String source);
+        default boolean onDecision(String source, org.json.JSONArray options) { return false; }
+        default View canvas() { return null; }
+        default boolean browserVisible() { return true; }
+        default boolean onCanvasAction(String type, String message) { return false; }
+        default JSONObject onCanvasState() { return new JSONObject(); }
         default void onHostApproved() { }
         default void onOffer(String privateOfferJson) { }
     }
@@ -52,6 +57,7 @@ public final class AgentPeer {
     private AlertDialog dialog;
     private boolean foreground;
     private boolean connected;
+    private boolean sessionControl;
     private long expires;
     private long generation;
     private long lastRequestAt;
@@ -148,25 +154,43 @@ public final class AgentPeer {
         if (pendingOffer == null || dialog != null || !active(requestGeneration)) return;
         dialog = new AlertDialog.Builder(activity)
             .setTitle("Connect agent?")
-            .setMessage("Allow a temporary direct agent connection? Each request to view or control Tether needs your approval." + (stunServer == null ? "" : " The configured STUN service can see your public IP address."))
+            .setMessage("Allow a temporary direct agent connection? Review each action, or explicitly grant routine Tether control for this session." + (stunServer == null ? "" : " The configured STUN service can see your public IP address."))
             .setNegativeButton("Deny", (ignored, which) -> stop())
-            .setPositiveButton("Allow", (ignored, which) -> {
+            .setNeutralButton("Session control", (ignored, which) -> {
                 dialog = null;
-                if (!active(requestGeneration)) { stop(); return; }
-                JSONObject offer = pendingOffer;
-                pendingOffer = null;
-                if (pendingHost) listener.onHostApproved();
-                startTransport(offer, requestGeneration);
+                handler.post(() -> confirmSessionControl(requestGeneration));
             })
+            .setPositiveButton("Allow", (ignored, which) -> allowConnection(requestGeneration, false))
             .setOnCancelListener(ignored -> stop())
             .create();
         dialog.show();
+    }
+
+    private void confirmSessionControl(long requestGeneration) {
+        if (!active(requestGeneration) || pendingOffer == null) { stop(); return; }
+        dialog = new AlertDialog.Builder(activity).setTitle("Grant Tether session control?")
+            .setMessage("For up to 10 minutes, the agent can see Tether's visible content, present or close content, direct Jolt, navigate, scroll, and enter ordinary text without repeated approval. Ordinary webpage taps are included. Known consequential actions, such as submit or payment controls, and Enter still require review. Leaving Tether or choosing Disconnect ends access.")
+            .setNegativeButton("Cancel", (ignored, which) -> { dialog = null; handler.post(() -> showPendingOffer(requestGeneration)); })
+            .setPositiveButton("Grant session", (ignored, which) -> allowConnection(requestGeneration, true))
+            .setOnCancelListener(ignored -> stop()).create();
+        dialog.show();
+    }
+
+    private void allowConnection(long requestGeneration, boolean grantSession) {
+        dialog = null;
+        if (!active(requestGeneration)) { stop(); return; }
+        sessionControl = grantSession;
+        JSONObject offer = pendingOffer;
+        pendingOffer = null;
+        if (pendingHost) listener.onHostApproved();
+        startTransport(offer, requestGeneration);
     }
 
     public void stop() {
         requireMainThread();
         generation++;
         connected = false;
+        sessionControl = false;
         session = frame = frameUrl = null;
         stunServer = null;
         pendingOffer = null;
@@ -241,7 +265,8 @@ public final class AgentPeer {
                     String path = message.optString("path");
                     if (!"direct".equals(path) && !"relay".equals(path)) path = "unknown";
                     connected = true;
-                    listener.onState("connected:" + path);
+                    listener.onState("connected:" + path + (sessionControl ? ":session" : ""));
+                    if (sessionControl) handler.postDelayed(() -> { if (active(requestGeneration) && sessionControl) stop(); }, 10 * 60_000L);
                     break;
                 case "request":
                     if (connected) requestOperation(message.optString("data"), requestGeneration);
@@ -260,26 +285,43 @@ public final class AgentPeer {
             JSONObject request = new JSONObject(raw);
             String id = request.getString("id");
             String type = request.getString("type");
-            if (!id.matches("[A-Za-z0-9._-]{1,80}") || requestIds.size() >= 256 || !requestIds.add(id)) return;
+            if (!id.matches("[A-Za-z0-9._-]{1,80}") || requestIds.size() >= 1024 || !requestIds.add(id)) return;
             if (dialog != null || SystemClock.elapsedRealtime() - lastRequestAt < 750) { sendResult(id, false, null); return; }
             lastRequestAt = SystemClock.elapsedRealtime();
-            if ("present_openui".equals(type)) {
-                String source = request.getString("source");
-                if (source.isEmpty() || source.getBytes(StandardCharsets.UTF_8).length > 16384) { sendResult(id, false, null); return; }
-                dialog = new AlertDialog.Builder(activity).setTitle("Agent request")
-                    .setMessage("Allow the agent to present a UI in Tether?")
-                    .setNegativeButton("Deny", (ignored, which) -> { dialog = null; sendResult(id, false, null); })
-                    .setPositiveButton("Allow once", (ignored, which) -> {
-                        dialog = null;
-                        if (!active(requestGeneration) || !connected) { sendResult(id, false, null); return; }
-                        try { sendResult(id, listener.onOpenUi(source), null); }
-                        catch (RuntimeException failure) { sendResult(id, false, null); }
-                    })
-                    .setOnCancelListener(ignored -> { dialog = null; sendResult(id, false, null); }).create();
-                dialog.show();
+            if ("present_openui".equals(type) || "present_decision".equals(type) || "view_canvas".equals(type) || "jolt_message".equals(type)
+                    || "jolt_react".equals(type) || "jolt_sound".equals(type) || "show_jolt".equals(type) || "jolt_status".equals(type) || "close_openui".equals(type) || "show_home".equals(type)) {
+                String source = "present_decision".equals(type) ? decisionSource(request) : request.optString("source");
+                String message = request.optString("text");
+                if ("present_decision".equals(type) && source == null) { sendResult(id, false, null); return; }
+                if ("present_openui".equals(type) && (source.isEmpty() || source.getBytes(StandardCharsets.UTF_8).length > 16384)) { sendResult(id, false, null); return; }
+                if ("jolt_message".equals(type) && !validText(message)) { sendResult(id, false, null); return; }
+                String description;
+                switch (type) {
+                    case "present_openui": description = "Allow the agent to present a UI in Tether?"; break;
+                    case "present_decision": description = "Allow the agent to present a decision card in Tether?"; break;
+                    case "view_canvas": description = "Share the visible Tether app canvas?"; break;
+                    case "jolt_message": description = "Allow Jolt to show this agent message?\n\n" + message; break;
+                    case "jolt_react": description = "Allow the agent to make Jolt react?"; break;
+                    case "jolt_sound": description = "Allow Jolt to play an attention sound?"; break;
+                    case "show_jolt": description = "Allow the agent to restore floating Jolt?"; break;
+                    case "jolt_status": description = "Share the current Jolt status?"; break;
+                    case "close_openui": description = "Allow the agent to close presented content?"; break;
+                    default: description = "Allow the agent to open Tether home?";
+                }
+                Runnable operation = () -> {
+                    if (!active(requestGeneration) || !connected || ("view_canvas".equals(type) && !activity.hasWindowFocus())) { sendResult(id, false, null); return; }
+                    try {
+                        if ("view_canvas".equals(type)) captureCanvas(id, requestGeneration);
+                        else if ("present_openui".equals(type)) sendResult(id, listener.onOpenUi(source), null);
+                        else if ("present_decision".equals(type)) sendResult(id, listener.onDecision(source, request.optJSONArray("options")), null);
+                        else if ("jolt_status".equals(type)) sendResult(id, true, listener.onCanvasState());
+                        else sendResult(id, listener.onCanvasAction(type, message), null);
+                    } catch (RuntimeException failure) { sendResult(id, false, null); }
+                };
+                approveOperation(id, description, sessionControl, operation);
                 return;
             }
-            if (!browser.isShown() || browser.getWidth() <= 0 || browser.getHeight() <= 0) { sendResult(id, false, null); return; }
+            if (!listener.browserVisible() || !browser.isShown() || browser.getWidth() <= 0 || browser.getHeight() <= 0) { sendResult(id, false, null); return; }
             String currentUrl = browser.getUrl();
             if (currentUrl == null || (!"view".equals(type) && !"tap".equals(type) && !"scroll".equals(type) && !"navigate".equals(type) && !"type_text".equals(type) && !"key".equals(type))) { sendResult(id, false, null); return; }
             double x = request.optDouble("x", Double.NaN), y = request.optDouble("y", Double.NaN);
@@ -299,22 +341,80 @@ public final class AgentPeer {
             else if ("type_text".equals(type)) description = "Allow the agent to enter this text in the selected field?\n\n" + text;
             else if ("key".equals(type)) description = "Allow the agent to press " + key + " in the selected field?" + ("Enter".equals(key) ? " This may submit a form." : "");
             else description = "Allow the agent to open this address?\n\n" + target;
-            dialog = new AlertDialog.Builder(activity).setTitle("Agent request").setMessage(description)
-                .setNegativeButton("Deny", (ignored, which) -> { dialog = null; sendResult(id, false, null); })
-                .setPositiveButton("Allow once", (ignored, which) -> {
-                    dialog = null;
-                    handler.postDelayed(() -> {
-                        if (!active(requestGeneration) || !connected || !browser.isShown() || !browser.hasWindowFocus() || !currentUrl.equals(browser.getUrl())) { sendResult(id, false, null); return; }
-                        if ("view".equals(type)) capture(id, currentUrl);
-                        else if ("tap".equals(type)) tap(id, x, y);
-                        else if ("scroll".equals(type)) scroll(id, direction);
-                        else if ("type_text".equals(type) || "key".equals(type)) editText(id, type, text, key, expectedFrame, currentUrl, requestGeneration);
-                        else { frame = null; browser.loadUrl(target); sendResult(id, true, null); }
-                    }, 200);
-                })
-                .setOnCancelListener(ignored -> { dialog = null; sendResult(id, false, null); }).create();
-            dialog.show();
+            Runnable operation = () -> {
+                if (!active(requestGeneration) || !connected || !listener.browserVisible() || !browser.isShown() || !browser.hasWindowFocus() || !currentUrl.equals(browser.getUrl())) { sendResult(id, false, null); return; }
+                if ("view".equals(type)) capture(id, currentUrl);
+                else if ("tap".equals(type)) tap(id, x, y);
+                else if ("scroll".equals(type)) scroll(id, direction);
+                else if ("type_text".equals(type) || "key".equals(type)) editText(id, type, text, key, expectedFrame, currentUrl, requestGeneration);
+                else { frame = null; browser.loadUrl(target); sendResult(id, true, null); }
+            };
+            boolean routine = sessionControl && !("key".equals(type) && "Enter".equals(key));
+            if (sessionControl && "tap".equals(type)) {
+                classifyTap(x, y, ordinary -> {
+                    if (!active(requestGeneration) || !connected || !expectedFrame.equals(frame) || !currentUrl.equals(browser.getUrl())) { sendResult(id, false, null); return; }
+                    approveOperation(id, description, ordinary, operation);
+                });
+            } else approveOperation(id, description, routine, operation);
         } catch (Exception invalid) { }
+    }
+
+    private static String decisionSource(JSONObject request) {
+        String title = request.optString("title");
+        org.json.JSONArray options = request.optJSONArray("options");
+        if (!validText(title) || options == null || options.length() < 2 || options.length() > 4) return null;
+        StringBuilder children = new StringBuilder();
+        StringBuilder definitions = new StringBuilder();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (int i = 0; i < options.length(); i++) {
+            Object value = options.opt(i);
+            if (!(value instanceof String) || !validText((String) value) || !seen.add((String) value)) return null;
+            if (i > 0) children.append(',');
+            String label = JSONObject.quote((String) value);
+            children.append("option").append(i);
+            definitions.append("\noption").append(i).append(" = Button(").append(label).append(", @ToAssistant(").append(label).append("))");
+        }
+        return "root = Card([heading, choices])\nheading = TextContent(" + JSONObject.quote(title) + ")\nchoices = Buttons([" + children + "])" + definitions;
+    }
+
+    private void classifyTap(double x, double y, java.util.function.Consumer<Boolean> result) {
+        // Numeric coordinates have already been bounded. Inspect the visible top-level element only.
+        String script = "(()=>{const e=document.elementFromPoint(" + x + "*innerWidth," + y + "*innerHeight);if(!e||e.closest('iframe,object,embed'))return false;"
+            + "const a=e.closest('a,button,input,select,textarea,[role=button],[role=link]')||e;"
+            + "if(a.matches('input[type=file],input[type=submit],input[type=image],button[type=submit],a[download]')||(a.tagName==='BUTTON'&&a.form&&a.type==='submit'))return false;"
+            + "const label=[a.innerText,a.value,a.getAttribute('aria-label'),a.getAttribute('title'),a.getAttribute('href')].join(' ').slice(0,512);"
+            + "return !/\\b(pay|purchase|buy|checkout|order|transfer|send|submit|delete|remove|confirm|authorize|approve|sign|publish|install|download|unsubscribe|cancel subscription|place order)\\b/i.test(label);})()";
+        browser.evaluateJavascript(script, answer -> result.accept("true".equals(answer)));
+    }
+
+    private void approveOperation(String id, String description, boolean preapproved, Runnable operation) {
+        if (preapproved) { operation.run(); return; }
+        dialog = new AlertDialog.Builder(activity).setTitle("Agent request").setMessage(description)
+            .setNegativeButton("Deny", (ignored, which) -> { dialog = null; sendResult(id, false, null); })
+            .setPositiveButton("Allow once", (ignored, which) -> { dialog = null; handler.postDelayed(operation, 200); })
+            .setOnCancelListener(ignored -> { dialog = null; sendResult(id, false, null); }).create();
+        dialog.show();
+    }
+
+    private void captureCanvas(String id, long requestGeneration) {
+        View canvas = listener.canvas();
+        if (canvas == null || !canvas.isShown() || canvas.getWidth() <= 0 || canvas.getHeight() <= 0) { sendResult(id, false, null); return; }
+        int[] position = new int[2]; canvas.getLocationInWindow(position);
+        android.graphics.Rect region = new android.graphics.Rect(position[0], position[1], position[0] + canvas.getWidth(), position[1] + canvas.getHeight());
+        float scale = Math.min(1f, 700f / Math.max(canvas.getWidth(), canvas.getHeight()));
+        Bitmap bitmap = Bitmap.createBitmap(Math.max(1, Math.round(canvas.getWidth() * scale)), Math.max(1, Math.round(canvas.getHeight() * scale)), Bitmap.Config.ARGB_8888);
+        try {
+            android.view.PixelCopy.request(activity.getWindow(), region, bitmap, result -> {
+                try {
+                    if (result != android.view.PixelCopy.SUCCESS || !active(requestGeneration) || !connected || !activity.hasWindowFocus()) { sendResult(id, false, null); return; }
+                    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 42, bytes);
+                    if (bytes.size() > 40000) { sendResult(id, false, null); return; }
+                    sendResult(id, true, new JSONObject().put("image", "data:image/jpeg;base64," + Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP)));
+                } catch (Exception failure) { sendResult(id, false, null); }
+                finally { bitmap.recycle(); }
+            }, handler);
+        } catch (RuntimeException failure) { bitmap.recycle(); sendResult(id, false, null); }
     }
 
     private void capture(String id, String url) {
@@ -358,7 +458,7 @@ public final class AgentPeer {
 
     private void editText(String id, String type, String text, String key, String expectedFrame, String url, long requestGeneration) {
         browser.evaluateJavascript("(()=>{const e=document.activeElement;if(!e||e.disabled||e.readOnly)return false;const tag=e.tagName;const ordinary=tag==='TEXTAREA'||(tag==='INPUT'&&(e.type==='text'||e.type==='search'))||e.isContentEditable;const sensitive=/password|one-time-code|cc-|otp|pin|secret|token|card|cvc|cvv/i.test([e.autocomplete,e.name,e.id,e.getAttribute('aria-label')].join(' '));return ordinary&&!sensitive;})()", answer -> {
-            if (!"true".equals(answer) || !active(requestGeneration) || !connected || !browser.isShown() || !browser.hasWindowFocus() || !browser.hasFocus() || !url.equals(browser.getUrl()) || expectedFrame == null || !expectedFrame.equals(frame) || browser.getWidth() != frameWidth || browser.getHeight() != frameHeight) { sendResult(id, false, null); return; }
+            if (!"true".equals(answer) || !active(requestGeneration) || !connected || !listener.browserVisible() || !browser.isShown() || !browser.hasWindowFocus() || !browser.hasFocus() || !url.equals(browser.getUrl()) || expectedFrame == null || !expectedFrame.equals(frame) || browser.getWidth() != frameWidth || browser.getHeight() != frameHeight) { sendResult(id, false, null); return; }
             android.view.inputmethod.EditorInfo info = new android.view.inputmethod.EditorInfo();
             android.view.inputmethod.InputConnection input = browser.onCreateInputConnection(info);
             int kind = info.inputType & android.text.InputType.TYPE_MASK_CLASS;
