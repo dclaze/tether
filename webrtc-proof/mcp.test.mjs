@@ -97,6 +97,11 @@ test('peer bridge correlates replies, bounds concurrency and closes', async t =>
   child.send({ type: 'message', path: suggestionFile });
   await waitFor(() => bridge.events.length === 1);
   assert.deepEqual(bridge.takeEvents(), [{ type: 'suggestion', text: 'What next?' }]);
+  const choiceFile = join(directory, 'viewer-choice.json');
+  await writeFile(choiceFile, JSON.stringify({ type: 'viewer_choice', source: 'guest', nameSelfReported: true, participantId: 'A'.repeat(22), name: 'Guest', option: 'Option B' }), { mode: 0o600 });
+  child.send({ type: 'message', path: choiceFile });
+  await waitFor(() => bridge.events.length === 1);
+  assert.deepEqual(bridge.takeEvents(), [{ type: 'viewer_choice', source: 'guest', nameSelfReported: true, participantId: 'A'.repeat(22), name: 'Guest', option: 'Option B' }]);
   const closing = bridge.close();
   child.kill();
   await closing;

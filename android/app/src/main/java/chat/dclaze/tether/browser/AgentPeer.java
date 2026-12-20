@@ -47,6 +47,7 @@ public final class AgentPeer {
         default boolean prepareBackgroundRestore() { return false; }
         default void backgroundAttention(String type, String message, java.util.function.Consumer<Boolean> reply) { reply.accept(false); }
         default void onOffer(String privateOfferJson) { }
+        default void onViewerMessage(String packet) { }
     }
 
     private static final String ORIGIN = "https://tether-peer.invalid";
@@ -55,6 +56,7 @@ public final class AgentPeer {
     private Activity activity;
     private WebView browser;
     private final Listener listener;
+    private final boolean viewerMode;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Set<String> requestIds = new LinkedHashSet<>();
     private WebView transport;
@@ -76,7 +78,10 @@ public final class AgentPeer {
     private int frameWidth;
     private int frameHeight;
 
-    public AgentPeer(Context context, Listener listener) {
+    public AgentPeer(Context context, Listener listener) { this(context, listener, false); }
+
+    AgentPeer(Context context, Listener listener, boolean viewerMode) {
+        this.viewerMode = viewerMode;
         this.context = context.getApplicationContext();
         this.listener = listener;
     }
@@ -180,6 +185,15 @@ public final class AgentPeer {
 
     private void showPendingOffer(long requestGeneration) {
         if (pendingOffer == null || dialog != null || !active(requestGeneration)) return;
+        if (viewerMode) {
+            dialog = new AlertDialog.Builder(activity).setTitle("Allow viewer?")
+                .setMessage("A guest claimed your private invitation. Admit them to view the visible Tether app? They can point and request control. You can grant or revoke browser control separately." + (stunServer == null ? "" : "\n\nSTUN can see your public IP."))
+                .setNegativeButton("Deny", (ignored, which) -> stop())
+                .setPositiveButton("Allow view-only", (ignored, which) -> allowConnection(requestGeneration, false))
+                .setOnCancelListener(ignored -> stop()).create();
+            dialog.show();
+            return;
+        }
         dialog = new AlertDialog.Builder(activity)
             .setTitle("Connect agent?")
             .setMessage("Grant session: view and control visible Tether and Jolt; consequential actions still ask.\n\nAsk each time: approve every action; leaving disconnects.\n\nBackground Jolt requires Grant session + separate opt-in. Page control pauses. Disconnect ends access." + (stunServer == null ? "" : "\n\nSTUN can see your public IP."))
@@ -193,8 +207,8 @@ public final class AgentPeer {
     private void allowConnection(long requestGeneration, boolean grantSession) {
         dialog = null;
         if (!active(requestGeneration)) { stop(); return; }
-        sessionControl = grantSession;
-        backgroundRestore = grantSession && listener.prepareBackgroundRestore();
+        sessionControl = !viewerMode && grantSession;
+        backgroundRestore = !viewerMode && grantSession && listener.prepareBackgroundRestore();
         JSONObject offer = pendingOffer;
         pendingOffer = null;
         if (pendingHost) listener.onHostApproved();
@@ -253,7 +267,7 @@ public final class AgentPeer {
             @Override public void onPageFinished(WebView view, String url) {
                 if (transport == view && PAGE.equals(url) && active(requestGeneration)) {
                     String stunArgument = stunServer == null ? "null" : JSONObject.quote(stunServer);
-                    if (pendingHost) view.evaluateJavascript("window.tetherAgent.create(" + JSONObject.quote(session) + "," + expires + "," + stunArgument + ")", null);
+                    if (pendingHost) view.evaluateJavascript("window.tetherAgent.create(" + JSONObject.quote(session) + "," + expires + "," + stunArgument + "," + JSONObject.quote(viewerMode ? "tether-viewer" : "tether-proof") + ")", null);
                     else view.evaluateJavascript("window.tetherAgent.accept(" + offer.toString() + "," + stunArgument + ")", null);
                 }
             }
@@ -284,7 +298,12 @@ public final class AgentPeer {
                     listener.onState("connected:" + path + (sessionControl ? ":session" : ""));
                     break;
                 case "request":
-                    if (connected) requestOperation(message.optString("data"), requestGeneration);
+                    if (connected) {
+                        String packet = message.optString("data");
+                        if (viewerMode) {
+                            if (active(requestGeneration) && packet.length() <= 4096) listener.onViewerMessage(packet);
+                        } else requestOperation(packet, requestGeneration);
+                    }
                     break;
                 case "ended":
                     stop();
@@ -536,9 +555,26 @@ public final class AgentPeer {
         } catch (Exception ignored) { }
     }
 
+    boolean sendViewerPacket(String packet) {
+        requireMainThread();
+        if (!viewerMode || transport == null || !foreground || !connected || packet == null || packet.length() > 60000) return false;
+        transport.evaluateJavascript("window.tetherAgent.sendViewer(" + JSONObject.quote(packet) + ")", null);
+        return true;
+    }
+
+    boolean sendViewerChoice(String participantId, String name, String option) {
+        requireMainThread();
+        if (viewerMode || transport == null || !foreground || !connected || participantId == null || !participantId.matches("[A-Za-z0-9_-]{22}") || !validText(name) || name.length() > 48 || !validText(option)) return false;
+        try {
+            JSONObject message = new JSONObject().put("type","viewer_choice").put("source","guest").put("nameSelfReported",true).put("participantId",participantId).put("name",name).put("option",option);
+            transport.evaluateJavascript("window.tetherAgent.send(" + JSONObject.quote(message.toString()) + ")",null);
+            return true;
+        } catch (Exception ignored) { return false; }
+    }
+
     public boolean sendSuggestion(String suggestion) {
         requireMainThread();
-        if (transport == null || !foreground || !connected || suggestion == null || suggestion.getBytes(StandardCharsets.UTF_8).length > 4096) return false;
+        if (viewerMode || transport == null || !foreground || !connected || suggestion == null || suggestion.getBytes(StandardCharsets.UTF_8).length > 4096) return false;
         try {
             JSONObject message = new JSONObject().put("type", "suggestion").put("text", suggestion);
             transport.evaluateJavascript("window.tetherAgent.send(" + JSONObject.quote(message.toString()) + ")", null);
