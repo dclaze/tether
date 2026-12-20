@@ -541,7 +541,7 @@ public final class MainActivity extends Activity {
         if (agent == null) return;
         if ("invite-ready".equals(agentState)) {
             new AlertDialog.Builder(this).setTitle("Connect agent")
-                .setMessage("Copy the private invitation and paste it into a trusted conversation. The pasted invitation may be visible there.")
+                .setMessage("Copy the private invitation and send it in a trusted conversation. The pasted invitation may be visible there. Return to Tether to approve the connection before the invitation expires.")
                 .setNegativeButton("Cancel connection", (dialog, which) -> agent.stopByOwner())
                 .setNeutralButton("Jolt settings", (dialog, which) -> new Handler(Looper.getMainLooper()).post(this::agentJoltSettings))
                 .setPositiveButton("Copy invitation", (dialog, which) -> {

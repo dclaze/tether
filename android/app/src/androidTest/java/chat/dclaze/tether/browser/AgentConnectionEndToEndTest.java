@@ -39,6 +39,76 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
 
     public AgentConnectionEndToEndTest() { super(MainActivity.class); }
 
+    public void testCopiedInvitationSurvivesHome() throws Exception {
+        verifyCopiedInvitationAfterLeaving(false);
+    }
+
+    public void testCopiedInvitationSurvivesActivityDestruction() throws Exception {
+        verifyCopiedInvitationAfterLeaving(true);
+    }
+
+    private void verifyCopiedInvitationAfterLeaving(boolean destroy) throws Exception {
+        assertEquals(ORIGIN, BuildConfig.AGENT_SIGNALING_ORIGIN);
+        SSLSocketFactory previous = HttpsURLConnection.getDefaultSSLSocketFactory();
+        Instrumentation instrumentation = getInstrumentation();
+        Context app = instrumentation.getTargetContext();
+        ClipboardManager clipboard = app.getSystemService(ClipboardManager.class);
+        try {
+            trustFixtureCertificate();
+            app.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
+                .putBoolean("joltPromptShown", true).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
+            MainActivity activity = getActivity();
+            instrumentation.runOnMainSync(() -> {
+                clipboard.clearPrimaryClip();
+                Button button = findButton(activity.getWindow().getDecorView(), "Connect agent");
+                assertNotNull(button);
+                assertTrue(button.performClick());
+            });
+            click("Copy invitation");
+            for (int attempt = 0; attempt < 50 && !clipboard.hasPrimaryClip(); attempt++) SystemClock.sleep(100);
+            assertTrue("Invitation was copied", clipboard.hasPrimaryClip());
+            assertTrue("Clipboard marked sensitive", clipboard.getPrimaryClipDescription().getExtras().getBoolean(ClipDescription.EXTRA_IS_SENSITIVE));
+            JSONObject pasted = new JSONObject(clipboard.getPrimaryClip().getItemAt(0).getText().toString());
+
+            instrumentation.getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME);
+            instrumentation.waitForIdleSync();
+            SystemClock.sleep(1200);
+            if (destroy) {
+                instrumentation.runOnMainSync(activity::finish);
+                for (int attempt = 0; attempt < 50 && !activity.isDestroyed(); attempt++) SystemClock.sleep(100);
+                assertTrue("Activity destroyed while copied invite is pending", activity.isDestroyed());
+                SystemClock.sleep(1000);
+            }
+            String room = pasted.getString("id");
+            String peerToken;
+            try {
+                peerToken = call("POST", "/v1/rooms/" + room + "/join", pasted.getString("inviteToken"), new JSONObject()).getString("peerToken");
+            } catch (java.io.IOException failure) {
+                fail("Copied invitation room could not be joined after leaving Tether");
+                return;
+            }
+            SystemClock.sleep(3000);
+            JSONObject waiting = call("GET", "/v1/rooms/" + room + "/state?after=0", peerToken, null);
+            assertEquals("No offer before visible owner approval", 0, waiting.getJSONArray("messages").length());
+            android.content.Intent launch = new android.content.Intent(app, MainActivity.class)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            if (destroy) setActivity((MainActivity) instrumentation.startActivitySync(launch));
+            else app.startActivity(launch);
+            click("Ask each time");
+            boolean offered = false;
+            for (int attempt = 0; attempt < 45; attempt++) {
+                JSONObject state = call("GET", "/v1/rooms/" + room + "/state?after=0", peerToken, null);
+                if (state.getJSONArray("messages").length() > 0) { offered = true; break; }
+                SystemClock.sleep(500);
+            }
+            assertTrue("Visible owner approval enables the signaling offer", offered);
+            click("Agent");
+            click("Disconnect");
+        } finally {
+            HttpsURLConnection.setDefaultSSLSocketFactory(previous);
+        }
+    }
+
     public void testAppInvitationApprovalAndOpenUiRoundTrip() throws Exception {
         if (!ORIGIN.equals(BuildConfig.AGENT_SIGNALING_ORIGIN)) return;
         SSLSocketFactory previous = HttpsURLConnection.getDefaultSSLSocketFactory();

@@ -229,7 +229,11 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     public void destroyActivity(Activity activity) {
         requireMain();
         if (attachedActivity == activity) detach(activity);
-        if (!peer.retainsBackground() && pairing == null && !peer.isPairingSetup() && attachedActivity == null) close();
+        // A copied invitation and its unapproved claim can outlive one Activity.
+        // The room deadline still bounds its lifetime, and no transport is
+        // created until the owner returns to approve it.
+        boolean awaitingOwner = (waitingForPeer || pendingPeer) && !approved && System.currentTimeMillis() < expires;
+        if (!peer.retainsBackground() && pairing == null && !peer.isPairingSetup() && !awaitingOwner && attachedActivity == null) close();
     }
 
     private void publishState(String state) {
