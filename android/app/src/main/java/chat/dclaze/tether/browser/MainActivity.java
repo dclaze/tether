@@ -56,7 +56,7 @@ public final class MainActivity extends Activity {
     private Button connectAgent;
     private TextView connectionNotice;
     private AlertDialog agentMenu;
-    private boolean connectionClosed;
+    private String connectionNoticeText;
     private Button homeMenu;
     private TextView homeTitle;
     private boolean homeMode = true;
@@ -218,7 +218,6 @@ public final class MainActivity extends Activity {
         connectionNotice.setTextSize(14);
         connectionNotice.setTextColor(Color.rgb(66, 39, 83));
         connectionNotice.setGravity(Gravity.CENTER);
-        connectionNotice.setText("Connection closed");
         connectionNotice.setVisibility(View.GONE);
         connectionNotice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         root.addView(connectionNotice, new LinearLayout.LayoutParams(-1, -2));
@@ -266,8 +265,11 @@ public final class MainActivity extends Activity {
             @Override public void onState(String state) {
                 if (!state.equals(agentState)) {
                     dismissAgentMenu();
-                    if ("stopped".equals(state) || "failed".equals(state)) connectionClosed = true;
-                    else connectionClosed = false;
+                    if ("failed".equals(state)) connectionNoticeText = "Connection failed. Try again.";
+                    else if ("stopped".equals(state)) {
+                        if (!"failed".equals(agentState)) connectionNoticeText = "Connection closed";
+                    } else if ("invite-copied".equals(state)) connectionNoticeText = "Invitation copied. Return here to approve.";
+                    else connectionNoticeText = null;
                 }
                 agentState = state;
                 updateAgentConnectionAction();
@@ -556,7 +558,7 @@ public final class MainActivity extends Activity {
         String toolbarLabel;
         switch (agentState) {
             case "creating-room": homeLabel = "Preparing invitation…"; toolbarLabel = "Preparing"; break;
-            case "invite-ready": homeLabel = "Copy invitation"; toolbarLabel = "Invite"; break;
+            case "invite-ready": homeLabel = "Invitation ready"; toolbarLabel = "Invite"; break;
             case "invite-copied": homeLabel = "Waiting for assistant"; toolbarLabel = "Waiting"; break;
             case "approval-pending": homeLabel = "Review connection"; toolbarLabel = "Review"; break;
             case "connecting": case "pairing-connecting": homeLabel = "Connecting assistant…"; toolbarLabel = "Connecting"; break;
@@ -570,7 +572,8 @@ public final class MainActivity extends Activity {
         }
         connectAgent.setText(homeLabel);
         agentStatus.setText(toolbarLabel);
-        connectionNotice.setVisibility(homeMode && interactiveSurface == null && connectionClosed ? View.VISIBLE : View.GONE);
+        connectionNotice.setText(connectionNoticeText);
+        connectionNotice.setVisibility(homeMode && interactiveSurface == null && connectionNoticeText != null ? View.VISIBLE : View.GONE);
     }
 
     private void dismissAgentMenu() {
@@ -656,7 +659,7 @@ public final class MainActivity extends Activity {
         agentStatus.setVisibility(visible ? View.GONE : View.VISIBLE);
         hero.setVisibility(visibility);
         connectAgent.setVisibility(visibility);
-        connectionNotice.setVisibility(visible && connectionClosed ? View.VISIBLE : View.GONE);
+        connectionNotice.setVisibility(visible && connectionNoticeText != null ? View.VISIBLE : View.GONE);
         homeJolt.setAwake(visible);
     }
     private boolean sendGuestChoice(String participantId, String name, String option) {

@@ -72,6 +72,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             assertTrue("Clipboard marked sensitive", clipboard.getPrimaryClipDescription().getExtras().getBoolean(ClipDescription.EXTRA_IS_SENSITIVE));
             JSONObject pasted = new JSONObject(clipboard.getPrimaryClip().getItemAt(0).getText().toString());
             awaitVisible("Waiting for assistant");
+            awaitVisible("Invitation copied. Return here to approve.");
             if (!destroy) capture("waiting");
 
             instrumentation.getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME);
@@ -154,6 +155,8 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             });
             ClipboardManager clipboard = (ClipboardManager) app.getSystemService(Context.CLIPBOARD_SERVICE);
             instrumentation.runOnMainSync(clipboard::clearPrimaryClip);
+            awaitVisible("Invite assistant");
+            SystemClock.sleep(250);
             click("Copy invitation");
             for (int attempt = 0; attempt < 50 && !clipboard.hasPrimaryClip(); attempt++) SystemClock.sleep(100);
             assertTrue("Invitation was not copied", clipboard.hasPrimaryClip());

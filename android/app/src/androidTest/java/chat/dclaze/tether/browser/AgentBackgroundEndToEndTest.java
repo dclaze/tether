@@ -79,7 +79,7 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
                 waitFor(() -> context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE)
                     .getBoolean("agentBackgroundAttention", false), "Owner enabled background attention through UI");
                 instrumentation.runOnMainSync(() -> {
-                    Button button = findButton(activity.getWindow().getDecorView(), "Copy invitation");
+                    Button button = findButton(activity.getWindow().getDecorView(), "Invitation ready");
                     assertNotNull(button);
                     button.performClick();
                 });
