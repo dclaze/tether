@@ -90,6 +90,7 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
                 output.write(clipboard.getPrimaryClip().getItemAt(0).getText().toString().getBytes(StandardCharsets.UTF_8));
             }
             assertTrue(pending.renameTo(invitation));
+            assertGrantActionsVisible(context);
             click(grantSession ? "Grant session" : "Ask each time");
             Field agentField = MainActivity.class.getDeclaredField("agent");
             agentField.setAccessible(true);
@@ -177,6 +178,27 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
             byte[] buffer = new byte[1024];
             while (in.read(buffer) >= 0) { }
         }
+    }
+
+    private void assertGrantActionsVisible(Context context) {
+        waitFor(() -> {
+            AccessibilityNodeInfo root = getInstrumentation().getUiAutomation().getRootInActiveWindow();
+            if (root == null) return false;
+            android.util.DisplayMetrics metrics = context.getResources().getDisplayMetrics();
+            for (String label : new String[]{"Deny", "Ask each time", "Grant session"}) {
+                boolean visible = false;
+                for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByText(label)) {
+                    if (node.getText() == null || !label.equalsIgnoreCase(node.getText().toString()) || !node.isVisibleToUser()) continue;
+                    android.graphics.Rect rect = new android.graphics.Rect();
+                    node.getBoundsInScreen(rect);
+                    visible = !rect.isEmpty() && rect.left >= 0 && rect.right <= metrics.widthPixels
+                        && rect.top >= 0 && rect.bottom <= metrics.heightPixels;
+                    if (visible) break;
+                }
+                if (!visible) return false;
+            }
+            return true;
+        }, "All approval choices visible without scrolling");
     }
 
     private void click(String text) throws Exception {

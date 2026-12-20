@@ -182,7 +182,7 @@ public final class AgentPeer {
         if (pendingOffer == null || dialog != null || !active(requestGeneration)) return;
         dialog = new AlertDialog.Builder(activity)
             .setTitle("Connect agent?")
-            .setMessage("Grant session lets the agent see and operate visible Tether, present content, direct Jolt, and perform ordinary browser actions until you disconnect. Known consequential taps and Enter still require review. Ask each time requires approval for every action and disconnects when you leave Tether. Grant session plus your separate background Jolt attention opt-in keeps only restore, one-line messages, reactions and unmuted cues connected; all page control pauses. Disconnect always ends access." + (stunServer == null ? "" : " The configured STUN service can see your public IP address."))
+            .setMessage("Grant session: view and control visible Tether and Jolt; consequential actions still ask.\n\nAsk each time: approve every action; leaving disconnects.\n\nBackground Jolt requires Grant session + separate opt-in. Page control pauses. Disconnect ends access." + (stunServer == null ? "" : "\n\nSTUN can see your public IP."))
             .setNegativeButton("Deny", (ignored, which) -> stop())
             .setNeutralButton("Ask each time", (ignored, which) -> allowConnection(requestGeneration, false))
             .setPositiveButton("Grant session", (ignored, which) -> allowConnection(requestGeneration, true))
