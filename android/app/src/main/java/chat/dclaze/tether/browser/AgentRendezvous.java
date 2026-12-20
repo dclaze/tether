@@ -37,8 +37,11 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         default JSONObject onCanvasState() { return new JSONObject(); }
     }
 
-    private final Activity activity;
-    private final Listener listener;
+    private static AgentRendezvous shared;
+    private final Context context;
+    private Listener listener;
+    private Activity attachedActivity;
+    private String currentState = "stopped";
     private final AgentPeer peer;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService network = new ThreadPoolExecutor(0, 1, 10, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
@@ -52,10 +55,55 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     private boolean foreground;
     private long cursor;
 
-    public AgentRendezvous(Activity activity, WebView browser, Listener listener) {
-        this.activity = activity;
-        this.listener = listener;
-        peer = new AgentPeer(activity, browser, this);
+    private AgentRendezvous(Context context) {
+        this.context = context.getApplicationContext();
+        peer = new AgentPeer(context, this);
+    }
+
+    public static AgentRendezvous attach(Activity activity, WebView browser, Listener listener) {
+        requireMain();
+        if (shared == null || shared.closed) shared = new AgentRendezvous(activity);
+        shared.attachedActivity = activity;
+        shared.listener = listener;
+        shared.peer.attach(activity, browser);
+        listener.onState(shared.currentState);
+        return shared;
+    }
+
+    public boolean backgroundAllowed() { return peer.retainsBackground(); }
+
+    public void detach(Activity activity) {
+        requireMain();
+        if (attachedActivity != activity) return;
+        onBackground();
+        attachedActivity = null;
+        listener = null;
+    }
+
+    public void destroyActivity(Activity activity) {
+        requireMain();
+        if (attachedActivity == activity) detach(activity);
+        if (!peer.retainsBackground() && attachedActivity == null) close();
+    }
+
+    private void publishState(String state) {
+        currentState = state;
+        if (listener != null) listener.onState(state);
+    }
+
+    @Override public boolean prepareBackgroundRestore() {
+        if (!context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).getBoolean("agentRestoreJolt", false)
+            || !android.provider.Settings.canDrawOverlays(context) || attachedActivity == null || !foreground) return false;
+        return AgentSessionService.acquire(attachedActivity, this);
+    }
+
+    @Override public void restoreInBackground(java.util.function.Consumer<Boolean> reply) {
+        if (!context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).getBoolean("agentRestoreJolt", false)) { reply.accept(false); return; }
+        AgentSessionService.restore(this, reply);
+    }
+
+    public void revokeBackgroundRestore() {
+        if (AgentSessionService.heldBy(this)) stop();
     }
 
     public boolean start(String httpsOrigin) {
@@ -76,7 +124,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         stunServer = stunUrl;
         long current = ++generation;
         String origin = base;
-        listener.onState("creating-room");
+        publishState("creating-room");
         network.execute(() -> {
             try {
                 JSONObject created = request(origin, "POST", "/v1/rooms", null, new JSONObject());
@@ -88,8 +136,8 @@ public final class AgentRendezvous implements AgentPeer.Listener {
                     if (current != generation) { deleteRoom(origin, id, token); return; }
                     room = id; hostToken = token; inviteToken = invitation; key = signalKey; expires = deadline;
                     waitingForPeer = true;
-                    listener.onState("invite-ready");
-                    listener.onInviteReady();
+                    publishState("invite-ready");
+                    if (listener != null) listener.onInviteReady();
                     poll(current);
                 });
             } catch (Exception failure) { fail(current); }
@@ -106,7 +154,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
             PersistableBundle extras = new PersistableBundle();
             extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
             clip.getDescription().setExtras(extras);
-            ClipboardManager clipboard = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+            ClipboardManager clipboard = (ClipboardManager) attachedActivity.getSystemService(Context.CLIPBOARD_SERVICE);
             clipboard.setPrimaryClip(clip);
             return true;
         } catch (Exception unavailable) { return false; }
@@ -118,7 +166,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         requireMain();
         foreground = false;
         peer.onBackground();
-        if (approved) stop();
+        if (approved && !peer.retainsBackground()) stop();
     }
 
     public void stop() {
@@ -130,11 +178,12 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         expires = cursor = 0;
         waitingForPeer = pendingPeer = approved = networkApproved = false;
         peer.stop();
+        AgentSessionService.release(this);
         if (origin != null && id != null && token != null) deleteRoom(origin, id, token);
-        if (previous == generation) listener.onState("stopped");
+        if (previous == generation) publishState("stopped");
     }
 
-    public void close() { requireMain(); if (!closed) { stop(); closed = true; } }
+    public void close() { requireMain(); if (!closed) { stop(); peer.close(); closed = true; if (shared == this) shared = null; } }
 
     public boolean sendSuggestion(String suggestion) { requireMain(); return peer.sendSuggestion(suggestion); }
 
@@ -170,12 +219,12 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     }
 
     @Override public void onAnswer(String ignored) { }
-    @Override public boolean onOpenUi(String source) { return listener.onOpenUi(source); }
-    @Override public boolean onDecision(String source, JSONArray options) { return listener.onDecision(source, options); }
-    @Override public android.view.View canvas() { return listener.canvas(); }
-    @Override public boolean browserVisible() { return listener.browserVisible(); }
-    @Override public boolean onCanvasAction(String type, String message) { return listener.onCanvasAction(type, message); }
-    @Override public JSONObject onCanvasState() { return listener.onCanvasState(); }
+    @Override public boolean onOpenUi(String source) { return listener != null && listener.onOpenUi(source); }
+    @Override public boolean onDecision(String source, JSONArray options) { return listener != null && listener.onDecision(source, options); }
+    @Override public android.view.View canvas() { return listener == null ? null : listener.canvas(); }
+    @Override public boolean browserVisible() { return listener != null && listener.browserVisible(); }
+    @Override public boolean onCanvasAction(String type, String message) { return listener != null && listener.onCanvasAction(type, message); }
+    @Override public JSONObject onCanvasState() { return listener == null ? new JSONObject() : listener.onCanvasState(); }
     @Override public void onState(String state) {
         if ("stopped".equals(state)) {
             if (pendingPeer || approved) stop();
@@ -186,8 +235,8 @@ public final class AgentRendezvous implements AgentPeer.Listener {
             waitingForPeer = false;
             networkApproved = false;
             if (origin != null && id != null && token != null) deleteRoom(origin, id, token);
-            listener.onState(state);
-        } else listener.onState(state);
+            publishState(state);
+        } else publishState(state);
     }
 
     private void poll(long current) {
@@ -228,7 +277,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     }
 
     private void fail(long current) {
-        main.post(() -> { if (generation == current) { listener.onState("failed"); stop(); } });
+        main.post(() -> { if (generation == current) { publishState("failed"); stop(); } });
     }
 
     private void deleteRoom(String origin, String id, String token) {

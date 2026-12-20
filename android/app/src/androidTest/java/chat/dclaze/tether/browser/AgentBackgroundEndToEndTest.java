@@ -1,0 +1,163 @@
+package chat.dclaze.tether.browser;
+
+import android.app.Instrumentation;
+import android.content.BroadcastReceiver;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.os.Build;
+import android.os.SystemClock;
+import android.test.ActivityInstrumentationTestCase2;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.Button;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+
+@SuppressWarnings("deprecation")
+public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTestCase2<MainActivity> {
+    public AgentBackgroundEndToEndTest() { super(MainActivity.class); }
+
+    public void testEnabledRestoresAfterHomeAndDismissal() throws Exception { exercise(true); }
+    public void testDisabledDisconnectsOnHome() throws Exception { exercise(false); }
+
+    private void exercise(boolean enabled) throws Exception {
+        if (!BuildConfig.SHARE_RELAY_FIXTURE || BuildConfig.AGENT_SIGNALING_ORIGIN.isEmpty()) return;
+        Instrumentation instrumentation = getInstrumentation();
+        Context context = instrumentation.getTargetContext();
+        String pkg = context.getPackageName();
+        File invitation = new File(context.getFilesDir(), "background-invitation.json");
+        File pending = new File(context.getFilesDir(), "background-invitation.tmp");
+        File ready = new File(context.getFilesDir(), "background-ready");
+        File restored = new File(context.getFilesDir(), "background-restored");
+        File done = new File(context.getFilesDir(), "background-done");
+        for (File file : new File[]{invitation, pending, ready, restored, done}) file.delete();
+
+        context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
+            .putBoolean("joltPromptShown", true).putBoolean("agentRestoreJolt", enabled)
+            .putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
+        shell("appops set " + pkg + " SYSTEM_ALERT_WINDOW allow");
+        if (Build.VERSION.SDK_INT >= 33) shell("pm grant " + pkg + " android.permission.POST_NOTIFICATIONS");
+        context.getSharedPreferences("joltPlacement", Context.MODE_PRIVATE).edit().clear().commit();
+        MainActivity activity = getActivity();
+        AtomicBoolean floating = new AtomicBoolean(false);
+        BroadcastReceiver state = new BroadcastReceiver() {
+            @Override public void onReceive(Context c, Intent intent) { floating.set(intent.getBooleanExtra("active", false)); }
+        };
+        IntentFilter filter = new IntentFilter(JoltService.STATE_CHANGED);
+        if (Build.VERSION.SDK_INT >= 33) context.registerReceiver(state, filter, pkg + ".INTERNAL_STATE", null, Context.RECEIVER_NOT_EXPORTED);
+        else context.registerReceiver(state, filter, pkg + ".INTERNAL_STATE", null);
+        try {
+            instrumentation.runOnMainSync(() -> activity.startForegroundService(new Intent(activity, JoltService.class)));
+            waitFor(() -> floating.get(), "Owner's Jolt overlay starts");
+            ClipboardManager clipboard = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+            instrumentation.runOnMainSync(() -> {
+                clipboard.clearPrimaryClip();
+                Button button = findButton(activity.getWindow().getDecorView(), "Connect agent");
+                assertNotNull(button);
+                button.performClick();
+            });
+            click("Copy invitation");
+            waitFor(clipboard::hasPrimaryClip, "Invitation copied");
+            try (FileOutputStream output = new FileOutputStream(pending)) {
+                output.write(clipboard.getPrimaryClip().getItemAt(0).getText().toString().getBytes(StandardCharsets.UTF_8));
+            }
+            assertTrue(pending.renameTo(invitation));
+            click("Session control");
+            click("Grant session");
+            Field agentField = MainActivity.class.getDeclaredField("agent");
+            agentField.setAccessible(true);
+            AgentRendezvous agent = (AgentRendezvous) agentField.get(activity);
+            Field stateField = MainActivity.class.getDeclaredField("agentState");
+            stateField.setAccessible(true);
+            waitFor(() -> {
+                try { return ((String) stateField.get(activity)).startsWith("connected:"); }
+                catch (IllegalAccessException e) { throw new AssertionError(e); }
+            }, "Connected to external MCP");
+            if (enabled) waitFor(agent::backgroundAllowed, "Foreground-service grant active");
+
+            shell("input keyevent KEYCODE_HOME");
+            SystemClock.sleep(1000);
+            if (enabled) {
+                android.util.DisplayMetrics metrics = context.getResources().getDisplayMetrics();
+                float density = metrics.density;
+                int fromX = (int)(metrics.widthPixels - 58 * density);
+                int fromY = (int)(178 * density);
+                int toX = metrics.widthPixels / 2, toY = (int)(metrics.heightPixels - 78 * density);
+                shell("input swipe " + fromX + " " + fromY + " " + toX + " " + toY + " 700");
+                waitFor(() -> !floating.get(), "Drag dismissal removes the overlay");
+                assertTrue("Dismissal should preserve approved session", agent.backgroundAllowed());
+            } else waitFor(() -> !agent.backgroundAllowed(), "No background grant");
+            assertTrue(ready.createNewFile());
+            if (enabled) {
+                waitFor(floating::get, "MCP restore reattaches the actual overlay");
+                assertTrue(agent.backgroundAllowed());
+                assertTrue(restored.createNewFile());
+                // Return to Tether and recreate Activity without replacing the authenticated peer.
+                shell("am start -n " + pkg + "/chat.dclaze.tether.browser.MainActivity");
+                SystemClock.sleep(500);
+                instrumentation.runOnMainSync(activity::recreate);
+                SystemClock.sleep(1000);
+                assertTrue("Session survives activity recreation", agent.backgroundAllowed());
+                // Revocation follows the same owner stop path as the notification action.
+                instrumentation.runOnMainSync(agent::revokeBackgroundRestore);
+                waitFor(() -> !agent.backgroundAllowed(), "Revocation terminates background grant");
+            }
+            assertTrue(done.createNewFile());
+        } finally {
+            instrumentation.runOnMainSync(() -> {
+                context.stopService(new Intent(context, AgentSessionService.class));
+                context.stopService(new Intent(context, JoltService.class));
+            });
+            context.unregisterReceiver(state);
+            context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit().putBoolean("agentRestoreJolt", false).commit();
+        }
+    }
+
+    private void shell(String command) throws Exception {
+        try (android.os.ParcelFileDescriptor descriptor = getInstrumentation().getUiAutomation().executeShellCommand(command);
+             java.io.InputStream in = new android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor)) {
+            byte[] buffer = new byte[1024];
+            while (in.read(buffer) >= 0) { }
+        }
+    }
+
+    private void click(String text) throws Exception {
+        waitFor(() -> {
+            AccessibilityNodeInfo root = getInstrumentation().getUiAutomation().getRootInActiveWindow();
+            if (root == null) return false;
+            for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByText(text)) {
+                if (text.contentEquals(node.getText()) && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+            }
+            return false;
+        }, "Click " + text);
+    }
+
+    private void waitFor(java.util.function.BooleanSupplier condition, String reason) {
+        long deadline = SystemClock.elapsedRealtime() + 45000;
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (condition.getAsBoolean()) return;
+            SystemClock.sleep(100);
+        }
+        fail(reason);
+    }
+
+    private static Button findButton(View view, String text) {
+        if (view instanceof Button && text.contentEquals(((Button)view).getText())) return (Button)view;
+        if (view instanceof ViewGroup) {
+            ViewGroup children = (ViewGroup)view;
+            for (int i = 0; i < children.getChildCount(); i++) {
+                Button button = findButton(children.getChildAt(i), text);
+                if (button != null) return button;
+            }
+        }
+        return null;
+    }
+}

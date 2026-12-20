@@ -31,10 +31,15 @@ import android.view.View;
 
 /** User-enabled floating companion. The Android system owns overlay permission. */
 public final class JoltService extends Service implements SensorEventListener {
-    private static final String STOP = "chat.dclaze.tether.browser.STOP_JOLT";
+    static final String STOP = "chat.dclaze.tether.browser.STOP_JOLT";
     static final String QUERY_STATE = "chat.dclaze.tether.browser.QUERY_JOLT_STATE";
     static final String STATE_CHANGED = "chat.dclaze.tether.browser.JOLT_STATE_CHANGED";
     static final String SIGNAL = "chat.dclaze.tether.browser.SIGNAL_JOLT";
+    static final String HOLD_AGENT = "hold-agent";
+    static final String HOLD_TOKEN = "agentHold";
+    static final int RESTORE_AGENT = 100, RELEASE_AGENT = 101, AGENT_RESULT = 102;
+    private String agentHold;
+
     private WindowManager window;
     private WindowManager.LayoutParams layout;
     private JoltView jolt;
@@ -45,9 +50,26 @@ public final class JoltService extends Service implements SensorEventListener {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable expireBubble = this::clearBubble;
     private final Messenger presentation = new Messenger(new Handler(Looper.getMainLooper(), message -> {
+        if (message.sendingUid == android.os.Process.myUid()
+            && (message.what == RESTORE_AGENT || message.what == RELEASE_AGENT)) {
+            boolean authorized = agentHold != null && agentHold.equals(message.getData().getString(HOLD_TOKEN));
+            boolean restored = false;
+            if (authorized && message.what == RESTORE_AGENT && Settings.canDrawOverlays(this)
+                && getSystemService(PowerManager.class).isInteractive()
+                && !getSystemService(android.app.KeyguardManager.class).isDeviceLocked()) restored = showOverlay();
+            if (authorized && message.what == RELEASE_AGENT) {
+                agentHold = null;
+                if (isFloating()) updateNotification(); else stopSelf();
+            }
+            if (message.replyTo != null) {
+                try { message.replyTo.send(android.os.Message.obtain(null, AGENT_RESULT, restored ? 1 : 0, message.arg2)); }
+                catch (android.os.RemoteException ignored) { }
+            }
+            return true;
+        }
         JoltPresentationCommand command = JoltPresentationCommand.decode(
             message.sendingUid, android.os.Process.myUid(), message.what, message.arg1);
-        if (command == null || jolt == null) return true;
+        if (command == null || jolt == null || !isFloating()) return true;
         switch (command.operation) {
             case JoltPresentationCommand.SET_UPDATING:
                 jolt.setUpdating(command.updating);
@@ -89,15 +111,7 @@ public final class JoltService extends Service implements SensorEventListener {
     @Override public void onCreate() {
         super.onCreate();
         sound = new JoltSound(this);
-        NotificationManager notifications = getSystemService(NotificationManager.class);
-        notifications.createNotificationChannel(new NotificationChannel("jolt", "Floating Jolt", NotificationManager.IMPORTANCE_LOW));
-        PendingIntent open = PendingIntent.getActivity(this, 1, new Intent(this, MainActivity.class), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        PendingIntent stop = PendingIntent.getService(this, 2, new Intent(this, JoltService.class).setAction(STOP), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        Notification notification = new Notification.Builder(this, "jolt")
-            .setSmallIcon(android.R.drawable.ic_menu_view).setContentTitle("Jolt is floating")
-            .setContentText("Tap Jolt to open tether, or drag it down to dismiss.")
-            .setContentIntent(open).setOngoing(true).addAction(new Notification.Action.Builder(null, "Dismiss", stop).build()).build();
-        startForeground(41, notification);
+        updateNotification();
         if (!Settings.canDrawOverlays(this)) { stopSelf(); return; }
         window = getSystemService(WindowManager.class);
         sensors = (SensorManager)getSystemService(SENSOR_SERVICE);
@@ -117,31 +131,85 @@ public final class JoltService extends Service implements SensorEventListener {
         layout.x = Math.min(maxX, Math.max(0, placement.getInt("x", maxX - dp(10))));
         layout.y = Math.min(maxY, Math.max(0, placement.getInt("y", dp(130))));
         jolt.setOnClickListener(view -> openBrowser());
-        jolt.setOnLongClickListener(view -> { stopSelf(); return true; });
+        jolt.setOnLongClickListener(view -> { dismissOverlay(); return true; });
         jolt.setOnTouchListener((view, event) -> handleTouch(event));
-        window.addView(jolt, layout);
-        announceState(true);
         IntentFilter filter = new IntentFilter(); filter.addAction(Intent.ACTION_SCREEN_ON); filter.addAction(Intent.ACTION_SCREEN_OFF);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(screen, filter, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(screen, filter);
         registered = true;
         getContentResolver().registerContentObserver(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, motionSettings);
-        refreshAwake();
+    }
+
+    private boolean isFloating() {
+        return jolt != null && jolt.isAttachedToWindow() && Settings.canDrawOverlays(this);
+    }
+
+    private boolean showOverlay() {
+        if (jolt == null || window == null || !Settings.canDrawOverlays(this)) return false;
+        try {
+            if (!jolt.isAttachedToWindow()) window.addView(jolt, layout);
+            refreshAwake();
+            announceState(true);
+            updateNotification();
+            return isFloating();
+        } catch (RuntimeException denied) { return false; }
+    }
+
+    private void dismissOverlay() {
+        if (agentHold == null) { stopSelf(); return; }
+        cancelDrag();
+        clearBubble();
+        setAwake(false);
+        if (jolt != null && jolt.isAttachedToWindow()) window.removeView(jolt);
+        announceState(false);
+        updateNotification();
+    }
+
+    private Class<?> heldServiceClass() { return agentHold == null ? JoltService.class : AgentSessionService.class; }
+
+    private void updateNotification() {
+        NotificationManager notifications = getSystemService(NotificationManager.class);
+        notifications.createNotificationChannel(new NotificationChannel("jolt", "Floating Jolt", NotificationManager.IMPORTANCE_LOW));
+        PendingIntent open = PendingIntent.getActivity(this, 1, new Intent(this, MainActivity.class), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent stop = PendingIntent.getService(this, 2, new Intent(this, heldServiceClass()).setAction(STOP), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        boolean held = agentHold != null;
+        Notification notification = new Notification.Builder(this, "jolt")
+            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setContentTitle(held ? "Tether agent connected" : "Jolt is floating")
+            .setContentText(held ? "Agent can restore Jolt. Tap Stop to disconnect." : "Tap Jolt to open tether, or drag it down to dismiss.")
+            .setContentIntent(open).setOngoing(true)
+            .addAction(new Notification.Action.Builder(null, held ? "Stop" : "Dismiss", stop).build()).build();
+        startForeground(41, notification);
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int id) {
-        if (intent != null && STOP.equals(intent.getAction())) { stopSelf(); return START_NOT_STICKY; }
+        if (intent == null) { stopSelf(); return START_NOT_STICKY; }
+        if (STOP.equals(intent.getAction())) {
+            if (agentHold != null) {
+                Intent stop = new Intent(this, AgentSessionService.class).setAction(STOP);
+                try { startService(stop); } catch (RuntimeException ignored) { }
+            }
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (HOLD_AGENT.equals(intent.getAction())) {
+            String token = intent.getStringExtra(HOLD_TOKEN);
+            if (token == null || token.isEmpty()) { if (!isFloating()) stopSelf(); }
+            else { agentHold = token; updateNotification(); }
+            return START_NOT_STICKY;
+        }
+        if (intent.getAction() == null) showOverlay();
         if (intent != null && QUERY_STATE.equals(intent.getAction())) {
             ResultReceiver reply = intent.getParcelableExtra("stateReply");
-            if (reply != null) reply.send(jolt != null && jolt.isAttachedToWindow() && Settings.canDrawOverlays(this) ? 1 : 0, null);
+            if (reply != null) reply.send(isFloating() ? 1 : 0, null);
         }
         if (intent != null && SIGNAL.equals(intent.getAction())) {
-            boolean played = jolt != null && sound.play(JoltSound.Cue.ATTENTION, intent.getBooleanExtra("soundEnabled", false));
+            boolean played = isFloating() && sound.play(JoltSound.Cue.ATTENTION, intent.getBooleanExtra("soundEnabled", false));
             if (played) jolt.react();
             ResultReceiver reply = intent.getParcelableExtra("signalReply");
             if (reply != null) reply.send(played ? 1 : 0, null);
         }
-        return START_STICKY;
+        return START_NOT_STICKY;
     }
 
     private void setAwake(boolean awake) {
@@ -150,7 +218,7 @@ public final class JoltService extends Service implements SensorEventListener {
         jolt.setAwake(awake);
         if (awake && jolt.acceptsMotion() && accelerometer != null) sensors.registerListener(this, accelerometer, SensorManager.SENSOR_DELAY_UI);
     }
-    private void refreshAwake() { if (jolt != null) setAwake(getSystemService(PowerManager.class).isInteractive() && jolt.getWindowVisibility() == View.VISIBLE); }
+    private void refreshAwake() { if (jolt != null) setAwake(isFloating() && getSystemService(PowerManager.class).isInteractive() && jolt.getWindowVisibility() == View.VISIBLE); }
 
     @Override public void onSensorChanged(SensorEvent event) {
         long now = SystemClock.uptimeMillis();
@@ -180,7 +248,7 @@ public final class JoltService extends Service implements SensorEventListener {
                 boolean longClick = click && SystemClock.uptimeMillis() - downAt > 650;
                 boolean moved = dragged;
                 cancelDrag();
-                if (dismiss) stopSelf();
+                if (dismiss) dismissOverlay();
                 else if (moved) getSharedPreferences("joltPlacement", MODE_PRIVATE).edit().putInt("x", layout.x).putInt("y", layout.y).apply();
                 else if (longClick) jolt.performLongClick();
                 else if (click) jolt.performClick();
@@ -292,6 +360,7 @@ public final class JoltService extends Service implements SensorEventListener {
     }
 
     @Override public void onDestroy() {
+        agentHold = null;
         cancelDrag();
         clearBubble();
         if (sound != null) sound.close();

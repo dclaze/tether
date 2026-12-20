@@ -1,6 +1,7 @@
 package chat.dclaze.tether.browser;
 
 import android.app.Activity;
+import android.content.Context;
 import android.app.AlertDialog;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -43,13 +44,16 @@ public final class AgentPeer {
         default boolean onCanvasAction(String type, String message) { return false; }
         default JSONObject onCanvasState() { return new JSONObject(); }
         default void onHostApproved() { }
+        default boolean prepareBackgroundRestore() { return false; }
+        default void restoreInBackground(java.util.function.Consumer<Boolean> reply) { reply.accept(false); }
         default void onOffer(String privateOfferJson) { }
     }
 
     private static final String ORIGIN = "https://tether-peer.invalid";
     private static final String PAGE = ORIGIN + "/assets/agent-peer/index.html";
-    private final Activity activity;
-    private final WebView browser;
+    private final Context context;
+    private Activity activity;
+    private WebView browser;
     private final Listener listener;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Set<String> requestIds = new HashSet<>();
@@ -58,6 +62,8 @@ public final class AgentPeer {
     private boolean foreground;
     private boolean connected;
     private boolean sessionControl;
+    private boolean backgroundRestore;
+    private long uiEpoch;
     private long expires;
     private long generation;
     private long lastRequestAt;
@@ -70,11 +76,21 @@ public final class AgentPeer {
     private int frameWidth;
     private int frameHeight;
 
-    public AgentPeer(Activity activity, WebView browser, Listener listener) {
-        this.activity = activity;
-        this.browser = browser;
+    public AgentPeer(Context context, Listener listener) {
+        this.context = context.getApplicationContext();
         this.listener = listener;
     }
+
+    public void attach(Activity activity, WebView browser) {
+        requireMainThread();
+        this.activity = activity;
+        this.browser = browser;
+        uiEpoch++;
+        frame = frameUrl = null;
+        if (transport != null && transport.getParent() == null) activity.addContentView(transport, new FrameLayout.LayoutParams(1, 1));
+    }
+
+    public boolean retainsBackground() { return connected && backgroundRestore; }
 
     public void onForeground() {
         requireMainThread();
@@ -85,13 +101,17 @@ public final class AgentPeer {
     public void onBackground() {
         requireMainThread();
         foreground = false;
-        if (pendingOffer != null && transport == null) {
-            if (dialog != null) { AlertDialog previous = dialog; dialog = null; previous.dismiss(); }
-            listener.onState("approval-pending");
-        } else stop();
+        uiEpoch++;
+        frame = frameUrl = null;
+        if (dialog != null) { AlertDialog previous = dialog; dialog = null; previous.dismiss(); }
+        if (pendingOffer != null && transport == null) listener.onState("approval-pending");
+        else if (!retainsBackground()) stop();
+        if (transport != null && transport.getParent() instanceof ViewGroup) ((ViewGroup) transport.getParent()).removeView(transport);
+        activity = null;
+        browser = null;
     }
 
-    public void close() { onBackground(); }
+    public void close() { stop(); activity = null; browser = null; }
 
     public boolean requestConnection(String expectedSession, String privateOfferJson) {
         return requestConnection(expectedSession, privateOfferJson, null);
@@ -99,7 +119,7 @@ public final class AgentPeer {
 
     public boolean requestConnection(String expectedSession, String privateOfferJson, String stunUrl) {
         requireMainThread();
-        if (activity.isFinishing() || activity.isDestroyed() || pendingOffer != null || transport != null || dialog != null || !validStun(stunUrl) || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return false;
+        if ((activity != null && (activity.isFinishing() || activity.isDestroyed())) || pendingOffer != null || transport != null || dialog != null || !validStun(stunUrl) || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return false;
         final JSONObject offer;
         try {
             if (expectedSession == null || expectedSession.isEmpty() || expectedSession.length() > 160 || privateOfferJson == null || privateOfferJson.length() > 100000) return false;
@@ -126,7 +146,7 @@ public final class AgentPeer {
 
     public boolean requestHostConnection(String roomId, long expiresAt, String stunUrl) {
         requireMainThread();
-        if (activity.isFinishing() || activity.isDestroyed() || pendingOffer != null || transport != null || dialog != null || !validStun(stunUrl) || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) || roomId == null || !roomId.matches("[A-Za-z0-9_-]{22}") || expiresAt <= System.currentTimeMillis() || expiresAt > System.currentTimeMillis() + 125000) return false;
+        if ((activity != null && (activity.isFinishing() || activity.isDestroyed())) || pendingOffer != null || transport != null || dialog != null || !validStun(stunUrl) || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) || roomId == null || !roomId.matches("[A-Za-z0-9_-]{22}") || expiresAt <= System.currentTimeMillis() || expiresAt > System.currentTimeMillis() + 125000) return false;
         session = roomId;
         stunServer = stunUrl;
         expires = expiresAt;
@@ -169,7 +189,7 @@ public final class AgentPeer {
     private void confirmSessionControl(long requestGeneration) {
         if (!active(requestGeneration) || pendingOffer == null) { stop(); return; }
         dialog = new AlertDialog.Builder(activity).setTitle("Grant Tether session control?")
-            .setMessage("For up to 10 minutes, the agent can see Tether's visible content, present or close content, direct Jolt, navigate, scroll, and enter ordinary text without repeated approval. Ordinary webpage taps are included. Known consequential actions, such as submit or payment controls, and Enter still require review. Leaving Tether or choosing Disconnect ends access.")
+            .setMessage("The agent can see Tether's visible content, present or close content, direct Jolt, navigate, scroll, and enter ordinary text without repeated approval. Ordinary webpage taps are included. Known consequential actions, such as submit or payment controls, and Enter still require review. Leaving Tether suspends page control. If you enabled background Jolt restoration, the connection remains active for attention only; Disconnect ends access.")
             .setNegativeButton("Cancel", (ignored, which) -> { dialog = null; handler.post(() -> showPendingOffer(requestGeneration)); })
             .setPositiveButton("Grant session", (ignored, which) -> allowConnection(requestGeneration, true))
             .setOnCancelListener(ignored -> stop()).create();
@@ -180,6 +200,7 @@ public final class AgentPeer {
         dialog = null;
         if (!active(requestGeneration)) { stop(); return; }
         sessionControl = grantSession;
+        backgroundRestore = listener.prepareBackgroundRestore();
         JSONObject offer = pendingOffer;
         pendingOffer = null;
         if (pendingHost) listener.onHostApproved();
@@ -191,6 +212,7 @@ public final class AgentPeer {
         generation++;
         connected = false;
         sessionControl = false;
+        backgroundRestore = false;
         session = frame = frameUrl = null;
         stunServer = null;
         pendingOffer = null;
@@ -210,8 +232,8 @@ public final class AgentPeer {
     private void startTransport(JSONObject offer, long requestGeneration) {
         if (!active(requestGeneration)) return;
         WebViewAssetLoader assets = new WebViewAssetLoader.Builder().setDomain("tether-peer.invalid")
-            .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(activity)).build();
-        transport = new WebView(activity);
+            .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(context)).build();
+        transport = new WebView(context);
         WebView peer = transport;
         peer.getSettings().setJavaScriptEnabled(true);
         peer.getSettings().setAllowFileAccess(false);
@@ -221,7 +243,7 @@ public final class AgentPeer {
         peer.setClickable(false);
         peer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         WebViewCompat.addWebMessageListener(peer, "agentNative", Collections.singleton(ORIGIN), (view, message, origin, mainFrame, reply) -> {
-            if (!mainFrame || !ORIGIN.equals(origin.toString()) || transport != view || !active(requestGeneration)) return;
+            if (!mainFrame || !ORIGIN.equals(origin.toString()) || transport != view || !sessionActive(requestGeneration)) return;
             handlePeerMessage(message.getData(), requestGeneration);
         });
         peer.setWebViewClient(new WebViewClient() {
@@ -266,7 +288,7 @@ public final class AgentPeer {
                     if (!"direct".equals(path) && !"relay".equals(path)) path = "unknown";
                     connected = true;
                     listener.onState("connected:" + path + (sessionControl ? ":session" : ""));
-                    if (sessionControl) handler.postDelayed(() -> { if (active(requestGeneration) && sessionControl) stop(); }, 10 * 60_000L);
+
                     break;
                 case "request":
                     if (connected) requestOperation(message.optString("data"), requestGeneration);
@@ -288,6 +310,15 @@ public final class AgentPeer {
             if (!id.matches("[A-Za-z0-9._-]{1,80}") || requestIds.size() >= 1024 || !requestIds.add(id)) return;
             if (dialog != null || SystemClock.elapsedRealtime() - lastRequestAt < 750) { sendResult(id, false, null); return; }
             lastRequestAt = SystemClock.elapsedRealtime();
+            if (!active(requestGeneration)) {
+                if (retainsBackground() && "show_jolt".equals(type)) {
+                    listener.restoreInBackground(ok -> {
+                        if (sessionActive(requestGeneration) && connected) sendResult(id, ok, null);
+                    });
+                } else sendResult(id, false, null);
+                return;
+            }
+            long requestUiEpoch = uiEpoch;
             if ("present_openui".equals(type) || "present_decision".equals(type) || "view_canvas".equals(type) || "jolt_message".equals(type)
                     || "jolt_react".equals(type) || "jolt_sound".equals(type) || "show_jolt".equals(type) || "jolt_status".equals(type) || "close_openui".equals(type) || "show_home".equals(type)) {
                 String source = "present_decision".equals(type) ? decisionSource(request) : request.optString("source");
@@ -309,9 +340,9 @@ public final class AgentPeer {
                     default: description = "Allow the agent to open Tether home?";
                 }
                 Runnable operation = () -> {
-                    if (!active(requestGeneration) || !connected || ("view_canvas".equals(type) && !activity.hasWindowFocus())) { sendResult(id, false, null); return; }
+                    if (!uiActive(requestGeneration, requestUiEpoch) || !connected || ("view_canvas".equals(type) && !activity.hasWindowFocus())) { sendResult(id, false, null); return; }
                     try {
-                        if ("view_canvas".equals(type)) captureCanvas(id, requestGeneration);
+                        if ("view_canvas".equals(type)) captureCanvas(id, requestGeneration, requestUiEpoch);
                         else if ("present_openui".equals(type)) sendResult(id, listener.onOpenUi(source), null);
                         else if ("present_decision".equals(type)) sendResult(id, listener.onDecision(source, request.optJSONArray("options")), null);
                         else if ("jolt_status".equals(type)) sendResult(id, true, listener.onCanvasState());
@@ -342,17 +373,17 @@ public final class AgentPeer {
             else if ("key".equals(type)) description = "Allow the agent to press " + key + " in the selected field?" + ("Enter".equals(key) ? " This may submit a form." : "");
             else description = "Allow the agent to open this address?\n\n" + target;
             Runnable operation = () -> {
-                if (!active(requestGeneration) || !connected || !listener.browserVisible() || !browser.isShown() || !browser.hasWindowFocus() || !currentUrl.equals(browser.getUrl())) { sendResult(id, false, null); return; }
+                if (!uiActive(requestGeneration, requestUiEpoch) || !connected || !listener.browserVisible() || !browser.isShown() || !browser.hasWindowFocus() || !currentUrl.equals(browser.getUrl())) { sendResult(id, false, null); return; }
                 if ("view".equals(type)) capture(id, currentUrl);
                 else if ("tap".equals(type)) tap(id, x, y);
                 else if ("scroll".equals(type)) scroll(id, direction);
-                else if ("type_text".equals(type) || "key".equals(type)) editText(id, type, text, key, expectedFrame, currentUrl, requestGeneration);
+                else if ("type_text".equals(type) || "key".equals(type)) editText(id, type, text, key, expectedFrame, currentUrl, requestGeneration, requestUiEpoch);
                 else { frame = null; browser.loadUrl(target); sendResult(id, true, null); }
             };
             boolean routine = sessionControl && !("key".equals(type) && "Enter".equals(key));
             if (sessionControl && "tap".equals(type)) {
                 classifyTap(x, y, ordinary -> {
-                    if (!active(requestGeneration) || !connected || !expectedFrame.equals(frame) || !currentUrl.equals(browser.getUrl())) { sendResult(id, false, null); return; }
+                    if (!uiActive(requestGeneration, requestUiEpoch) || !connected || !expectedFrame.equals(frame) || !currentUrl.equals(browser.getUrl())) { sendResult(id, false, null); return; }
                     approveOperation(id, description, ordinary, operation);
                 });
             } else approveOperation(id, description, routine, operation);
@@ -396,7 +427,7 @@ public final class AgentPeer {
         dialog.show();
     }
 
-    private void captureCanvas(String id, long requestGeneration) {
+    private void captureCanvas(String id, long requestGeneration, long requestUiEpoch) {
         View canvas = listener.canvas();
         if (canvas == null || !canvas.isShown() || canvas.getWidth() <= 0 || canvas.getHeight() <= 0) { sendResult(id, false, null); return; }
         int[] position = new int[2]; canvas.getLocationInWindow(position);
@@ -406,7 +437,7 @@ public final class AgentPeer {
         try {
             android.view.PixelCopy.request(activity.getWindow(), region, bitmap, result -> {
                 try {
-                    if (result != android.view.PixelCopy.SUCCESS || !active(requestGeneration) || !connected || !activity.hasWindowFocus()) { sendResult(id, false, null); return; }
+                    if (result != android.view.PixelCopy.SUCCESS || !uiActive(requestGeneration, requestUiEpoch) || !connected || !activity.hasWindowFocus()) { sendResult(id, false, null); return; }
                     ByteArrayOutputStream bytes = new ByteArrayOutputStream();
                     bitmap.compress(Bitmap.CompressFormat.JPEG, 42, bytes);
                     if (bytes.size() > 40000) { sendResult(id, false, null); return; }
@@ -456,9 +487,9 @@ public final class AgentPeer {
         sendResult(id, true, null);
     }
 
-    private void editText(String id, String type, String text, String key, String expectedFrame, String url, long requestGeneration) {
+    private void editText(String id, String type, String text, String key, String expectedFrame, String url, long requestGeneration, long requestUiEpoch) {
         browser.evaluateJavascript("(()=>{const e=document.activeElement;if(!e||e.disabled||e.readOnly)return false;const tag=e.tagName;const ordinary=tag==='TEXTAREA'||(tag==='INPUT'&&(e.type==='text'||e.type==='search'))||e.isContentEditable;const sensitive=/password|one-time-code|cc-|otp|pin|secret|token|card|cvc|cvv/i.test([e.autocomplete,e.name,e.id,e.getAttribute('aria-label')].join(' '));return ordinary&&!sensitive;})()", answer -> {
-            if (!"true".equals(answer) || !active(requestGeneration) || !connected || !listener.browserVisible() || !browser.isShown() || !browser.hasWindowFocus() || !browser.hasFocus() || !url.equals(browser.getUrl()) || expectedFrame == null || !expectedFrame.equals(frame) || browser.getWidth() != frameWidth || browser.getHeight() != frameHeight) { sendResult(id, false, null); return; }
+            if (!"true".equals(answer) || !uiActive(requestGeneration, requestUiEpoch) || !connected || !listener.browserVisible() || !browser.isShown() || !browser.hasWindowFocus() || !browser.hasFocus() || !url.equals(browser.getUrl()) || expectedFrame == null || !expectedFrame.equals(frame) || browser.getWidth() != frameWidth || browser.getHeight() != frameHeight) { sendResult(id, false, null); return; }
             android.view.inputmethod.EditorInfo info = new android.view.inputmethod.EditorInfo();
             android.view.inputmethod.InputConnection input = browser.onCreateInputConnection(info);
             int kind = info.inputType & android.text.InputType.TYPE_MASK_CLASS;
@@ -501,7 +532,7 @@ public final class AgentPeer {
     }
 
     private void sendResult(String id, boolean allowed, JSONObject data) {
-        if (transport == null || !foreground || !connected) return;
+        if (transport == null || !connected) return;
         try {
             JSONObject result = new JSONObject().put("type", "result").put("id", id).put("allowed", allowed);
             if (data != null) result.put("data", data);
@@ -520,7 +551,15 @@ public final class AgentPeer {
     }
 
     private boolean active(long expectedGeneration) {
-        return foreground && !activity.isFinishing() && !activity.isDestroyed() && generation == expectedGeneration && (connected || System.currentTimeMillis() < expires);
+        return foreground && activity != null && browser != null && !activity.isFinishing() && !activity.isDestroyed() && sessionActive(expectedGeneration);
+    }
+
+    private boolean sessionActive(long expectedGeneration) {
+        return generation == expectedGeneration && (connected || System.currentTimeMillis() < expires);
+    }
+
+    private boolean uiActive(long expectedGeneration, long expectedUiEpoch) {
+        return uiEpoch == expectedUiEpoch && active(expectedGeneration);
     }
 
     static boolean validStun(String value) {

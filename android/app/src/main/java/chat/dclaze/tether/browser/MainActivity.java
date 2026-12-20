@@ -60,6 +60,7 @@ public final class MainActivity extends Activity {
     private TextView agentMessage;
     private LinearLayout agentMessageRow;
     private AgentRendezvous agent;
+    private AgentRendezvous.Listener agentListener;
     private String agentState = "stopped";
     private long agentSessionEpoch;
     private Button checkUpdates;
@@ -248,7 +249,7 @@ public final class MainActivity extends Activity {
         browserSurface.addView(pointers, new FrameLayout.LayoutParams(-1, -1));
         root.addView(browserSurface, new LinearLayout.LayoutParams(-1, 0, 1));
         sharing = new SharedBrowsing(this, web, shareButton, viewers, pointers);
-        agent = new AgentRendezvous(this, web, new AgentRendezvous.Listener() {
+        agentListener = new AgentRendezvous.Listener() {
             @Override public void onState(String state) {
                 agentState = state;
                 agentStatus.setText(state.endsWith(":session") ? "Agent full" : state.startsWith("connected:") ? "Agent on" : "Agent");
@@ -283,7 +284,8 @@ public final class MainActivity extends Activity {
                     if (epoch != agentSessionEpoch || !agent.sendSuggestion(suggestion)) Toast.makeText(MainActivity.this, "Agent is no longer connected", Toast.LENGTH_SHORT).show();
                 });
             }
-        });
+        };
+        agent = AgentRendezvous.attach(this, web, agentListener);
         setContentView(root);
         IntentFilter stateFilter = new IntentFilter(JoltService.STATE_CHANGED);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(joltState, stateFilter, getPackageName() + ".INTERNAL_STATE", null, Context.RECEIVER_NOT_EXPORTED);
@@ -340,9 +342,26 @@ public final class MainActivity extends Activity {
     private void agentJoltSettings() {
         boolean enabled = getPreferences(MODE_PRIVATE).getBoolean("agentRestoreJolt", false);
         new AlertDialog.Builder(this).setTitle("Floating Jolt permission")
-            .setMessage("Allow a connected agent to restore Jolt after you dismiss it? Android's display-over-other-apps permission must already be enabled. This setting is " + (enabled ? "on." : "off."))
+            .setMessage("Allow a connected agent to restore Jolt after you dismiss it, even while Tether is in the background? This keeps only the approved attention connection active. Android's display-over-other-apps permission must already be enabled. This setting is " + (enabled ? "on." : "off."))
             .setNegativeButton("Cancel", null)
-            .setPositiveButton(enabled ? "Disable restore" : "Allow restore", (dialog, which) -> getPreferences(MODE_PRIVATE).edit().putBoolean("agentRestoreJolt", !enabled).apply()).show();
+            .setPositiveButton(enabled ? "Disable restore" : "Allow restore", (dialog, which) -> {
+                if (!enabled && Build.VERSION.SDK_INT >= 33
+                    && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 490);
+                } else {
+                    getPreferences(MODE_PRIVATE).edit().putBoolean("agentRestoreJolt", !enabled).apply();
+                    if (enabled && agent != null) agent.revokeBackgroundRestore();
+                    else if (!enabled) Toast.makeText(this, "Background restoration starts with your next approved connection.", Toast.LENGTH_LONG).show();
+                }
+            }).show();
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == 490 && results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("agentRestoreJolt", true).apply();
+            Toast.makeText(this, "Background restoration starts with your next approved connection.", Toast.LENGTH_LONG).show();
+        }
     }
 
     private void showHome() {
@@ -380,7 +399,7 @@ public final class MainActivity extends Activity {
         }
         if (!"stopped".equals(agentState) && !"failed".equals(agentState)) {
             new AlertDialog.Builder(this).setTitle("Agent connection")
-                .setMessage(agentState.endsWith(":session") ? "Session control granted for up to 10 minutes. Leaving Tether disconnects it." : agentState.startsWith("connected:") ? "Agent connected. Leaving Tether disconnects it." : "Waiting for the agent. You will be asked to approve the connection.")
+                .setMessage(agentState.endsWith(":session") ? "Session control granted. Page controls pause when you leave Tether." : agentState.startsWith("connected:") ? "Agent connected. Page controls pause when you leave Tether." : "Waiting for the agent. You will be asked to approve the connection.")
                 .setNeutralButton("Jolt settings", (dialog, which) -> new Handler(Looper.getMainLooper()).post(this::agentJoltSettings))
                 .setNegativeButton("Keep", null).setPositiveButton("Disconnect", (dialog, which) -> agent.stop()).show();
             return;
@@ -513,7 +532,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         foreground = true;
-        if (agent != null) agent.onForeground();
+        if (agentListener != null) { agent = AgentRendezvous.attach(this, web, agentListener); agent.onForeground(); }
         refreshJoltState();
         if (joltButton != null) joltButton.setAwake(true);
         if (homeJolt != null) homeJolt.setAwake(hero.getVisibility() == View.VISIBLE);
@@ -531,7 +550,7 @@ public final class MainActivity extends Activity {
             });
         }
     }
-    @Override protected void onPause() { foreground = false; if (agent != null) agent.onBackground(); if (sharing != null) sharing.stop(); if (joltButton != null) joltButton.setAwake(false); if (homeJolt != null) homeJolt.setAwake(false); super.onPause(); }
+    @Override protected void onPause() { foreground = false; if (agent != null) agent.detach(this); if (sharing != null) sharing.stop(); if (joltButton != null) joltButton.setAwake(false); if (homeJolt != null) homeJolt.setAwake(false); super.onPause(); }
     private void startJolt() { startForegroundService(new Intent(this, JoltService.class)); if (homeAction != null) homeAction.setVisibility(View.GONE); }
     private void setJoltActive(boolean active) {
         joltActive = active;
@@ -588,7 +607,7 @@ public final class MainActivity extends Activity {
         state.putBoolean("awaitingAppInfo", awaitingAppInfo);
         super.onSaveInstanceState(state); web.saveState(state);
     }
-    @Override public void onDestroy() { closeInteractiveContent(); unregisterReceiver(joltState); if (agent != null) agent.close(); if (sharing != null) sharing.close(); joltSound.close(); web.destroy(); super.onDestroy(); }
+    @Override public void onDestroy() { closeInteractiveContent(); unregisterReceiver(joltState); if (agent != null) agent.destroyActivity(this); if (sharing != null) sharing.close(); joltSound.close(); web.destroy(); super.onDestroy(); }
     private GradientDrawable rounded(int color, int radius) { GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(radius)); return d; }
     private int dp(int n) { return (int)(getResources().getDisplayMetrics().density * n + .5f); }
 }
