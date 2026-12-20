@@ -65,10 +65,11 @@
         notify({ type: 'answer', version: 1, session, expires, sdp: peer.localDescription.sdp });
       } catch { stop(); notify({ type: 'ended', reason: 'negotiation failed' }); }
     },
-    async create(newSession, newExpires, stunUrl) {
+    async create(newSession, newExpires, stunUrl, label = "tether-proof") {
       try {
         const active = initialize(newSession, newExpires, stunUrl);
-        bindChannel(active, peer.createDataChannel('tether-proof'));
+        if (label !== 'tether-proof' && label !== 'tether-viewer') throw new Error('invalid channel');
+        bindChannel(active, peer.createDataChannel(label));
         await peer.setLocalDescription(await peer.createOffer());
         await gather(peer);
         if (active === peer && Date.now() < expires) notify({ type: 'offer', version: 1, session, expires, sdp: peer.localDescription.sdp });
@@ -82,6 +83,10 @@
     },
     send(value) {
       if (!channel || channel.readyState !== 'open' || typeof value !== 'string' || value.length > 60000) return false;
+      channel.send(value); return true;
+    },
+    sendViewer(value) {
+      if (!channel || channel.label !== 'tether-viewer' || channel.readyState !== 'open' || typeof value !== 'string' || value.length > 60000 || channel.bufferedAmount > 120000) return false;
       channel.send(value); return true;
     },
     stop

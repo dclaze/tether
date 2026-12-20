@@ -468,6 +468,7 @@ final class SharedBrowsing {
         private JSONArray people = new JSONArray();
         private JSONArray pings = new JSONArray();
         private long pingTime;
+        void setPeople(JSONArray participants) { people = participants; invalidate(); }
         void ping(JSONArray events) {
             if (events == null || events.length() == 0) return;
             pings = events;

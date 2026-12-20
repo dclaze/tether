@@ -59,6 +59,9 @@ export class AgentPeerBridge {
         this.pending = null;
         clearTimeout(pending.timer);
         pending.resolve(message);
+      } else if (message.type === 'viewer_choice' && message.source === 'guest' && message.nameSelfReported === true && typeof message.participantId === 'string' && /^[A-Za-z0-9_-]{22}$/.test(message.participantId) && typeof message.name === 'string' && message.name.length <= 48 && typeof message.option === 'string' && message.option.length <= 200) {
+        this.events.push({ type: 'viewer_choice', source: 'guest', nameSelfReported: true, participantId: message.participantId, name: message.name, option: message.option });
+        if (this.events.length > 64) this.events.shift();
       } else if (message.type === 'suggestion' && typeof message.text === 'string' && message.text.length <= 4096) {
         this.events.push({ type: 'suggestion', text: message.text });
         if (this.events.length > 64) this.events.shift();

@@ -72,9 +72,12 @@ public final class MainActivity extends Activity {
         }
     };
     private SharedBrowsing sharing;
+    private DirectViewerHost directViewer;
     private FrameLayout browserSurface;
     private LinearLayout interactiveSurface;
     private TetherOpenUI interactiveRenderer;
+    private java.util.Set<String> currentDecisionOptions;
+    private long currentDecisionEpoch;
     private static final String RADIO_ORIGIN = "https://radio-club-study-2026.dclaze.chatgpt.site";
 
     @Override public void onCreate(Bundle state) {
@@ -229,9 +232,11 @@ public final class MainActivity extends Activity {
             }
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 if (sharing != null) sharing.pageChanged();
+                if (directViewer != null) directViewer.pageChanged();
             }
             @Override public void onPageFinished(WebView view, String url) {
                 if (sharing != null) sharing.pageChanged();
+                if (directViewer != null) directViewer.pageChanged();
                 boolean isHome = url != null && url.startsWith("https://tether.invalid/");
                 setHomeControlsVisible(isHome && interactiveSurface == null);
                 if (url != null && !isHome) address.setText(url);
@@ -295,7 +300,14 @@ public final class MainActivity extends Activity {
             }
         };
         agent = AgentRendezvous.attach(this, web, agentListener, AgentSessionService.backgroundLifecycle());
-        setContentView(root);
+        FrameLayout appSurface = new FrameLayout(this);
+        appSurface.addView(root, new FrameLayout.LayoutParams(-1, -1));
+        if (!BuildConfig.AGENT_SIGNALING_ORIGIN.isEmpty()) {
+            SharedBrowsing.PointerOverlay viewerPointers = new SharedBrowsing.PointerOverlay(this);
+            appSurface.addView(viewerPointers, new FrameLayout.LayoutParams(-1, -1));
+            directViewer = new DirectViewerHost(this, appSurface, web, () -> interactiveRenderer != null ? (WebView) interactiveRenderer.getView() : web, () -> currentDecisionOptions, this::sendGuestChoice, shareButton, viewers, viewerPointers, sharing);
+        }
+        setContentView(appSurface);
         IntentFilter stateFilter = new IntentFilter(JoltService.STATE_CHANGED);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(joltState, stateFilter, getPackageName() + ".INTERNAL_STATE", null, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(joltState, stateFilter, getPackageName() + ".INTERNAL_STATE", null);
@@ -441,6 +453,14 @@ public final class MainActivity extends Activity {
         soundControls.setVisibility(visibility);
         homeJolt.setAwake(visible);
     }
+    private boolean sendGuestChoice(String participantId, String name, String option) {
+        if (!foreground || agent == null || currentDecisionOptions == null || currentDecisionEpoch != agentSessionEpoch || !currentDecisionOptions.contains(option)) return false;
+        if (!agent.sendViewerChoice(participantId, name, option)) return false;
+        Toast.makeText(this, name + " chose " + option, Toast.LENGTH_SHORT).show();
+        closeInteractiveContent();
+        return true;
+    }
+
     boolean showInteractiveContent(String source, java.util.function.Consumer<String> onSuggestion) {
         return showInteractiveContent(source, onSuggestion, null);
     }
@@ -470,7 +490,10 @@ public final class MainActivity extends Activity {
             browserBack.setVisibility(View.GONE);
             address.setVisibility(View.GONE);
             browserToolbar.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            currentDecisionOptions = decisionChoices;
+            currentDecisionEpoch = agentSessionEpoch;
             interactiveRenderer.render(source, false);
+            if (directViewer != null) directViewer.pageChanged();
             return true;
         } catch (UnsupportedOperationException | IllegalArgumentException error) {
             closeInteractiveContent();
@@ -480,6 +503,7 @@ public final class MainActivity extends Activity {
     }
     private void closeInteractiveContent() {
         boolean hadInteractiveContent = interactiveSurface != null;
+        currentDecisionOptions = null;
         if (interactiveRenderer != null) {
             View content = interactiveRenderer.getView();
             if (content.getParent() instanceof android.view.ViewGroup) ((android.view.ViewGroup) content.getParent()).removeView(content);
@@ -488,6 +512,7 @@ public final class MainActivity extends Activity {
         }
         if (interactiveSurface != null) { browserSurface.removeView(interactiveSurface); interactiveSurface = null; }
         if (hadInteractiveContent && !isFinishing() && !isDestroyed()) {
+            if (directViewer != null) directViewer.pageChanged();
             browserBack.setVisibility(View.VISIBLE);
             address.setVisibility(View.VISIBLE);
             browserToolbar.setGravity(Gravity.CENTER_VERTICAL);
@@ -547,6 +572,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         foreground = true;
         if (agentListener != null) { agent = AgentRendezvous.attach(this, web, agentListener, AgentSessionService.backgroundLifecycle()); agent.onForeground(); }
+        if (directViewer != null) directViewer.onForeground();
         refreshJoltState();
         if (joltButton != null) joltButton.setAwake(true);
         if (homeJolt != null) homeJolt.setAwake(hero.getVisibility() == View.VISIBLE);
@@ -564,7 +590,7 @@ public final class MainActivity extends Activity {
             });
         }
     }
-    @Override protected void onPause() { foreground = false; if (agent != null) agent.detach(this); if (sharing != null) sharing.stop(); if (joltButton != null) joltButton.setAwake(false); if (homeJolt != null) homeJolt.setAwake(false); super.onPause(); }
+    @Override protected void onPause() { foreground = false; if (agent != null) agent.detach(this); if (sharing != null) sharing.stop(); if (directViewer != null) directViewer.onBackground(); if (joltButton != null) joltButton.setAwake(false); if (homeJolt != null) homeJolt.setAwake(false); super.onPause(); }
     private void startJolt() { startForegroundService(new Intent(this, JoltService.class)); if (homeAction != null) homeAction.setVisibility(View.GONE); }
     private void setJoltActive(boolean active) {
         joltActive = active;
@@ -621,7 +647,7 @@ public final class MainActivity extends Activity {
         state.putBoolean("awaitingAppInfo", awaitingAppInfo);
         super.onSaveInstanceState(state); web.saveState(state);
     }
-    @Override public void onDestroy() { closeInteractiveContent(); unregisterReceiver(joltState); if (agent != null) agent.destroyActivity(this); if (sharing != null) sharing.close(); joltSound.close(); if (web.getParent() instanceof android.view.ViewGroup) ((android.view.ViewGroup) web.getParent()).removeView(web); web.destroy(); super.onDestroy(); }
+    @Override public void onDestroy() { closeInteractiveContent(); unregisterReceiver(joltState); if (agent != null) agent.destroyActivity(this); if (sharing != null) sharing.close(); if (directViewer != null) directViewer.close(); joltSound.close(); if (web.getParent() instanceof android.view.ViewGroup) ((android.view.ViewGroup) web.getParent()).removeView(web); web.destroy(); super.onDestroy(); }
     private GradientDrawable rounded(int color, int radius) { GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(radius)); return d; }
     private int dp(int n) { return (int)(getResources().getDisplayMetrics().density * n + .5f); }
 }

@@ -36,6 +36,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         default boolean onCanvasAction(String type, String message) { return false; }
         default JSONObject onCanvasState() { return new JSONObject(); }
         default void onBackgroundMessage(String message) { }
+        default void onViewerMessage(String packet) { }
     }
 
     public interface BackgroundLifecycle {
@@ -48,6 +49,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     private static AgentRendezvous shared;
     private final Context context;
     private final BackgroundLifecycle background;
+    private final boolean viewerMode;
     private Listener listener;
     private Activity attachedActivity;
     private String currentState = "stopped";
@@ -61,14 +63,19 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     private long expires;
     private boolean waitingForPeer, pendingPeer, approved;
     private volatile boolean networkApproved;
+    private long viewerBackoff = 3500;
+    private long nextViewerRequestAt;
     private boolean closed;
     private boolean foreground;
     private long cursor;
 
-    private AgentRendezvous(Context context, BackgroundLifecycle background) {
+    private AgentRendezvous(Context context, BackgroundLifecycle background) { this(context, background, false); }
+
+    private AgentRendezvous(Context context, BackgroundLifecycle background, boolean viewerMode) {
         this.context = context.getApplicationContext();
         this.background = background;
-        peer = new AgentPeer(context, this);
+        this.viewerMode = viewerMode;
+        peer = new AgentPeer(context, this, viewerMode);
     }
 
     public AgentRendezvous(Activity activity, WebView browser, Listener listener) {
@@ -76,6 +83,15 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         attachedActivity = activity;
         this.listener = listener;
         peer.attach(activity, browser);
+    }
+
+    static AgentRendezvous viewer(Activity activity, WebView browser, Listener listener) {
+        requireMain();
+        AgentRendezvous connection = new AgentRendezvous(activity, new BackgroundLifecycle() {}, true);
+        connection.attachedActivity = activity;
+        connection.listener = listener;
+        connection.peer.attach(activity, browser);
+        return connection;
     }
 
     public static AgentRendezvous attach(Activity activity, WebView browser, Listener listener, BackgroundLifecycle background) {
@@ -150,7 +166,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         publishState("creating-room");
         network.execute(() -> {
             try {
-                JSONObject created = request(origin, "POST", "/v1/rooms", null, new JSONObject());
+                JSONObject created = pacedRequest(origin, "POST", "/v1/rooms", null, new JSONObject());
                 String id = created.getString("id"), token = created.getString("hostToken"), invitation = created.getString("inviteToken");
                 long deadline = created.getLong("expiresAt");
                 if (!id.matches("[A-Za-z0-9_-]{22}") || !token.matches("[A-Za-z0-9_-]{43}") || !invitation.matches("[A-Za-z0-9_-]{43}") || deadline <= System.currentTimeMillis() || deadline > System.currentTimeMillis() + 125000) throw new IllegalArgumentException("Invalid room");
@@ -172,8 +188,9 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         requireMain();
         if (!foreground || Build.VERSION.SDK_INT < 33 || room == null || !waitingForPeer || System.currentTimeMillis() >= expires) return false;
         try {
-            String invitation = new JSONObject().put("origin", base).put("id", room).put("inviteToken", inviteToken).put("key", key).put("expiresAt", expires).toString();
-            ClipData clip = ClipData.newPlainText("Tether invitation", invitation);
+            String invitation = viewerMode ? viewerLink() : privateInvitation();
+            if (invitation == null) return false;
+            ClipData clip = ClipData.newPlainText(viewerMode ? "Tether viewer invitation" : "Tether invitation", invitation);
             PersistableBundle extras = new PersistableBundle();
             extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
             clip.getDescription().setExtras(extras);
@@ -182,6 +199,28 @@ public final class AgentRendezvous implements AgentPeer.Listener {
             return true;
         } catch (Exception unavailable) { return false; }
     }
+
+    String viewerLink() {
+        requireMain();
+        if (!viewerMode) return null;
+        String invitation = privateInvitation();
+        if (invitation == null) return null;
+        String fragment = android.util.Base64.encodeToString(invitation.getBytes(StandardCharsets.UTF_8), android.util.Base64.URL_SAFE | android.util.Base64.NO_WRAP | android.util.Base64.NO_PADDING);
+        return base + "/viewer#invite=" + fragment;
+    }
+
+    String privateInvitation() {
+        requireMain();
+        if (!foreground || room == null || !waitingForPeer || System.currentTimeMillis() >= expires) return null;
+        try {
+            JSONObject invitation = new JSONObject().put("origin", base).put("id", room).put("inviteToken", inviteToken).put("key", key).put("expiresAt", expires);
+            if (viewerMode) invitation.put("role", "viewer");
+            return invitation.toString();
+        } catch (Exception unavailable) { return null; }
+    }
+
+    boolean sendViewerPacket(String packet) { requireMain(); return viewerMode && peer.sendViewerPacket(packet); }
+    @Override public void onViewerMessage(String packet) { if (viewerMode && foreground && listener != null) listener.onViewerMessage(packet); }
 
     public void onForeground() {
         requireMain();
@@ -217,6 +256,8 @@ public final class AgentRendezvous implements AgentPeer.Listener {
 
     public void close() { requireMain(); if (!closed) { stop(); peer.close(); closed = true; if (shared == this) shared = null; } }
 
+    boolean sendViewerChoice(String participantId, String name, String option) { requireMain(); return peer.sendViewerChoice(participantId, name, option); }
+
     public boolean sendSuggestion(String suggestion) { requireMain(); return peer.sendSuggestion(suggestion); }
 
     @Override public void onHostApproved() {
@@ -227,7 +268,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         String origin = base, id = room, token = hostToken;
         network.execute(() -> {
             try {
-                JSONObject result = request(origin, "POST", "/v1/rooms/" + id + "/approve", token, new JSONObject());
+                JSONObject result = pacedRequest(origin, "POST", "/v1/rooms/" + id + "/approve", token, new JSONObject());
                 if (!result.optBoolean("approved") || current != generation) throw new IllegalStateException("Approval failed");
                 networkApproved = true;
             } catch (Exception failure) { fail(current); }
@@ -245,7 +286,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
                 JSONObject offer = validateEnvelope(privateOfferJson, id, deadline, "offer");
                 AgentSignalCrypto.Sealed sealed = AgentSignalCrypto.seal(signalKey, id, deadline, "offer", offer.toString());
                 JSONObject body = new JSONObject().put("type", "offer").put("iv", sealed.iv).put("ciphertext", sealed.ciphertext);
-                request(origin, "POST", "/v1/rooms/" + id + "/messages", token, body);
+                pacedRequest(origin, "POST", "/v1/rooms/" + id + "/messages", token, body);
             } catch (Exception failure) { fail(current); }
         });
     }
@@ -278,7 +319,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         long deadline = expires, after = cursor;
         network.execute(() -> {
             try {
-                JSONObject state = request(origin, "GET", "/v1/rooms/" + id + "/state?after=" + after, token, null);
+                JSONObject state = pacedRequest(origin, "GET", "/v1/rooms/" + id + "/state?after=" + after, token, null);
                 if (state.getLong("expiresAt") != deadline) throw new IllegalStateException("Expiry mismatch");
                 boolean joined = state.getBoolean("joined");
                 JSONArray messages = state.getJSONArray("messages");
@@ -302,9 +343,14 @@ public final class AgentRendezvous implements AgentPeer.Listener {
                         if (!peer.requestHostConnection(id, deadline, stunServer)) { stop(); return; }
                     }
                     if (finalAnswer != null && !peer.applyAnswer(finalAnswer)) { stop(); return; }
-                    main.postDelayed(() -> poll(current), 2000);
+                    viewerBackoff = 3500;
+                    main.postDelayed(() -> poll(current), viewerMode ? 3500 + (long)(Math.random()*500) : 2000);
                 });
-            } catch (Exception failure) { fail(current); }
+            } catch (Exception failure) {
+                if (viewerMode && failure instanceof HttpStatus && ((HttpStatus)failure).code == 429) {
+                    main.post(() -> { if (current == generation) { viewerBackoff = Math.min(10_000, viewerBackoff * 2); main.postDelayed(() -> poll(current), viewerBackoff); } });
+                } else fail(current);
+            }
         });
     }
 
@@ -313,7 +359,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     }
 
     private void deleteRoom(String origin, String id, String token) {
-        network.execute(() -> { try { request(origin, "DELETE", "/v1/rooms/" + id, token, null); } catch (Exception ignored) { } });
+        network.execute(() -> { try { pacedRequest(origin, "DELETE", "/v1/rooms/" + id, token, null); } catch (Exception ignored) { } });
     }
 
     private static JSONObject validateEnvelope(String raw, String room, long deadline, String type) throws Exception {
@@ -321,6 +367,20 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         String sdp = value.getString("sdp");
         if (value.length() != 5 || value.getInt("version") != 1 || !type.equals(value.getString("type")) || !room.equals(value.getString("session")) || value.getLong("expires") != deadline || deadline <= System.currentTimeMillis() || !sdp.startsWith("v=0") || sdp.getBytes(StandardCharsets.UTF_8).length > 12000) throw new IllegalArgumentException("Invalid envelope");
         return value;
+    }
+
+    private JSONObject pacedRequest(String origin, String method, String path, String token, JSONObject body) throws Exception {
+        if (viewerMode) {
+            long delay = nextViewerRequestAt - android.os.SystemClock.elapsedRealtime();
+            if (delay > 0) Thread.sleep(delay);
+            nextViewerRequestAt = android.os.SystemClock.elapsedRealtime() + 1500;
+        }
+        return request(origin, method, path, token, body);
+    }
+
+    private static final class HttpStatus extends java.io.IOException {
+        final int code;
+        HttpStatus(int code) { super("Rendezvous HTTP " + code); this.code = code; }
     }
 
     private static JSONObject request(String origin, String method, String path, String token, JSONObject body) throws Exception {
@@ -338,7 +398,8 @@ public final class AgentRendezvous implements AgentPeer.Listener {
             try (java.io.OutputStream output = connection.getOutputStream()) { output.write(encoded); }
         }
         try {
-            if (connection.getResponseCode() / 100 != 2) throw new IllegalStateException("Rendezvous failed");
+            int code = connection.getResponseCode();
+            if (code / 100 != 2) throw new HttpStatus(code);
             try (InputStream input = connection.getInputStream(); ByteArrayOutputStream result = new ByteArrayOutputStream()) {
                 byte[] buffer = new byte[4096]; int count;
                 while ((count = input.read(buffer)) != -1) { if (result.size() + count > 20000) throw new IllegalStateException("Response too large"); result.write(buffer, 0, count); }
