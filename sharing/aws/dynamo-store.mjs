@@ -139,6 +139,10 @@ export function createDynamoD1({ client, commands, table, clock = Date.now }) {
           return item ? { completed_at: number(item.completed_at) } : null;
         }
         if (query.startsWith('INSERT INTO rendezvous_rates')) return rate(values[0], values[1], values[3]);
+        if (query.startsWith('SELECT id, public_key FROM rendezvous_enrollments')) {
+          const item = await get(`enrollment#${values[0]}`);
+          return item ? { id: string(item.id), public_key: string(item.public_key) } : null;
+        }
         if (query.startsWith('SELECT version, expires_at, state FROM rendezvous_pairs')) {
           const item = await get(`pair#${values[0]}`);
           if (!item || string(item.id) !== values[1]) return null;

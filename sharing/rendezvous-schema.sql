@@ -23,3 +23,8 @@ CREATE TABLE IF NOT EXISTS rendezvous_pairs (
   state TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS rendezvous_pairs_expiry ON rendezvous_pairs(expires_at);
+CREATE TABLE IF NOT EXISTS rendezvous_enrollments (
+  slot INTEGER PRIMARY KEY CHECK (slot BETWEEN 0 AND 15),
+  id TEXT NOT NULL,
+  public_key TEXT NOT NULL
+);

@@ -87,11 +87,15 @@ test('DynamoDB Local persists only authorized pair grants and revokes them atomi
   let now = Date.now() - 120_001;
   const DB = createDynamoD1({ client, commands: dynamo, table, clock: () => now });
   await DB.prepare("INSERT INTO rendezvous_maintenance (id, completed_at) VALUES ('cleanup', ?)").bind(now).run();
-  const enrollmentId = 'synthetic-machine';
+  const enrollmentId = '1-synthetic-machine';
   const enrollmentKey = createSignalKey();
-  const enrollments = JSON.stringify({ [enrollmentId]: { slot: 1, key: enrollmentKey } });
-  const { makePairEnrollmentProof, sealPairOffer } = await import('../../webrtc-proof/pair-crypto.mjs');
-  const handle = createRendezvous({ db: DB, rateKey: 'r'.repeat(43), clock: () => now, enrollments });
+  const { makePairEnrollmentProof, derivePairEnrollmentPublicKey, sealPairOffer } = await import('../../webrtc-proof/pair-crypto.mjs');
+  const { enrollMachine, removeEnrollment } = await import('./enrollment-admin.mjs');
+  const manifest = { enrollmentId, publicKey: derivePairEnrollmentPublicKey(enrollmentKey) };
+  await enrollMachine(client, table, manifest);
+  await assert.rejects(enrollMachine(client, table, { ...manifest, enrollmentId: '1-other-machine' }));
+  await assert.rejects(enrollMachine(client, table, { ...manifest, privateKey: enrollmentKey }));
+  const handle = createRendezvous({ db: DB, rateKey: 'r'.repeat(43), clock: () => now });
   const send = async (path, method = 'GET', token, body, ip = '203.0.113.3') => {
     const response = await handle(new Request(`https://signal.test${path}`, { method, headers: { 'CF-Connecting-IP': ip,
       ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
@@ -126,4 +130,6 @@ test('DynamoDB Local persists only authorized pair grants and revokes them atomi
   assert.equal((await send(pair, 'DELETE', phoneToken)).status, 200);
   assert.equal((await readPair()), undefined);
   assert.equal((await send(pair + '/state', 'GET', machineToken)).status, 404);
+  await removeEnrollment(client, table, enrollmentId);
+  assert.equal((await send('/v1/pairs', 'POST', peerToken, body, '203.0.113.4')).status, 403);
 });

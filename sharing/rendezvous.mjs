@@ -5,29 +5,9 @@ const hex = bytes => Array.from(new Uint8Array(bytes), value => value.toString(1
 const digest = async value => hex(await crypto.subtle.digest('SHA-256', encoder.encode(value)));
 const slots = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
-const enrollmentPattern = /^[A-Za-z0-9_-]{1,64}$/;
-const decode = value => Uint8Array.from(atob(value.replaceAll('-', '+').replaceAll('_', '/') + '='), character => character.charCodeAt(0));
+const enrollmentPattern = /^(0|[1-9]|1[0-5])-[A-Za-z0-9_-]{1,48}$/;
+const decode = value => Uint8Array.from(atob(value.replaceAll('-', '+').replaceAll('_', '/') + '='.repeat((4 - value.length % 4) % 4)), character => character.charCodeAt(0));
 
-function configuredEnrollments(raw) {
-  const result = new Map();
-  const used = new Set();
-  try {
-    const enrollments = JSON.parse(raw || '{}');
-    for (const [id, entry] of Object.entries(enrollments)) {
-      if (!enrollmentPattern.test(id) || !onlyKeys(entry, ['key', 'slot']) || typeof entry.key !== 'string' ||
-          !tokenPattern.test(entry.key) || !Number.isSafeInteger(entry.slot) || entry.slot < 0 || entry.slot > 15 || used.has(entry.slot)) {
-        throw new Error('Invalid enrollment configuration');
-      }
-      used.add(entry.slot);
-      result.set(id, { slot: entry.slot, key: crypto.subtle.importKey('raw', decode(entry.key), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']) });
-    }
-    return result;
-  } catch {
-    // A missing or malformed enrollment configuration disables new persistent
-    // enrollment only. Existing direct sessions and revocation remain available.
-    return new Map();
-  }
-}
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
 const headers = {
   'Cache-Control': 'no-store', 'Content-Type': 'application/json; charset=utf-8',
@@ -64,11 +44,10 @@ async function readJson(request) {
   } finally { if (reader) await reader.cancel().catch(() => {}); }
 }
 
-export function createRendezvous({ db, rateKey, enrollments, clock = Date.now, maxRooms = 64 }) {
+export function createRendezvous({ db, rateKey, clock = Date.now, maxRooms = 64 }) {
   if (!db || typeof rateKey !== 'string' || rateKey.length < 32 || !Number.isSafeInteger(maxRooms) || maxRooms < 1 || maxRooms > 64) {
     throw new Error('Rendezvous configuration required');
   }
-  const authorizedEnrollments = configuredEnrollments(enrollments);
   const hmacKey = crypto.subtle.importKey('raw', encoder.encode(rateKey), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   async function limit(request, category, now) {
     const ip = request.headers.get('CF-Connecting-IP');
@@ -99,9 +78,12 @@ export function createRendezvous({ db, rateKey, enrollments, clock = Date.now, m
     if (request.method === 'POST' && url.pathname === path) {
       if (!onlyKeys(body, ['roomId', 'enrollmentId', 'proof']) || typeof body.roomId !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(body.roomId) ||
           typeof body.enrollmentId !== 'string' || !enrollmentPattern.test(body.enrollmentId) ||
-          typeof body.proof !== 'string' || !tokenPattern.test(body.proof)) fail(400, 'Invalid request');
-      const enrollment = authorizedEnrollments.get(body.enrollmentId);
-      if (!enrollment || !await crypto.subtle.verify('HMAC', await enrollment.key, decode(body.proof),
+          typeof body.proof !== 'string' || !/^[A-Za-z0-9_-]{86}$/.test(body.proof)) fail(400, 'Invalid request');
+      const enrollmentSlot = Number(body.enrollmentId.split('-')[0]);
+      const enrollment = await db.prepare('SELECT id, public_key FROM rendezvous_enrollments WHERE slot = ?').bind(enrollmentSlot).first();
+      if (!enrollment || enrollment.id !== body.enrollmentId || !tokenPattern.test(enrollment.public_key)) fail(403, 'Enrollment unavailable');
+      const publicKey = await crypto.subtle.importKey('raw', decode(enrollment.public_key), 'Ed25519', false, ['verify']);
+      if (!await crypto.subtle.verify('Ed25519', publicKey, decode(body.proof),
         encoder.encode(JSON.stringify(['tether-pair-enrollment-v1', body.enrollmentId, body.roomId, auth[1]])))) fail(403, 'Enrollment unavailable');
       let room;
       let reserved = false;
@@ -122,7 +104,7 @@ export function createRendezvous({ db, rateKey, enrollments, clock = Date.now, m
       const initial = JSON.stringify({ phone: await digest(phoneToken), machine: await digest(machineToken), approved: false, offer: null });
       const offset = crypto.getRandomValues(new Uint8Array(1))[0] % 4;
       for (let attempt = 0; attempt < 4; attempt++) {
-        const slot = slots[enrollment.slot * 4 + (offset + attempt) % 4];
+        const slot = slots[enrollmentSlot * 4 + (offset + attempt) % 4];
         const pairId = slot + random(16).slice(1);
         const result = await db.prepare('INSERT INTO rendezvous_pairs (slot, id, version, expires_at, state) VALUES (?, ?, 0, ?, ?) ON CONFLICT(slot) DO UPDATE SET id = excluded.id, version = 0, expires_at = excluded.expires_at, state = excluded.state WHERE rendezvous_pairs.expires_at <= ?')
           .bind(pairId[0], pairId, room.expires_at, initial, now).run();
@@ -280,7 +262,7 @@ export function createRendezvous({ db, rateKey, enrollments, clock = Date.now, m
 
 export default {
   async fetch(request, env) {
-    try { return await createRendezvous({ db: env.DB, rateKey: env.TETHER_RATE_KEY, enrollments: env.TETHER_PAIR_ENROLLMENTS })(request); }
+    try { return await createRendezvous({ db: env.DB, rateKey: env.TETHER_RATE_KEY })(request); }
     catch { return reply({ error: 'Rendezvous unavailable' }, 503); }
   },
   async scheduled(_event, env) {
