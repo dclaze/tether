@@ -16,6 +16,7 @@ struct BrowserScreen: View {
     @State private var showSetup = false
     @State private var showViewers = false
     @State private var confirmShare = false
+    @State private var showJoin = false
 
     var body: some View {
         @Bindable var browser = browser
@@ -54,6 +55,13 @@ struct BrowserScreen: View {
                     }
                     .accessibilityLabel("Stop sharing")
                 } else {
+                    Button {
+                        showJoin = true
+                    } label: {
+                        Label("Join", systemImage: "rectangle.connected.to.line.below")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .accessibilityLabel("Join a viewer session")
                     Button {
                         showSetup = relayAddress.isEmpty
                         confirmShare = !showSetup
@@ -137,6 +145,7 @@ struct BrowserScreen: View {
             .background(.regularMaterial)
         }
         .tint(Color(red: 0.12, green: 0.50, blue: 0.40))
+        .fullScreenCover(isPresented: $showJoin) { ViewerScreen() }
         .sheet(isPresented: $showSetup) {
             NavigationStack {
                 Form {

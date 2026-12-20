@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src https://8jnduecwz1.execute-api.us-east-1.amazonaws.com; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>tether · Shared session</title>
+  <link rel="stylesheet" href="./viewer.css">
+</head>
+<body>
+  <header><strong>tether</strong><div id="participants" aria-label="Viewers"></div></header>
+  <main>
+    <section id="join" aria-label="Join a shared session">
+      <h1>Join a shared session</h1>
+      <form id="join-form">
+        <label>Your name<input id="name" maxlength="48" autocomplete="name" required></label>
+        <label>Private viewer invitation<input id="invite" type="password" autocomplete="off" required autocapitalize="off" spellcheck="false"></label>
+        <p>Your host must approve before you can see their screen. A direct connection and STUN service may see your IP address.</p>
+        <button type="submit">Join view-only</button>
+      </form>
+    </section>
+    <section id="session" hidden aria-label="Viewer session">
+      <div class="session-bar"><p id="status" role="status">Connecting…</p><button id="leave" class="secondary">Leave</button></div>
+      <div id="surface"><img id="frame" alt="Live shared Tether view" hidden draggable="false"><span id="waiting">Waiting for shared content</span><canvas id="pointers" aria-hidden="true"></canvas></div>
+      <button id="request" hidden>Request control</button>
+      <div id="controls" hidden>
+        <button data-scroll="-350" class="secondary">Scroll up</button><button data-scroll="350" class="secondary">Scroll down</button>
+        <div id="typing" hidden>
+          <input id="text" maxlength="200" placeholder="Text in selected field"><button id="send-text" class="secondary">Send</button>
+          <button data-key="Backspace" class="secondary">Backspace</button><button data-key="Enter" class="secondary">Enter</button>
+        </div>
+      </div>
+    </section>
+    <p id="error" role="alert" hidden></p>
+  </main>
+  <script type="module" src="./viewer.mjs"></script>
+</body>
+</html>

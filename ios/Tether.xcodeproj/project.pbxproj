@@ -8,12 +8,16 @@
 
 /* Begin PBXBuildFile section */
 		04B8310081E5140859963429 /* Browser.swift in Sources */ = {isa = PBXBuildFile; fileRef = EFFBD5D7E8AC23B2FE509634 /* Browser.swift */; };
+		205F93595020368CEA858090 /* ViewerScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = F563A2B44ECC4710EDCFA8B8 /* ViewerScreen.swift */; };
+		329D4093524A2E2ADB10B540 /* ViewerProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DF38C2CCB9A6D2CB430F23A /* ViewerProtocolTests.swift */; };
 		4B19C206F49E4EFE88AC2036 /* Relay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73C66DC785D2847983B4A787 /* Relay.swift */; };
 		692CF5C275AF095C38D989D7 /* Sharing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E4C7E6CE9A5D2456980223B /* Sharing.swift */; };
 		961B698A4901541183E931B8 /* TetherApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13CBE2F70CE41AEB95F83ECE /* TetherApp.swift */; };
 		976FD61BF43DAA7A31D25E7A /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1AF2A07B8380ED28515AB9EE /* Foundation.framework */; };
 		9D5F15852427A6AF0E23C1ED /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1AF2A07B8380ED28515AB9EE /* Foundation.framework */; };
 		A7621CC8C8311E9CE4E73A20 /* RelayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2D593AB7B865DACD39DA122 /* RelayTests.swift */; };
+		A9D9DBF0EE20BB3CE89FED29 /* ViewerProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBE5248D8165606764484277 /* ViewerProtocol.swift */; };
+		D4C21870AB1D3F641C8B433B /* ViewerTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A75D34B46DA36376EED0445 /* ViewerTransport.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -33,8 +37,12 @@
 		5D6B94609A6B0CE8767BA818 /* Tether.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Tether.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		6E4C7E6CE9A5D2456980223B /* Sharing.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Sharing.swift; sourceTree = "<group>"; };
 		73C66DC785D2847983B4A787 /* Relay.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Relay.swift; sourceTree = "<group>"; };
+		8A75D34B46DA36376EED0445 /* ViewerTransport.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ViewerTransport.swift; sourceTree = "<group>"; };
+		8DF38C2CCB9A6D2CB430F23A /* ViewerProtocolTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ViewerProtocolTests.swift; sourceTree = "<group>"; };
 		A2D593AB7B865DACD39DA122 /* RelayTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RelayTests.swift; sourceTree = "<group>"; };
 		EFFBD5D7E8AC23B2FE509634 /* Browser.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Browser.swift; sourceTree = "<group>"; };
+		F563A2B44ECC4710EDCFA8B8 /* ViewerScreen.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ViewerScreen.swift; sourceTree = "<group>"; };
+		FBE5248D8165606764484277 /* ViewerProtocol.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ViewerProtocol.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -72,6 +80,9 @@
 				73C66DC785D2847983B4A787 /* Relay.swift */,
 				6E4C7E6CE9A5D2456980223B /* Sharing.swift */,
 				13CBE2F70CE41AEB95F83ECE /* TetherApp.swift */,
+				FBE5248D8165606764484277 /* ViewerProtocol.swift */,
+				8A75D34B46DA36376EED0445 /* ViewerTransport.swift */,
+				F563A2B44ECC4710EDCFA8B8 /* ViewerScreen.swift */,
 			);
 			name = Tether;
 			path = Tether;
@@ -81,6 +92,7 @@
 			isa = PBXGroup;
 			children = (
 				A2D593AB7B865DACD39DA122 /* RelayTests.swift */,
+				8DF38C2CCB9A6D2CB430F23A /* ViewerProtocolTests.swift */,
 			);
 			name = TetherTests;
 			path = TetherTests;
@@ -209,6 +221,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A7621CC8C8311E9CE4E73A20 /* RelayTests.swift in Sources */,
+				329D4093524A2E2ADB10B540 /* ViewerProtocolTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -220,6 +233,9 @@
 				4B19C206F49E4EFE88AC2036 /* Relay.swift in Sources */,
 				692CF5C275AF095C38D989D7 /* Sharing.swift in Sources */,
 				961B698A4901541183E931B8 /* TetherApp.swift in Sources */,
+				A9D9DBF0EE20BB3CE89FED29 /* ViewerProtocol.swift in Sources */,
+				D4C21870AB1D3F641C8B433B /* ViewerTransport.swift in Sources */,
+				205F93595020368CEA858090 /* ViewerScreen.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

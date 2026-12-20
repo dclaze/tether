@@ -8,8 +8,8 @@ let package = Package(
         .target(
             name: "TetherCore",
             path: "Tether",
-            exclude: ["Browser.swift", "Info.plist", "Sharing.swift", "TetherApp.swift"],
-            sources: ["Relay.swift"]
+            exclude: ["Browser.swift", "Info.plist", "Sharing.swift", "TetherApp.swift", "ViewerTransport.swift", "ViewerScreen.swift"],
+            sources: ["Relay.swift", "ViewerProtocol.swift"]
         ),
         .testTarget(name: "TetherCoreTests", dependencies: ["TetherCore"], path: "TetherTests")
     ]
