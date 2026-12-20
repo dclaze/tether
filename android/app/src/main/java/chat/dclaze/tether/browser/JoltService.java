@@ -37,8 +37,10 @@ public final class JoltService extends Service implements SensorEventListener {
     static final String SIGNAL = "chat.dclaze.tether.browser.SIGNAL_JOLT";
     static final String HOLD_AGENT = "hold-agent";
     static final String HOLD_TOKEN = "agentHold";
-    static final int RESTORE_AGENT = 100, RELEASE_AGENT = 101, AGENT_RESULT = 102;
+    static final int RESTORE_AGENT = 100, RELEASE_AGENT = 101, AGENT_RESULT = 102, REGISTER_AGENT = 103;
     private String agentHold;
+    private IBinder agentClient;
+    private IBinder.DeathRecipient agentDeath;
 
     private WindowManager window;
     private WindowManager.LayoutParams layout;
@@ -52,20 +54,24 @@ public final class JoltService extends Service implements SensorEventListener {
     private final Runnable expireBubble = this::clearBubble;
     private final Messenger presentation = new Messenger(new Handler(Looper.getMainLooper(), message -> {
         if (message.sendingUid == android.os.Process.myUid()
-            && (message.what == RESTORE_AGENT || message.what == RELEASE_AGENT)) {
-            boolean authorized = agentHold != null && agentHold.equals(message.getData().getString(HOLD_TOKEN));
-            boolean restored = false;
-            if (authorized && message.what == RESTORE_AGENT && Settings.canDrawOverlays(this)
+            && (message.what == RESTORE_AGENT || message.what == RELEASE_AGENT || message.what == REGISTER_AGENT)) {
+            String token = message.getData().getString(HOLD_TOKEN);
+            boolean authorized = agentHold != null && agentHold.equals(token);
+            if (authorized && message.what == REGISTER_AGENT && message.replyTo != null) {
+                registerAgentClient(token, message.replyTo.getBinder());
+                return true;
+            }
+            if (authorized && agentClient != null && message.what == RESTORE_AGENT && Settings.canDrawOverlays(this)
                 && getSystemService(PowerManager.class).isInteractive()
-                && !getSystemService(android.app.KeyguardManager.class).isDeviceLocked()) restored = showOverlay();
+                && !getSystemService(android.app.KeyguardManager.class).isDeviceLocked()
+                && showOverlay()) {
+                awaitRestored(token, message.replyTo, message.arg2, 20);
+                return true;
+            }
             if (authorized && message.what == RELEASE_AGENT) {
-                agentHold = null;
-                if (isFloating()) updateNotification(); else stopSelf();
+                releaseAgentHold();
             }
-            if (message.replyTo != null) {
-                try { message.replyTo.send(android.os.Message.obtain(null, AGENT_RESULT, restored ? 1 : 0, message.arg2)); }
-                catch (android.os.RemoteException ignored) { }
-            }
+            replyRestored(message.replyTo, message.arg2, false);
             return true;
         }
         JoltPresentationCommand command = JoltPresentationCommand.decode(
@@ -128,6 +134,10 @@ public final class JoltService extends Service implements SensorEventListener {
         jolt.setFloatingContrast(true);
         jolt.setContentDescription("Jolt. Tap to open tether, drag to move, drag to the bottom target to dismiss, or hold and release to dismiss.");
         jolt.setVisibilityChanged(this::refreshAwake);
+        jolt.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View view) { refreshAwake(); announceState(true); }
+            @Override public void onViewDetachedFromWindow(View view) { refreshAwake(); announceState(false); }
+        });
         int size = dp(96);
         layout = new WindowManager.LayoutParams(size, size, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
@@ -155,12 +165,49 @@ public final class JoltService extends Service implements SensorEventListener {
     private boolean showOverlay() {
         if (jolt == null || window == null || !Settings.canDrawOverlays(this)) return false;
         try {
-            if (!jolt.isAttachedToWindow()) window.addView(jolt, layout);
+            if (jolt.getParent() == null) window.addView(jolt, layout);
             refreshAwake();
-            announceState(true);
             updateNotification();
-            return isFloating();
+            return jolt.getParent() != null;
         } catch (RuntimeException denied) { return false; }
+    }
+
+    private void registerAgentClient(String token, IBinder client) {
+        clearAgentClient();
+        agentClient = client;
+        agentDeath = () -> main.post(() -> {
+            if (token.equals(agentHold) && agentClient == client) releaseAgentHold();
+        });
+        try { client.linkToDeath(agentDeath, 0); }
+        catch (android.os.RemoteException disconnected) { releaseAgentHold(); }
+    }
+
+    private void clearAgentClient() {
+        if (agentClient != null && agentDeath != null) agentClient.unlinkToDeath(agentDeath, 0);
+        agentClient = null;
+        agentDeath = null;
+    }
+
+    private void releaseAgentHold() {
+        clearAgentClient();
+        agentHold = null;
+        if (isFloating()) updateNotification(); else stopSelf();
+    }
+
+    private void awaitRestored(String token, Messenger reply, int request, int attempts) {
+        if (agentHold == null || !agentHold.equals(token) || !Settings.canDrawOverlays(this)) {
+            replyRestored(reply, request, false);
+        } else if (isFloating()) {
+            replyRestored(reply, request, true);
+        } else if (attempts <= 0) {
+            replyRestored(reply, request, false);
+        } else main.postDelayed(() -> awaitRestored(token, reply, request, attempts - 1), 50);
+    }
+
+    private void replyRestored(Messenger reply, int request, boolean restored) {
+        if (reply == null) return;
+        try { reply.send(android.os.Message.obtain(null, AGENT_RESULT, restored ? 1 : 0, request)); }
+        catch (android.os.RemoteException ignored) { }
     }
 
     private void dismissOverlay() {
@@ -168,7 +215,7 @@ public final class JoltService extends Service implements SensorEventListener {
         cancelDrag();
         clearBubble();
         setAwake(false);
-        if (jolt != null && jolt.isAttachedToWindow()) window.removeView(jolt);
+        if (jolt != null && jolt.getParent() != null) window.removeView(jolt);
         announceState(false);
         updateNotification();
     }
@@ -203,7 +250,14 @@ public final class JoltService extends Service implements SensorEventListener {
         if (HOLD_AGENT.equals(intent.getAction())) {
             String token = intent.getStringExtra(HOLD_TOKEN);
             if (token == null || token.isEmpty()) { if (!isFloating()) stopSelf(); }
-            else { agentHold = token; updateNotification(); }
+            else {
+                clearAgentClient();
+                agentHold = token;
+                updateNotification();
+                main.postDelayed(() -> {
+                    if (token.equals(agentHold) && agentClient == null) releaseAgentHold();
+                }, 5000);
+            }
             return START_NOT_STICKY;
         }
         if (intent.getAction() == null) showOverlay();
@@ -371,6 +425,7 @@ public final class JoltService extends Service implements SensorEventListener {
     }
 
     @Override public void onDestroy() {
+        clearAgentClient();
         agentHold = null;
         cancelDrag();
         clearBubble();

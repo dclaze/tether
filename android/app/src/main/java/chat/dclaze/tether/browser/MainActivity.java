@@ -406,7 +406,10 @@ public final class MainActivity extends Activity {
         }
         if (!"stopped".equals(agentState) && !"failed".equals(agentState)) {
             new AlertDialog.Builder(this).setTitle("Agent connection")
-                .setMessage(agentState.endsWith(":session") ? "Session control granted. Page controls pause when you leave Tether." : agentState.startsWith("connected:") ? "Agent connected. Page controls pause when you leave Tether." : "Waiting for the agent. You will be asked to approve the connection.")
+                .setMessage(agentState.startsWith("connected:")
+                    ? (agentState.endsWith(":session") ? "Session control granted. " : "Agent connected. ")
+                        + (agent.backgroundAllowed() ? "Leaving Tether pauses page control; the agent can still restore Jolt. Disconnect ends access." : "Leaving Tether or choosing Disconnect ends access.")
+                    : "Waiting for the agent. You will be asked to approve the connection.")
                 .setNeutralButton("Jolt settings", (dialog, which) -> new Handler(Looper.getMainLooper()).post(this::agentJoltSettings))
                 .setNegativeButton("Keep", null).setPositiveButton("Disconnect", (dialog, which) -> agent.stop()).show();
             return;
@@ -614,7 +617,7 @@ public final class MainActivity extends Activity {
         state.putBoolean("awaitingAppInfo", awaitingAppInfo);
         super.onSaveInstanceState(state); web.saveState(state);
     }
-    @Override public void onDestroy() { closeInteractiveContent(); unregisterReceiver(joltState); if (agent != null) agent.destroyActivity(this); if (sharing != null) sharing.close(); joltSound.close(); web.destroy(); super.onDestroy(); }
+    @Override public void onDestroy() { closeInteractiveContent(); unregisterReceiver(joltState); if (agent != null) agent.destroyActivity(this); if (sharing != null) sharing.close(); joltSound.close(); if (web.getParent() instanceof android.view.ViewGroup) ((android.view.ViewGroup) web.getParent()).removeView(web); web.destroy(); super.onDestroy(); }
     private GradientDrawable rounded(int color, int radius) { GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(radius)); return d; }
     private int dp(int n) { return (int)(getResources().getDisplayMetrics().density * n + .5f); }
 }

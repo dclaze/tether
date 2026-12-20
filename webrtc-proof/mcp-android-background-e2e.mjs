@@ -74,6 +74,7 @@ async function main() {
       await sleep(1000);
       assert.equal((await call('show_jolt')).data.allowed, true, 'Approved background Jolt restoration must succeed');
       await waitFor(() => privateFile('background-restored'));
+      await exec(adb, ['-s', serial, 'shell', 'run-as', application, 'touch', 'files/background-acknowledged']);
       await waitFor(() => privateFile('background-done'));
       await waitFor(async () => (await call('status')).data.state === 'closed');
       process.stdout.write('Home → drag dismiss → MCP restore attached Jolt; revoke disconnected.\n');

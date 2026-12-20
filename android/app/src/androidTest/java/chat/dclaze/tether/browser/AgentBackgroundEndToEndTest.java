@@ -24,10 +24,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTestCase2<MainActivity> {
     public AgentBackgroundEndToEndTest() { super(MainActivity.class); }
 
-    public void testEnabledRestoresAfterHomeAndDismissal() throws Exception { exercise(true); }
-    public void testDisabledDisconnectsOnHome() throws Exception { exercise(false); }
+    public void testEnabledRestoresAfterHomeAndDismissal() throws Exception { exercise(true, false); }
+    public void testEnabledNotificationStop() throws Exception { exercise(true, true); }
+    public void testDisabledDisconnectsOnHome() throws Exception { exercise(false, false); }
 
-    private void exercise(boolean enabled) throws Exception {
+    private void exercise(boolean enabled, boolean notificationStop) throws Exception {
         if (!BuildConfig.SHARE_RELAY_FIXTURE || BuildConfig.AGENT_SIGNALING_ORIGIN.isEmpty()) return;
         Instrumentation instrumentation = getInstrumentation();
         Context context = instrumentation.getTargetContext();
@@ -37,13 +38,13 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
         File ready = new File(context.getFilesDir(), "background-ready");
         File restored = new File(context.getFilesDir(), "background-restored");
         File done = new File(context.getFilesDir(), "background-done");
-        for (File file : new File[]{invitation, pending, ready, restored, done}) file.delete();
+        File acknowledged = new File(context.getFilesDir(), "background-acknowledged");
+        for (File file : new File[]{invitation, pending, ready, restored, done, acknowledged}) file.delete();
 
         context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
-            .putBoolean("joltPromptShown", true).putBoolean("agentRestoreJolt", enabled)
+            .putBoolean("joltPromptShown", true).putBoolean("agentRestoreJolt", false)
             .putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
         shell("appops set " + pkg + " SYSTEM_ALERT_WINDOW allow");
-        if (Build.VERSION.SDK_INT >= 33) shell("pm grant " + pkg + " android.permission.POST_NOTIFICATIONS");
         context.getSharedPreferences("joltPlacement", Context.MODE_PRIVATE).edit().clear().commit();
         MainActivity activity = getActivity();
         AtomicBoolean floating = new AtomicBoolean(false);
@@ -63,6 +64,22 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
                 assertNotNull(button);
                 button.performClick();
             });
+            if (enabled) {
+                click("Jolt settings");
+                click("Allow restore");
+                if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    click("Allow");
+                    waitFor(() -> context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                        == android.content.pm.PackageManager.PERMISSION_GRANTED, "Owner approved notification permission");
+                }
+                waitFor(() -> context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE)
+                    .getBoolean("agentRestoreJolt", false), "Owner enabled background restore through UI");
+                instrumentation.runOnMainSync(() -> {
+                    Button button = findButton(activity.getWindow().getDecorView(), "Connect agent");
+                    assertNotNull(button);
+                    button.performClick();
+                });
+            }
             click("Copy invitation");
             waitFor(clipboard::hasPrimaryClip, "Invitation copied");
             try (FileOutputStream output = new FileOutputStream(pending)) {
@@ -98,15 +115,26 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
                 waitFor(floating::get, "MCP restore reattaches the actual overlay");
                 assertTrue(agent.backgroundAllowed());
                 assertTrue(restored.createNewFile());
+                waitFor(acknowledged::exists, "MCP received attachment acknowledgement");
                 // Return to Tether and recreate Activity without replacing the authenticated peer.
                 shell("am start -n " + pkg + "/chat.dclaze.tether.browser.MainActivity");
                 SystemClock.sleep(500);
                 instrumentation.runOnMainSync(activity::recreate);
                 SystemClock.sleep(1000);
                 assertTrue("Session survives activity recreation", agent.backgroundAllowed());
-                // Revocation follows the same owner stop path as the notification action.
-                instrumentation.runOnMainSync(agent::revokeBackgroundRestore);
-                waitFor(() -> !agent.backgroundAllowed(), "Revocation terminates background grant");
+                if (notificationStop) {
+                    android.app.NotificationManager notifications = context.getSystemService(android.app.NotificationManager.class);
+                    android.app.PendingIntent stop = null;
+                    for (android.service.notification.StatusBarNotification item : notifications.getActiveNotifications()) {
+                        if (item.getId() != 42 || item.getNotification().actions == null) continue;
+                        for (android.app.Notification.Action action : item.getNotification().actions) {
+                            if ("Stop".contentEquals(action.title)) stop = action.actionIntent;
+                        }
+                    }
+                    assertNotNull("Ongoing session notification exposes Stop", stop);
+                    stop.send();
+                } else instrumentation.runOnMainSync(agent::revokeBackgroundRestore);
+                waitFor(() -> !agent.backgroundAllowed(), "Owner stop or revocation terminates background grant");
             }
             assertTrue(done.createNewFile());
         } finally {
@@ -132,7 +160,7 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
             AccessibilityNodeInfo root = getInstrumentation().getUiAutomation().getRootInActiveWindow();
             if (root == null) return false;
             for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByText(text)) {
-                if (text.contentEquals(node.getText()) && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+                if (node.getText() != null && text.equalsIgnoreCase(node.getText().toString()) && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
             }
             return false;
         }, "Click " + text);
