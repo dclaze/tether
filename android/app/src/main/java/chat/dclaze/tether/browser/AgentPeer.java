@@ -44,6 +44,7 @@ public final class AgentPeer {
         default boolean onCanvasAction(String type, String message) { return false; }
         default JSONObject onCanvasState() { return new JSONObject(); }
         default void onHostApproved() { }
+        default boolean authorizationActive() { return true; }
         default boolean durablePairOffered() { return false; }
         default boolean durablePairAvailable() { return false; }
         default void requestPairingPermissions() { }
@@ -618,7 +619,7 @@ public final class AgentPeer {
     }
 
     private void sendResult(String id, boolean allowed, JSONObject data) {
-        if (transport == null || !connected) return;
+        if (transport == null || !connected || !listener.authorizationActive()) return;
         try {
             JSONObject result = new JSONObject().put("type", "result").put("id", id).put("allowed", allowed);
             if (data != null) result.put("data", data);
@@ -641,7 +642,7 @@ public final class AgentPeer {
 
     boolean sendViewerChoice(String participantId, String name, String option) {
         requireMainThread();
-        if (viewerMode || transport == null || !foreground || !connected || participantId == null || !participantId.matches("[A-Za-z0-9_-]{22}") || !validText(name) || name.length() > 48 || !validText(option)) return false;
+        if (viewerMode || transport == null || !foreground || !connected || !listener.authorizationActive() || participantId == null || !participantId.matches("[A-Za-z0-9_-]{22}") || !validText(name) || name.length() > 48 || !validText(option)) return false;
         try {
             JSONObject message = new JSONObject().put("type","viewer_choice").put("source","guest").put("nameSelfReported",true).put("participantId",participantId).put("name",name).put("option",option);
             transport.evaluateJavascript("window.tetherAgent.send(" + JSONObject.quote(message.toString()) + ")",null);
@@ -651,7 +652,7 @@ public final class AgentPeer {
 
     public boolean sendSuggestion(String suggestion) {
         requireMainThread();
-        if (viewerMode || transport == null || !foreground || !connected || suggestion == null || suggestion.getBytes(StandardCharsets.UTF_8).length > 4096) return false;
+        if (viewerMode || transport == null || !foreground || !connected || !listener.authorizationActive() || suggestion == null || suggestion.getBytes(StandardCharsets.UTF_8).length > 4096) return false;
         try {
             JSONObject message = new JSONObject().put("type", "suggestion").put("text", suggestion);
             transport.evaluateJavascript("window.tetherAgent.send(" + JSONObject.quote(message.toString()) + ")", null);
@@ -664,7 +665,7 @@ public final class AgentPeer {
     }
 
     private boolean sessionActive(long expectedGeneration) {
-        return generation == expectedGeneration && (connected || System.currentTimeMillis() < expires);
+        return generation == expectedGeneration && listener.authorizationActive() && (connected || System.currentTimeMillis() < expires);
     }
 
     private boolean uiActive(long expectedGeneration, long expectedUiEpoch) {

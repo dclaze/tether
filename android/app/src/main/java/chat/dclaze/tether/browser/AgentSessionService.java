@@ -31,28 +31,47 @@ public final class AgentSessionService extends Service {
     private Messenger jolt;
     private boolean bound;
     private boolean releasing;
+    private boolean recovering;
+    private int recoveryAttempts;
+    private static final int REGISTER_REQUEST = -1;
     private int bindAttempts;
     private int requestId;
     private Consumer<Boolean> pending;
     private final Runnable restoreTimeout = () -> finishRestore(false);
+    private final Runnable registrationTimeout = this::overlayUnavailable;
+    private final Runnable retryOverlay = this::restartOverlay;
+    private final Runnable bindRetry = this::bindOverlay;
     private final Runnable checkPermission = new Runnable() {
         @Override public void run() {
-            if (owner == null || releasing) return;
+            if (live != this || owner == null || releasing) return;
             if (!Settings.canDrawOverlays(AgentSessionService.this)
-                || !getSystemService(NotificationManager.class).areNotificationsEnabled()) owner.stop();
+                || !notificationsVisible(AgentSessionService.this)) owner.stop();
             else main.postDelayed(this, 2000);
         }
     };
     private final Messenger result = new Messenger(new Handler(Looper.getMainLooper(), message -> {
-        if (message.sendingUid == android.os.Process.myUid() && message.what == JoltService.AGENT_RESULT
-            && message.arg2 == requestId) finishRestore(message.arg1 == 1);
+        if (message.sendingUid == android.os.Process.myUid() && message.what == JoltService.AGENT_RESULT) {
+            if (message.arg2 == REGISTER_REQUEST && !releasing && owner != null) {
+                main.removeCallbacks(registrationTimeout);
+                if (message.arg1 != 1) overlayUnavailable();
+                else if (recovering) {
+                    recovering = false;
+                    recoveryAttempts = 0;
+                    owner.beginPairingResume();
+                }
+            } else if (message.arg2 == requestId) finishRestore(message.arg1 == 1);
+        }
         return true;
     }));
     private final ServiceConnection connection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
             jolt = new Messenger(binder);
             if (releasing) releaseHold();
-            else if (!send(JoltService.REGISTER_AGENT, 0) && owner != null) overlayUnavailable();
+            else if (!send(JoltService.REGISTER_AGENT, REGISTER_REQUEST) && owner != null) overlayUnavailable();
+            else {
+                main.removeCallbacks(registrationTimeout);
+                main.postDelayed(registrationTimeout, 3000);
+            }
         }
         @Override public void onServiceDisconnected(ComponentName name) {
             jolt = null;
@@ -77,13 +96,29 @@ public final class AgentSessionService extends Service {
             }
             @Override public boolean held(AgentRendezvous session) { return heldBy(session); }
             @Override public void release(AgentRendezvous session) { AgentSessionService.release(session); }
+            @Override public void retryRevocation(Context context) { AgentRevocationJobService.schedule(context); }
+            @Override public boolean notificationsVisible(Context context) { return AgentSessionService.notificationsVisible(context); }
         };
     }
 
+    static boolean notificationsVisible(Context context) {
+        NotificationManager notifications = context.getSystemService(NotificationManager.class);
+        return notifications.areNotificationsEnabled() && disabledNotificationChannel(context) == null;
+    }
+
+    static String disabledNotificationChannel(Context context) {
+        NotificationManager notifications = context.getSystemService(NotificationManager.class);
+        for (String channel : new String[]{"agent-session", "jolt"}) {
+            NotificationChannel existing = notifications.getNotificationChannel(channel);
+            if (existing != null && existing.getImportance() == NotificationManager.IMPORTANCE_NONE) return channel;
+        }
+        return null;
+    }
+
     static boolean acquire(Activity activity, AgentRendezvous session) {
-        if (owner == session) return true;
+        if (owner == session) return live == null || !live.recovering;
         if (owner != null || live != null || holdToken != null || !Settings.canDrawOverlays(activity)
-            || !activity.getSystemService(NotificationManager.class).areNotificationsEnabled()) return false;
+            || !notificationsVisible(activity)) return false;
         owner = session;
         holdToken = UUID.randomUUID().toString();
         application = activity.getApplicationContext();
@@ -98,11 +133,11 @@ public final class AgentSessionService extends Service {
         }
     }
 
-    static boolean heldBy(AgentRendezvous session) { return owner == session; }
+    static boolean heldBy(AgentRendezvous session) { return owner == session && (live == null || !live.recovering); }
 
     static void attention(AgentRendezvous session, String type, String text, Consumer<Boolean> reply) {
         if (owner != session || live == null || live.jolt == null || !session.backgroundAllowed()
-            || live.pending != null || !Settings.canDrawOverlays(live)) { reply.accept(false); return; }
+            || live.pending != null || live.recovering || !Settings.canDrawOverlays(live) || !notificationsVisible(live)) { reply.accept(false); return; }
         int operation;
         switch (type) {
             case "show_jolt": operation = JoltService.RESTORE_AGENT; break;
@@ -158,14 +193,8 @@ public final class AgentSessionService extends Service {
                 owner = restored;
                 holdToken = UUID.randomUUID().toString();
                 application = getApplicationContext();
-                try {
-                    startForegroundService(new Intent(this, JoltService.class).setAction(JoltService.HOLD_AGENT)
-                        .putExtra(JoltService.HOLD_TOKEN, holdToken));
-                    restored.beginPairingResume();
-                } catch (RuntimeException unavailable) {
-                    restored.suspendService();
-                    owner = null;
-                }
+                recovering = true;
+                restartOverlay();
             }
         }
         if (owner == null) { stopSelf(); return START_NOT_STICKY; }
@@ -177,22 +206,47 @@ public final class AgentSessionService extends Service {
     }
 
     private void bindOverlay() {
-        if (owner == null || releasing || bound) return;
+        if (live != this || owner == null || releasing || bound) return;
         try { bound = bindService(new Intent(this, JoltService.class), connection, 0); }
         catch (RuntimeException ignored) { bound = false; }
         if (!bound) {
             if (++bindAttempts >= 20) overlayUnavailable();
-            else main.postDelayed(this::bindOverlay, 100);
+            else main.postDelayed(bindRetry, 100);
+        } else {
+            main.removeCallbacks(registrationTimeout);
+            main.postDelayed(registrationTimeout, 3000);
         }
     }
 
     private void overlayUnavailable() {
         AgentRendezvous session = owner;
         if (session == null) return;
-        if (session.hasPairing()) {
-            session.suspendService();
+        if (!session.hasPairing() || !Settings.canDrawOverlays(this) || !notificationsVisible(this)) { session.stop(); return; }
+        session.suspendService();
+        recovering = true;
+        finishRestore(false);
+        main.removeCallbacks(registrationTimeout);
+        main.removeCallbacks(retryOverlay);
+        main.removeCallbacks(bindRetry);
+        if (bound) { unbindService(connection); bound = false; }
+        jolt = null;
+        if (++recoveryAttempts > 5) {
             release(session);
-        } else session.stop();
+            return;
+        }
+        main.postDelayed(retryOverlay, Math.min(8000, 500L << (recoveryAttempts - 1)));
+    }
+
+    private void restartOverlay() {
+        if (live != this || owner == null || releasing) return;
+        if (!Settings.canDrawOverlays(this) || !notificationsVisible(this)) { owner.stop(); return; }
+        bindAttempts = 0;
+        holdToken = UUID.randomUUID().toString();
+        try {
+            startForegroundService(new Intent(this, JoltService.class).setAction(JoltService.HOLD_AGENT)
+                .putExtra(JoltService.HOLD_TOKEN, holdToken));
+            bindOverlay();
+        } catch (RuntimeException unavailable) { overlayUnavailable(); }
     }
 
     private boolean send(int operation, int request) { return send(operation, request, null); }
@@ -219,6 +273,9 @@ public final class AgentSessionService extends Service {
     private void releaseHold() {
         releasing = true;
         main.removeCallbacks(checkPermission);
+        main.removeCallbacks(registrationTimeout);
+        main.removeCallbacks(retryOverlay);
+        main.removeCallbacks(bindRetry);
         finishRestore(false);
         if (!send(JoltService.RELEASE_AGENT, 0)) stopService(new Intent(this, JoltService.class));
         stopSelf();
@@ -237,6 +294,9 @@ public final class AgentSessionService extends Service {
             if (session.hasPairing()) session.suspendService(); else session.stop();
         }
         main.removeCallbacks(checkPermission);
+        main.removeCallbacks(registrationTimeout);
+        main.removeCallbacks(retryOverlay);
+        main.removeCallbacks(bindRetry);
         finishRestore(false);
         if (bound) unbindService(connection);
         live = null;

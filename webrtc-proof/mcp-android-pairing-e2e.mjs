@@ -108,6 +108,27 @@ try {
   await new Promise(resolve => setTimeout(resolve, 900));
   assert.equal((await call('view_canvas')).data?.allowed, false);
 
+  // Kill only the isolated Jolt process. The paired Android foreground service
+  // must rebind and establish a new peer without a fresh approval.
+  const joltPid = (await exec(adb, ['-s', serial, 'shell', 'pidof', app + ':jolt'])).stdout.trim();
+  assert.match(joltPid, /^\d+$/);
+  await exec(adb, ['-s', serial, 'shell', 'run-as', app, 'kill', '-9', joltPid]);
+  await waitFor(async () => await state() !== 'connected', 60_000);
+  await waitFor(async () => await state() === 'connected', 120_000);
+  assert.equal((await call('show_jolt')).data?.allowed, true);
+  await new Promise(resolve => setTimeout(resolve, 900));
+  assert.equal((await call('view_canvas')).data?.allowed, false);
+
+  // Kill the exact assistant helper for this test pair. The named machine
+  // service must recover it without a new connection link or owner approval.
+  const processes = (await exec('ps', ['-axo', 'pid,command'])).stdout.split('\n');
+  const helper = processes.filter(line => line.includes(join(dirname(machine), 'agent-join.mjs')) && line.includes(pairFile));
+  assert.equal(helper.length, 1, 'Exactly one helper owns this fixture pair');
+  process.kill(Number(helper[0].trim().split(/\s+/, 1)[0]), 'SIGKILL');
+  await waitFor(async () => await state() !== 'connected', 60_000);
+  await waitFor(async () => await state() === 'connected', 120_000);
+  assert.equal((await call('show_jolt')).data?.allowed, true);
+
   // Discard the process and its live WebRTC transport; only the owner-approved credential survives.
   assert.equal((await call('stop')).ok, true);
   socket = undefined;
@@ -117,12 +138,22 @@ try {
   assert.equal((await call('jolt_message', { text: 'Reconnected background attention' })).data?.allowed, true);
   await new Promise(resolve => setTimeout(resolve, 900));
   assert.equal((await call('view_canvas')).data?.allowed, false);
+  // Remove the emulator's localhost broker route before the phone revokes.
+  // Machine-side state is still reachable, and the phone must retain a tombstone.
+  await exec(adb, ['-s', serial, 'reverse', '--remove', 'tcp:28765']);
   await touch('pairing-reconnected');
   await waitFor(() => exists('pairing-revoked'));
-  await waitFor(async () => await state() === 'closed', 60_000);
+  await exec(adb, ['-s', serial, 'shell', 'cmd', 'jobscheduler', 'run', '-f', app, '9431']);
+  await new Promise(resolve => setTimeout(resolve, 3000));
+  await touch('pairing-retry-offline');
+  await waitFor(() => exists('pairing-offline-verified'));
+  await exec(adb, ['-s', serial, 'reverse', 'tcp:28765', 'tcp:28765']);
+  await exec(adb, ['-s', serial, 'shell', 'cmd', 'jobscheduler', 'run', '-f', app, '9431']);
+  await waitFor(async () => await state() === 'closed', 90_000);
   await touch('pairing-verified');
-  process.stdout.write('Android durable pairing: explicit grant, offscreen scope, process restart, reconnect, and owner revoke passed.\n');
+  process.stdout.write('Android durable pairing: explicit grant, offscreen scope, Jolt/helper/service recovery, offline revoke retry and server confirmation passed.\n');
 } finally {
+  await exec(adb, ['-s', serial, 'reverse', 'tcp:28765', 'tcp:28765']).catch(() => {});
   if (socket) await call('stop').catch(() => {});
   if (fixture) fixture.kill('SIGTERM');
   await rm(directory, { recursive: true, force: true });

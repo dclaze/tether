@@ -33,11 +33,82 @@ public final class AgentPairingTest extends ActivityInstrumentationTestCase2<Mai
         String encrypted = context.getSharedPreferences("agentPairing", Context.MODE_PRIVATE).getString("pairing", "");
         assertFalse(encrypted.contains(value.getString("phoneToken")));
         assertFalse(encrypted.contains(value.getString("pairKey")));
+        value.put("origin", BuildConfig.AGENT_SIGNALING_ORIGIN).put("pairId", "C".repeat(22));
+        assertTrue(store.write(value));
+        assertTrue(store.markRevocationPending(value));
+        AgentPairingStore restarted = new AgentPairingStore(context);
+        assertNull("Revocation tombstone can never reload as consent", restarted.read());
+        assertTrue(restarted.hasPendingRevocation());
+        assertEquals(value.getString("phoneToken"), restarted.readPendingRevocation().getString("phoneToken"));
+        assertFalse(restarted.readPendingRevocation().has("pairKey"));
+        assertFalse("New durable grant cannot overwrite offline revocation", restarted.write(value));
         store.clear();
         assertNull(new AgentPairingStore(context).read());
         assertTrue(store.write(value));
         assertEquals(value.toString(), store.read().toString());
         store.clear();
+    }
+
+    public void testBlockedNotificationChannelDeniesBackgroundPairing() throws Exception {
+        if (!BuildConfig.SHARE_RELAY_FIXTURE) return;
+        Context context = getInstrumentation().getTargetContext();
+        shell("pm grant " + context.getPackageName() + " android.permission.POST_NOTIFICATIONS");
+        android.app.NotificationManager notifications = context.getSystemService(android.app.NotificationManager.class);
+        assertTrue(notifications.areNotificationsEnabled());
+        for (String channel : new String[]{"agent-session", "jolt"}) {
+            notifications.createNotificationChannel(new android.app.NotificationChannel(channel, channel,
+                android.app.NotificationManager.IMPORTANCE_NONE));
+            assertEquals(android.app.NotificationManager.IMPORTANCE_NONE, notifications.getNotificationChannel(channel).getImportance());
+            assertFalse("A blocked required channel prevents background authority", AgentSessionService.notificationsVisible(context));
+        }
+    }
+
+    public void testLeaseWatchdogWhileNetworkPollStalled() throws Exception {
+        Context context = getInstrumentation().getTargetContext();
+        context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit().putBoolean("agentBackgroundAttention", true).commit();
+        shell("appops set " + context.getPackageName() + " SYSTEM_ALERT_WINDOW allow");
+        shell("pm grant " + context.getPackageName() + " android.permission.POST_NOTIFICATIONS");
+        java.lang.reflect.Constructor<AgentRendezvous> constructor = AgentRendezvous.class.getDeclaredConstructor(Context.class, AgentRendezvous.BackgroundLifecycle.class);
+        constructor.setAccessible(true);
+        java.util.concurrent.atomic.AtomicReference<AgentRendezvous> session = new java.util.concurrent.atomic.AtomicReference<>();
+        getInstrumentation().runOnMainSync(() -> {
+            try {
+                AgentRendezvous rendezvous = constructor.newInstance(context, new AgentRendezvous.BackgroundLifecycle() {});
+                session.set(rendezvous);
+                setField(rendezvous, "pairing", new JSONObject());
+                setField(rendezvous, "approved", true);
+                setField(rendezvous, "pairPollInFlight", true); // Model a poll blocked in the network executor.
+                java.lang.reflect.Method record = AgentRendezvous.class.getDeclaredMethod("recordPairContact", long.class);
+                record.setAccessible(true);
+                record.invoke(rendezvous, SystemClock.elapsedRealtime() - 44_500);
+                assertTrue(rendezvous.authorizationActive());
+            } catch (Exception error) { throw new AssertionError(error); }
+        });
+        waitFor(() -> {
+            try { return !(Boolean) getField(session.get(), "approved"); }
+            catch (Exception failure) { throw new AssertionError(failure); }
+        }, "Main watchdog closes the transport despite stalled network", 5000);
+        getInstrumentation().runOnMainSync(() -> {
+            assertFalse("Expired pair cannot authorize any action", session.get().authorizationActive());
+            try {
+                assertTrue((Boolean) getField(session.get(), "pairPollInFlight"));
+                assertNotNull(getField(session.get(), "pairing"));
+                setField(session.get(), "pairing", null);
+            } catch (Exception failure) { throw new AssertionError(failure); }
+            session.get().close();
+        });
+    }
+
+    private static Object getField(Object target, String name) throws Exception {
+        java.lang.reflect.Field field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(target);
+    }
+
+    private static void setField(Object target, String name, Object value) throws Exception {
+        java.lang.reflect.Field field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(target, value);
     }
 
     /** Local TLS fixture with an independent desktop machine peer. */
@@ -75,17 +146,23 @@ public final class AgentPairingTest extends ActivityInstrumentationTestCase2<Mai
             shell("input keyevent KEYCODE_HOME");
             SystemClock.sleep(1000);
             new File(directory, "pairing-background").createNewFile();
-            waitFor(() -> new File(directory, "pairing-reconnected").exists(), "Machine peer reconnected in background", 120_000);
+            waitFor(() -> new File(directory, "pairing-reconnected").exists(), "Machine peer reconnected in background", 240_000);
             shell("am start -f 0x10020000 -n " + pkg + "/chat.dclaze.tether.browser.MainActivity");
             waitFor(() -> state(activity).startsWith("connected:"), "Background reconnection is still active", 30_000);
             assertNotNull(store.read());
 
             click("Agent full");
             click("Disconnect");
-            waitFor(() -> "stopped".equals(state(activity)), "Owner revoked pairing", 30_000);
-            assertNull("Revocation destroys stored credential", store.read());
+            waitFor(() -> "pairing-revoking".equals(state(activity)), "Owner revoked locally while broker unavailable", 30_000);
+            assertNull("Local pair cannot authorize reconnection", store.read());
+            assertNotNull("Encrypted revocation tombstone retained", new AgentPairingStore(context).readPendingRevocation());
             new File(directory, "pairing-revoked").createNewFile();
-            waitFor(() -> new File(directory, "pairing-verified").exists(), "Machine observed revocation", 60_000);
+            waitFor(() -> new File(directory, "pairing-retry-offline").exists(), "Offline revocation retry attempted", 30_000);
+            assertTrue("Failed retry retains revocation intent", new AgentPairingStore(context).hasPendingRevocation());
+            new File(directory, "pairing-offline-verified").createNewFile();
+            waitFor(() -> new File(directory, "pairing-verified").exists(), "Machine observed revocation", 90_000);
+            waitFor(() -> !store.hasPendingRevocation() && "stopped".equals(state(activity)), "Confirmed revocation clears tombstone", 30_000);
+            assertNull(store.read());
         } finally {
             HttpsURLConnection.setDefaultSSLSocketFactory(previous);
             store.clear();

@@ -65,6 +65,7 @@ public final class MainActivity extends Activity {
     private String agentState = "stopped";
     private long agentSessionEpoch;
     private boolean pairingOverlayRequested;
+    private boolean pairingNotificationSettingsRequested;
     private boolean foreground;
     private boolean joltActive;
     private final BroadcastReceiver joltState = new BroadcastReceiver() {
@@ -88,6 +89,7 @@ public final class MainActivity extends Activity {
             awaitingOverlayPermission = state.getBoolean("awaitingOverlayPermission");
             awaitingAppInfo = state.getBoolean("awaitingAppInfo");
             pairingOverlayRequested = state.getBoolean("pairingOverlayRequested");
+            pairingNotificationSettingsRequested = state.getBoolean("pairingNotificationSettingsRequested");
         }
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
         else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
@@ -246,10 +248,10 @@ public final class MainActivity extends Activity {
         agentListener = new AgentRendezvous.Listener() {
             @Override public void onState(String state) {
                 agentState = state;
-                String label = state.endsWith(":session") ? "Agent full" : state.startsWith("connected:") ? "Agent on" : state.startsWith("pairing-") ? "Agent paired" : "Agent";
+                String label = state.endsWith(":session") ? "Agent full" : state.startsWith("connected:") ? "Agent on" : "pairing-revoking".equals(state) ? "Revoke pending" : state.startsWith("pairing-") ? "Agent paired" : "Agent";
                 agentStatus.setText(label);
                 connectAgent.setText(("stopped".equals(state) || "failed".equals(state)) ? "Connect agent" : label);
-                if ("stopped".equals(state) || "failed".equals(state) || "pairing-waiting".equals(state)) {
+                if ("stopped".equals(state) || "failed".equals(state) || "pairing-waiting".equals(state) || "pairing-paused".equals(state) || "pairing-revoking".equals(state)) {
                     agentSessionEpoch++;
                     clearAgentMessage();
                     closeInteractiveContent();
@@ -430,11 +432,19 @@ public final class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
             != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 492);
-        } else finishPairingPermissions(getSystemService(android.app.NotificationManager.class).areNotificationsEnabled());
+        } else if (!AgentSessionService.notificationsVisible(this)) {
+            String channel = AgentSessionService.disabledNotificationChannel(this);
+            Intent settings = new Intent(channel == null ? Settings.ACTION_APP_NOTIFICATION_SETTINGS : Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+            if (channel != null) settings.putExtra(Settings.EXTRA_CHANNEL_ID, channel);
+            pairingNotificationSettingsRequested = true;
+            try { startActivity(settings); }
+            catch (RuntimeException unavailable) { pairingNotificationSettingsRequested = false; agent.finishPairingSetup(); }
+        } else finishPairingPermissions(true);
     }
 
     private void finishPairingPermissions(boolean notifications) {
-        if (notifications && Settings.canDrawOverlays(this)) getPreferences(MODE_PRIVATE).edit()
+        if (notifications && Settings.canDrawOverlays(this) && AgentSessionService.notificationsVisible(this)) getPreferences(MODE_PRIVATE).edit()
             .putBoolean("agentRestoreJolt", true).putBoolean("agentBackgroundAttention", true).apply();
         if (agent != null) agent.finishPairingSetup();
     }
@@ -490,6 +500,13 @@ public final class MainActivity extends Activity {
                 }).show();
             return;
         }
+        if ("pairing-revoking".equals(agentState)) {
+            new AlertDialog.Builder(this).setTitle("Pairing revocation pending")
+                .setMessage("Local agent access ended. Tether will retry server revocation when connected.")
+                .setNegativeButton("Done", null)
+                .setPositiveButton("Connect once", (dialog, which) -> startAgentInvitation()).show();
+            return;
+        }
         if (!"stopped".equals(agentState) && !"failed".equals(agentState)) {
             new AlertDialog.Builder(this).setTitle("Agent connection")
                 .setMessage(agentState.startsWith("connected:")
@@ -502,6 +519,10 @@ public final class MainActivity extends Activity {
                 .setNegativeButton("Keep", null).setPositiveButton("Disconnect", (dialog, which) -> agent.stop()).show();
             return;
         }
+        startAgentInvitation();
+    }
+
+    private void startAgentInvitation() {
         if (Build.VERSION.SDK_INT < 33) {
             new AlertDialog.Builder(this).setMessage("Private invitation copying requires Android 13 or later.").setPositiveButton("OK", null).show();
             return;
@@ -650,6 +671,7 @@ public final class MainActivity extends Activity {
         if (directViewer != null) directViewer.onForeground();
         consumeAgentLink();
         if (pairingOverlayRequested) { pairingOverlayRequested = false; requestPairingNotifications(); }
+        if (pairingNotificationSettingsRequested) { pairingNotificationSettingsRequested = false; finishPairingPermissions(AgentSessionService.notificationsVisible(this)); }
         refreshJoltState();
         if (joltButton != null) joltButton.setAwake(true);
         if (homeJolt != null) homeJolt.setAwake(hero.getVisibility() == View.VISIBLE);
@@ -741,6 +763,7 @@ public final class MainActivity extends Activity {
         state.putBoolean("awaitingOverlayPermission", awaitingOverlayPermission);
         state.putBoolean("awaitingAppInfo", awaitingAppInfo);
         state.putBoolean("pairingOverlayRequested", pairingOverlayRequested);
+        state.putBoolean("pairingNotificationSettingsRequested", pairingNotificationSettingsRequested);
         super.onSaveInstanceState(state); web.saveState(state);
     }
     @Override public void onDestroy() { closeInteractiveContent(); unregisterReceiver(joltState); if (agent != null) agent.destroyActivity(this); if (sharing != null) sharing.close(); if (directViewer != null) directViewer.close(); joltSound.close(); if (web.getParent() instanceof android.view.ViewGroup) ((android.view.ViewGroup) web.getParent()).removeView(web); web.destroy(); super.onDestroy(); }
