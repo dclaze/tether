@@ -4,11 +4,13 @@ on:
     paths:
       - 'sharing/aws/**'
       - 'sharing/rendezvous*'
+      - 'viewer-web/**'
       - '.github/workflows/tether-signaling-aws.yml'
   pull_request:
     paths:
       - 'sharing/aws/**'
       - 'sharing/rendezvous*'
+      - 'viewer-web/**'
       - '.github/workflows/tether-signaling-aws.yml'
   workflow_dispatch:
     inputs:
@@ -46,11 +48,14 @@ jobs:
             sleep 1
           done
           exit 1
+      - name: Install viewer browser test dependency
+        run: npm ci --no-audit --no-fund
       - name: Test DynamoDB adapter and CDK
         run: npm test
         working-directory: sharing/aws
         env:
           TETHER_TEST_DYNAMODB_ENDPOINT: http://127.0.0.1:8000
+          CHROME_BIN: ${{ steps.chrome.outputs.chrome-path }}
       - name: Test signaling and direct WebRTC
         env:
           CHROME_BIN: ${{ steps.chrome.outputs.chrome-path }}

@@ -1,6 +1,6 @@
 # AWS signaling deployment candidate
 
-This is an undeployed CDK implementation of the signaling-only protocol in
+This CDK stack implements the signaling-only protocol in
 `../rendezvous-protocol.md`. It does not host screen content or offer TURN.
 Native and agent clients must independently authenticate their private handoff,
 authenticate encrypted SDP, and enforce explicit owner consent before attaching
@@ -59,7 +59,16 @@ variables from owner-access stack outputs:
 - `TETHER_SIGNALING_AWS_REGION` — us-east-1
 - `TETHER_SIGNALING_DEPLOY_ENABLED` — true once configuration is verified
 
-The API origin is the signaling stack ApiOrigin output. Verify actual synthetic
+The API origin is the signaling stack ApiOrigin output. GET or HEAD /viewer
+serves a session-independent generic browser shell bundled from the canonical
+`viewer-web/` sources at synthesis. No database access or invitation is needed
+to load the shell. The viewer will still need a private, viewer-specific
+invitation fragment and host approval to receive the direct WebRTC data channel.
+A query string is rejected; the fragment is parsed on the client. The one-response
+HTML uses hash-based CSP and no-store caching, and shares the existing stage
+throttle without introducing another public API route.
+
+Verify actual synthetic
 pairing, approval and encrypted offer/answer through the service, and check
 physical room expiry. Direct production device connectivity requires a native
 app build configured with that API origin and approval by its human host.

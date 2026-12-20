@@ -5,6 +5,7 @@ import { aws_apigatewayv2 as apigateway, aws_dynamodb as dynamodb,
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildSync } from 'esbuild';
+import { buildViewerShell } from './viewer-shell.mjs';
 
 const directory = dirname(fileURLToPath(import.meta.url));
 const resourceName = 'tether-signaling';
@@ -90,10 +91,11 @@ export function buildStacks(app) {
     generateSecretString: { passwordLength: 48, excludePunctuation: true } });
   const logGroup = new logs.LogGroup(stack, 'FunctionLogs', { logGroupName: '/aws/lambda/' + resourceName,
     retention: logs.RetentionDays.ONE_DAY, removalPolicy: RemovalPolicy.DESTROY });
-  // AWS Lambda Node.js includes SDK v3. Inline the protocol and adapter only,
-  // enabling a CDK deployment without assets or unrelated account bootstrap.
+  // AWS Lambda Node.js includes SDK v3. Inline the protocol, adapter and
+  // one-response viewer shell without separate assets or account bootstrap.
   const code = buildSync({ entryPoints: [join(directory, 'lambda.mjs')], bundle: true, write: false,
-    platform: 'node', format: 'cjs', target: 'node24', minify: true, external: ['@aws-sdk/client-dynamodb'] }).outputFiles[0].text;
+    platform: 'node', format: 'cjs', target: 'node24', minify: true, external: ['@aws-sdk/client-dynamodb'],
+    define: { TETHER_VIEWER_SHELL: JSON.stringify(buildViewerShell()) } }).outputFiles[0].text;
   const service = new lambda.Function(stack, 'SignalService', {
     functionName: resourceName, role: iam.Role.fromRoleArn(stack, 'ImportedRuntimeRole', roleArn(stack, runtimeRoleName), { mutable: false }),
     runtime: lambda.Runtime.NODEJS_24_X, handler: 'index.handler', code: lambda.Code.fromInline(code), logGroup,

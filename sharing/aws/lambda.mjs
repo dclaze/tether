@@ -6,7 +6,7 @@ const client = new dynamo.DynamoDBClient({});
 const DB = createDynamoD1({ client, commands: dynamo, table: process.env.TETHER_TABLE });
 const env = { DB, TETHER_RATE_KEY: process.env.TETHER_RATE_KEY };
 
-export function createHandler(runtime) {
+export function createHandler(runtime, viewerShell = null) {
   return async event => {
     if (event.source === 'aws.events' && event['detail-type'] === 'Scheduled Event') {
       await worker.scheduled(event, runtime);
@@ -15,6 +15,14 @@ export function createHandler(runtime) {
     const http = event.requestContext?.http;
     if (event.version !== '2.0' || !http?.sourceIp || !http?.method || !event.requestContext?.domainName) {
       return { statusCode: 400, body: '{"error":"Invalid gateway request"}' };
+    }
+    // Static, generic shell. No invitation, identity, room or database lookup.
+    if (viewerShell && event.rawPath === '/viewer') {
+      const method = http.method.toUpperCase();
+      if (event.rawQueryString) return { statusCode: 400, headers: { 'Cache-Control': 'no-store' }, body: '' };
+      if (!['GET', 'HEAD'].includes(method)) return { statusCode: 405,
+        headers: { 'Cache-Control': 'no-store', Allow: 'GET, HEAD' }, body: '' };
+      return { statusCode: 200, headers: viewerShell.headers, body: method === 'HEAD' ? '' : viewerShell.body };
     }
     const headers = new Headers(event.headers || {});
     headers.set('CF-Connecting-IP', http.sourceIp);
@@ -28,4 +36,4 @@ export function createHandler(runtime) {
   };
 }
 
-export const handler = createHandler(env);
+export const handler = createHandler(env, typeof TETHER_VIEWER_SHELL === 'undefined' ? null : TETHER_VIEWER_SHELL);
