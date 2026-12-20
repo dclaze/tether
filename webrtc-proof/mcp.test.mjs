@@ -35,6 +35,7 @@ test('MCP exposes only implemented phone actions and preserves approval', async 
     state: 'closed',
     status() { return { state: this.state, path: null }; },
     connect(input) { calls.push({ type: 'connect', input }); this.state = 'joining'; return this.status(); },
+    async createLink(input) { assert.equal(input.stun,'stun:stun.l.google.com:19302'); return { state: 'awaiting-owner-approval', link: 'https://fixture.invalid/connect#invite=synthetic', expiresAt: Date.now()+120000 }; },
     async request(type, input) {
       calls.push({ type, input });
       if (type === 'view') return { allowed: true, data: { frame: '3596b27b-6744-4e64-9e47-6ba608daea76', image: 'data:image/jpeg;base64,YWJj' } };
@@ -48,9 +49,11 @@ test('MCP exposes only implemented phone actions and preserves approval', async 
   const [left, right] = InMemoryTransport.createLinkedPair();
   await server.connect(left); await client.connect(right);
   t.after(async () => { await close(); await client.close(); await server.close(); });
-  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), ['tether_close_openui', 'tether_connect', 'tether_disconnect', 'tether_events', 'tether_jolt_message', 'tether_jolt_react', 'tether_jolt_sound', 'tether_jolt_status', 'tether_key', 'tether_navigate', 'tether_present_decision', 'tether_present_openui', 'tether_scroll', 'tether_show_home', 'tether_show_jolt', 'tether_status', 'tether_tap', 'tether_type_text', 'tether_view', 'tether_view_canvas']);
+  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), ['tether_close_openui', 'tether_connect', 'tether_connect_link', 'tether_disconnect', 'tether_events', 'tether_jolt_message', 'tether_jolt_react', 'tether_jolt_sound', 'tether_jolt_status', 'tether_key', 'tether_navigate', 'tether_present_decision', 'tether_present_openui', 'tether_scroll', 'tether_show_home', 'tether_show_jolt', 'tether_status', 'tether_tap', 'tether_type_text', 'tether_view', 'tether_view_canvas']);
   assert.equal((await client.callTool({ name: 'tether_connect', arguments: {} })).structuredContent.state, 'joining');
   assert.equal(calls[0].input.stun, 'stun:stun.l.google.com:19302');
+  const link = await client.callTool({ name: 'tether_connect_link', arguments: {} });
+  assert.match(link.structuredContent.link, /^https:\/\/fixture.invalid\/connect#invite=/);
   const view = await client.callTool({ name: 'tether_view', arguments: {} });
   assert.equal(view.structuredContent.frame, '3596b27b-6744-4e64-9e47-6ba608daea76');
   assert.deepEqual(view.content[1], { type: 'image', mimeType: 'image/jpeg', data: 'YWJj' });

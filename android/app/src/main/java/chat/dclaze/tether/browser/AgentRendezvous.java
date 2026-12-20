@@ -203,6 +203,51 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         return true;
     }
 
+    /** Adopt the host side of an assistant-created, already claimed room. No signaling
+     * approval or data channel is created until the normal owner approval dialog. */
+    boolean adoptAgentLink(String link) {
+        requireMain();
+        if (viewerMode || closed || !foreground || base != null || !"stopped".equals(currentState)) return false;
+        final String origin, id, token, signalKey;
+        final long deadline;
+        try {
+            origin = BuildConfig.AGENT_SIGNALING_ORIGIN.replaceFirst("/$", "");
+            URI uri = new URI(link);
+            if (origin.isEmpty() || link.length() > 4096 || uri.getRawFragment() == null
+                || !link.substring(0, link.indexOf('#')).equals(origin + "/connect")
+                || !uri.getRawFragment().matches("invite=[A-Za-z0-9_-]{1,3000}")) return false;
+            String payload = new String(android.util.Base64.decode(uri.getRawFragment().substring(7),
+                android.util.Base64.URL_SAFE | android.util.Base64.NO_WRAP | android.util.Base64.NO_PADDING), StandardCharsets.UTF_8);
+            JSONObject invite = new JSONObject(payload);
+            if (invite.length() != 6 || !"agent-host".equals(invite.getString("role")) || !origin.equals(invite.getString("origin"))) return false;
+            id = invite.getString("id"); token = invite.getString("hostToken"); signalKey = invite.getString("key");
+            deadline = invite.getLong("expiresAt");
+            if (!id.matches("[A-Za-z0-9_-]{22}") || !token.matches("[A-Za-z0-9_-]{43}") || !signalKey.matches("[A-Za-z0-9_-]{43}")
+                || deadline <= System.currentTimeMillis() || deadline > System.currentTimeMillis() + 125000) return false;
+        } catch (Exception invalid) { return false; }
+        String stun = BuildConfig.AGENT_STUN_SERVER.isEmpty() ? null : BuildConfig.AGENT_STUN_SERVER;
+        if (!AgentPeer.validStun(stun)) return false;
+        base = origin;
+        stunServer = stun;
+        long current = ++generation;
+        publishState("creating-room");
+        network.execute(() -> {
+            try {
+                JSONObject state = pacedRequest(origin, "GET", "/v1/rooms/" + id + "/state?after=0", token, null);
+                if (state.getLong("expiresAt") != deadline || !state.getBoolean("joined") || state.getBoolean("approved")
+                    || state.getJSONArray("messages").length() != 0 || System.currentTimeMillis() >= deadline) throw new IllegalArgumentException("Invalid room");
+                main.post(() -> {
+                    if (current != generation) return;
+                    room = id; hostToken = token; key = signalKey; expires = deadline;
+                    pendingPeer = true;
+                    if (!peer.requestHostConnection(id, deadline, stunServer)) { stop(); return; }
+                    main.postDelayed(() -> poll(current), 2000);
+                });
+            } catch (Exception failure) { fail(current); }
+        });
+        return true;
+    }
+
     public boolean copyInvite() {
         requireMain();
         if (!foreground || Build.VERSION.SDK_INT < 33 || room == null || !waitingForPeer || System.currentTimeMillis() >= expires) return false;

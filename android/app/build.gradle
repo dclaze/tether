@@ -2,6 +2,8 @@ plugins { id 'com.android.application' }
 
 def shareRelayFixture = providers.gradleProperty('shareRelayFixture').orNull == 'true'
 def agentUiFixture = providers.gradleProperty('agentUiFixture').orNull == 'true'
+def signalingOrigin = providers.gradleProperty('agentSignalingOrigin').orElse('').get()
+def appLinkOrigin = new URI(signalingOrigin ?: 'https://tether.invalid')
 
 dependencies {
     implementation 'androidx.webkit:webkit:1.12.1'
@@ -16,15 +18,17 @@ android {
     buildFeatures { buildConfig true }
     defaultConfig {
         buildConfigField 'boolean', 'SHARE_RELAY_FIXTURE', 'false'
-        buildConfigField 'String', 'AGENT_SIGNALING_ORIGIN', groovy.json.JsonOutput.toJson(providers.gradleProperty('agentSignalingOrigin').orElse('').get())
+        buildConfigField 'String', 'AGENT_SIGNALING_ORIGIN', groovy.json.JsonOutput.toJson(signalingOrigin)
         buildConfigField 'String', 'AGENT_STUN_SERVER', groovy.json.JsonOutput.toJson(providers.gradleProperty('agentStunServer').orElse('stun:stun.l.google.com:19302').get())
         manifestPlaceholders.shareFixtureCleartext = 'false'
+        manifestPlaceholders.agentLinkHost = appLinkOrigin.host ?: 'tether.invalid'
+        manifestPlaceholders.agentLinkPath = (appLinkOrigin.path ?: '').replaceFirst('/$', '') + '/connect'
         applicationId 'chat.dclaze.tether.browser.jolt2'
         minSdk 26
         targetSdk 35
         testInstrumentationRunner 'android.test.InstrumentationTestRunner'
-        versionCode 16
-        versionName '0.16.0-direct-viewer-preview'
+        versionCode 17
+        versionName '0.17.0-connect-preview'
         ndk { abiFilters 'arm64-v8a' }
     }
     signingConfigs {

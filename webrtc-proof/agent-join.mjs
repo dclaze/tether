@@ -16,12 +16,16 @@ const { chromium } = require('playwright-core');
 const root = dirname(fileURLToPath(import.meta.url));
 const abort = new AbortController();
 let browser, server, temporary, page, stopped = false, eventCounter = 0;
-let lines;
+let lines, ownedRoom;
 
 async function shutdown() {
   if (stopped) return;
   stopped = true;
   abort.abort();
+  if (ownedRoom) {
+    const { origin, id, hostToken } = ownedRoom; ownedRoom = null;
+    await fetch(`${origin}/v1/rooms/${id}`, { method: 'DELETE', redirect: 'error', headers: { Authorization: `Bearer ${hostToken}` }, signal: AbortSignal.timeout(4000) }).catch(() => {});
+  }
   if (lines) lines.close();
   if (browser) await browser.close().catch(() => {});
   if (server) await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
@@ -73,7 +77,13 @@ async function request(invite, method, suffix, token, body) {
 async function main() {
   const stun = process.argv.find(argument => argument.startsWith('--stun='))?.slice(7);
   if (stun && !/^stun:[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/.test(stun)) throw new Error('Invalid STUN server');
-  const invitation = parseInvite(await readInvite());
+  const createLink = process.argv[2] === '--create-link';
+  let invitation;
+  if (createLink) {
+    const origin = new URL(process.env.TETHER_SIGNALING_ORIGIN || 'https://8jnduecwz1.execute-api.us-east-1.amazonaws.com');
+    if (origin.protocol !== 'https:' || origin.username || origin.password || origin.search || origin.hash || !/^(?:\/[A-Za-z0-9._~-]+)*\/?$/.test(origin.pathname)) throw new Error('Invalid endpoint');
+    invitation = { origin: origin.toString().replace(/\/$/, '') };
+  } else invitation = parseInvite(await readInvite());
   temporary = await mkdtemp(join(tmpdir(), 'tether-agent-peer-'));
   server = http.createServer(async (incoming, outgoing) => {
     const name = incoming.url === '/' ? 'peer.html' : incoming.url === '/peer.js' ? 'peer.js' : null;
@@ -104,9 +114,22 @@ async function main() {
   });
   lines.on('close', shutdown);
   emit({ type: 'joining' });
+  if (createLink) {
+    const created = await request(invitation, 'POST', '', null, {});
+    if (!/^[A-Za-z0-9_-]{43}$/.test(created.hostToken)) throw new Error('Invalid room');
+    const key = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
+    invitation = parseInvite(JSON.stringify({ origin: invitation.origin, id: created.id, inviteToken: created.inviteToken, key, expiresAt: created.expiresAt }));
+    ownedRoom = { origin: invitation.origin, id: invitation.id, hostToken: created.hostToken };
+  }
   const joined = await request(invitation, 'POST', `/${invitation.id}/join`, invitation.inviteToken, {});
   if (!/^[A-Za-z0-9_-]{43}$/.test(joined.peerToken)) throw new Error('Invalid join');
   invitation.inviteToken = null;
+  if (createLink) {
+    const payload = { role: 'agent-host', origin: invitation.origin, id: invitation.id, hostToken: ownedRoom.hostToken, key: invitation.key, expiresAt: invitation.expiresAt };
+    const fragment = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    // Only the owning MCP process receives this capability. No query string or server redirect.
+    emit({ type: 'invitation', link: `${invitation.origin}/connect#invite=${fragment}`, expiresAt: invitation.expiresAt });
+  }
   emit({ type: 'awaiting-owner-approval' });
   let received;
   while (!stopped && Date.now() < invitation.expiresAt && !received) {
