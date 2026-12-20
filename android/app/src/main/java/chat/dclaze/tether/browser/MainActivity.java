@@ -215,7 +215,7 @@ public final class MainActivity extends Activity {
         homeTitle.setGravity(Gravity.CENTER);
         root.addView(homeTitle, new LinearLayout.LayoutParams(-1, -2));
         homeWelcome = new TextView(this);
-        homeWelcome.setText("Browse together with your AI assistant.");
+        homeWelcome.setText("A shared space for you and your AI.");
         homeWelcome.setTextSize(15);
         homeWelcome.setTextColor(Color.rgb(66, 39, 83));
         homeWelcome.setGravity(Gravity.CENTER);
