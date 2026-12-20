@@ -42,6 +42,7 @@ public final class AgentPeer {
         default View canvas() { return null; }
         default boolean browserVisible() { return true; }
         default boolean onCanvasAction(String type, String message) { return false; }
+        default void onAgentContent(String activity) { }
         default JSONObject onCanvasState() { return new JSONObject(); }
         default void onHostApproved() { }
         default boolean authorizationActive() { return true; }
@@ -465,7 +466,12 @@ public final class AgentPeer {
                 else if ("tap".equals(type)) tap(id, x, y);
                 else if ("scroll".equals(type)) scroll(id, direction);
                 else if ("type_text".equals(type) || "key".equals(type)) editText(id, type, text, key, expectedFrame, currentUrl, requestGeneration, requestUiEpoch);
-                else { frame = null; browser.loadUrl(target); sendResult(id, true, null); }
+                else {
+                    frame = null;
+                    browser.loadUrl(target);
+                    listener.onAgentContent("Your agent is opening a page.");
+                    sendResult(id, true, null);
+                }
             };
             boolean routine = sessionControl && !("key".equals(type) && "Enter".equals(key));
             if (sessionControl && "tap".equals(type)) {
@@ -593,6 +599,7 @@ public final class AgentPeer {
                     boolean up = input.sendKeyEvent(new android.view.KeyEvent(time, time, android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_ENTER, 0));
                     dispatched = down || up;
                 }
+                if (dispatched && "type_text".equals(type)) listener.onAgentContent("Your agent entered text.");
                 sendResult(id, dispatched, null);
             }
             catch (RuntimeException failure) { sendResult(id, false, null); }

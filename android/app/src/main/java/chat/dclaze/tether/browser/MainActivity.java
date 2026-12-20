@@ -59,6 +59,8 @@ public final class MainActivity extends Activity {
     private boolean homeMode = true;
     private Button agentStatus;
     private TextView agentMessage;
+    private String authoredAgentMessage;
+    private boolean agentActivityShown;
     private LinearLayout agentMessageRow;
     private AgentRendezvous agent;
     private AgentRendezvous.Listener agentListener;
@@ -140,13 +142,13 @@ public final class MainActivity extends Activity {
         root.addView(toolbar);
         agentMessageRow = new LinearLayout(this);
         agentMessageRow.setOrientation(LinearLayout.VERTICAL);
-        agentMessageRow.setBackgroundColor(Color.rgb(249, 241, 252));
+        agentMessageRow.setBackground(rounded(Color.rgb(249, 241, 252), 16));
         agentMessageRow.setVisibility(View.GONE);
         agentMessage = new TextView(this);
         agentMessage.setTextColor(Color.rgb(66, 39, 83));
         agentMessage.setTextSize(16);
         agentMessage.setPadding(dp(16), dp(8), dp(16), dp(8));
-        agentMessage.setBackgroundColor(Color.rgb(249, 241, 252));
+        agentMessage.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         agentMessageRow.addView(agentMessage);
         LinearLayout replyActions = new LinearLayout(this);
         replyActions.setGravity(Gravity.END);
@@ -155,7 +157,9 @@ public final class MainActivity extends Activity {
         Button dismissMessage = new Button(this); dismissMessage.setText("Dismiss message"); dismissMessage.setAllCaps(false);
         dismissMessage.setOnClickListener(v -> clearAgentMessage()); replyActions.addView(dismissMessage);
         agentMessageRow.addView(replyActions);
-        root.addView(agentMessageRow);
+        LinearLayout.LayoutParams bubbleLayout = new LinearLayout.LayoutParams(-1, -2);
+        bubbleLayout.setMargins(dp(12), dp(4), dp(12), dp(4));
+        root.addView(agentMessageRow, bubbleLayout);
         LinearLayout sharingBar = new LinearLayout(this);
         sharingBar.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         sharingBar.setPadding(dp(8), 0, dp(8), 0);
@@ -263,8 +267,10 @@ public final class MainActivity extends Activity {
             @Override public void onPairingPermissions() { beginPairingPermissions(); }
             @Override public View canvas() { return root; }
             @Override public void onBackgroundMessage(String message) {
-                agentMessage.setText("Jolt · " + message);
-                agentMessageRow.setVisibility(View.VISIBLE);
+                showAgentBubble(message, true, false);
+            }
+            @Override public void onAgentContent(String activity) {
+                showAgentBubble(activity, false, true);
             }
             @Override public boolean browserVisible() { return interactiveSurface == null; }
             @Override public boolean onCanvasAction(String type, String message) { return canvasAction(type, message); }
@@ -281,16 +287,20 @@ public final class MainActivity extends Activity {
                 long epoch = agentSessionEpoch;
                 java.util.Set<String> choices = new java.util.HashSet<>();
                 for (int i = 0; i < options.length(); i++) choices.add(options.optString(i));
-                return showInteractiveContent(source, suggestion -> {
+                boolean shown = showInteractiveContent(source, suggestion -> {
                     if (epoch != agentSessionEpoch || !agent.sendSuggestion(suggestion)) Toast.makeText(MainActivity.this, "Agent is no longer connected", Toast.LENGTH_SHORT).show();
                     else closeInteractiveContent();
                 }, choices);
+                if (shown) onAgentContent("Your agent needs a choice. Review the card below.");
+                return shown;
             }
             @Override public boolean onOpenUi(String source) {
                 long epoch = agentSessionEpoch;
-                return showInteractiveContent(source, suggestion -> {
+                boolean shown = showInteractiveContent(source, suggestion -> {
                     if (epoch != agentSessionEpoch || !agent.sendSuggestion(suggestion)) Toast.makeText(MainActivity.this, "Agent is no longer connected", Toast.LENGTH_SHORT).show();
                 });
+                if (shown) onAgentContent("Your agent sent something to review.");
+                return shown;
             }
         };
         agent = AgentRendezvous.attach(this, web, agentListener, AgentSessionService.backgroundLifecycle());
@@ -321,11 +331,8 @@ public final class MainActivity extends Activity {
         if (!foreground || isFinishing() || isDestroyed()) return false;
         switch (type) {
             case "jolt_message":
-                agentMessage.setText("Jolt · " + message);
-                agentMessage.setContentDescription("Jolt message. " + message);
-                agentMessageRow.setVisibility(View.VISIBLE);
-                if (joltActive) JoltOverlayControl.showAgentMessage(this, message);
-                // Fall through to the visible companion reaction.
+                showAgentBubble(message, true, true);
+                return true;
             case "jolt_react":
                 joltButton.react();
                 if (hero.isShown()) homeJolt.react();
@@ -339,13 +346,50 @@ public final class MainActivity extends Activity {
             case "show_jolt":
                 if (!Settings.canDrawOverlays(this) || !getPreferences(MODE_PRIVATE).getBoolean("agentRestoreJolt", false)) return false;
                 try { if (!joltActive) startJolt(); else refreshJoltState(); return true; } catch (RuntimeException unavailable) { return false; }
-            case "close_openui": closeInteractiveContent(); return true;
-            case "show_home": closeInteractiveContent(); showHome(); return true;
+            case "close_openui":
+                boolean hadContent = interactiveSurface != null;
+                closeInteractiveContent();
+                if (hadContent) showAgentBubble("Your agent closed the card.", false, true);
+                return true;
+            case "show_home":
+                closeInteractiveContent();
+                showHome();
+                showAgentBubble("Your agent opened Tether home.", false, true);
+                return true;
             default: return false;
         }
     }
 
-    private void clearAgentMessage() { if (agentMessage != null) { agentMessage.setText(""); agentMessageRow.setVisibility(View.GONE); if (joltActive) JoltOverlayControl.clearAgentMessage(this); } }
+    private void showAgentBubble(String message, boolean authored, boolean showFloating) {
+        if (authored) authoredAgentMessage = message;
+        agentActivityShown = !authored;
+        String text = "Jolt · " + message;
+        if (!authored && authoredAgentMessage != null) text += "\n" + authoredAgentMessage;
+        agentMessage.setText(text);
+        agentMessage.setContentDescription(text);
+        agentMessageRow.setVisibility(View.VISIBLE);
+        joltButton.react();
+        if (hero.isShown()) homeJolt.react();
+        if (showFloating && joltActive) {
+            if (authored) JoltOverlayControl.showAgentMessage(this, message);
+            else {
+                // The app bubble is visible beside the controls. Keep the floating companion
+                // animated without placing a second touchable bubble over the decision card.
+                JoltOverlayControl.clearAgentMessage(this);
+                JoltOverlayControl.react(this);
+            }
+        }
+    }
+
+    private void clearAgentMessage() {
+        authoredAgentMessage = null;
+        agentActivityShown = false;
+        if (agentMessage == null) return;
+        agentMessage.setText("");
+        agentMessage.setContentDescription(null);
+        agentMessageRow.setVisibility(View.GONE);
+        if (joltActive) JoltOverlayControl.clearAgentMessage(this);
+    }
 
     private void replyToJolt() {
         long epoch = agentSessionEpoch;
@@ -613,6 +657,16 @@ public final class MainActivity extends Activity {
         }
         if (interactiveSurface != null) { browserSurface.removeView(interactiveSurface); interactiveSurface = null; }
         if (hadInteractiveContent && !isFinishing() && !isDestroyed()) {
+            if (agentActivityShown) {
+                if (authoredAgentMessage == null) clearAgentMessage();
+                else {
+                    agentActivityShown = false;
+                    String text = "Jolt · " + authoredAgentMessage;
+                    agentMessage.setText(text);
+                    agentMessage.setContentDescription(text);
+                    if (joltActive) JoltOverlayControl.clearAgentMessage(this);
+                }
+            }
             if (directViewer != null) directViewer.pageChanged();
             updateMode();
         }

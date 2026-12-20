@@ -34,6 +34,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         default android.view.View canvas() { return null; }
         default boolean browserVisible() { return true; }
         default boolean onCanvasAction(String type, String message) { return false; }
+        default void onAgentContent(String activity) { }
         default JSONObject onCanvasState() { return new JSONObject(); }
         default void onBackgroundMessage(String message) { }
         default void onViewerMessage(String packet) { }
@@ -626,6 +627,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     @Override public android.view.View canvas() { return listener == null ? null : listener.canvas(); }
     @Override public boolean browserVisible() { return listener != null && listener.browserVisible(); }
     @Override public boolean onCanvasAction(String type, String message) { return listener != null && listener.onCanvasAction(type, message); }
+    @Override public void onAgentContent(String activity) { if (listener != null) listener.onAgentContent(activity); }
     @Override public JSONObject onCanvasState() { return listener == null ? new JSONObject() : listener.onCanvasState(); }
     @Override public void onState(String state) {
         if ("stopped".equals(state)) {
