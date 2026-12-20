@@ -125,8 +125,10 @@ public final class AgentSelfUpdate extends BroadcastReceiver {
 
     static synchronized void cancelOnRevocation(Context context) {
         String state = preferences(context).getString("state", "idle");
-        if ("approval_required".equals(state)) cancelPending(context);
-        else if ("installing".equals(state)) {
+        if ("approval_required".equals(state)
+            || ("unresolved".equals(state) && preferences(context).getInt("session", -1) >= 0)) {
+            cancelPending(context);
+        } else if ("installing".equals(state)) {
             // The OS may already be replacing the package. Do not claim cancellation,
             // but refuse any intervening pending-user-action callback.
             preferences(context).edit().putBoolean("cancelApproval", true).commit();

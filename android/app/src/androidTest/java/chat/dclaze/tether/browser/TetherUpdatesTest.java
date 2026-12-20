@@ -49,6 +49,25 @@ public final class TetherUpdatesTest extends AndroidTestCase {
         assertEquals(installed + 1, AgentSelfUpdate.status(getContext()).getLong("targetVersionCode"));
     }
 
+    public void testRevokedUnresolvedSessionCannotResurrectApproval() throws Exception {
+        long installed = TetherUpdates.versionCode(TetherUpdates.installedPackage(getContext()));
+        android.content.SharedPreferences prefs = getContext().getSharedPreferences("agent-self-update", 0);
+        AgentSelfUpdate.setEnabled(getContext(), true);
+        AgentSelfUpdate.record(getContext(), "installing", installed + 1, Integer.MAX_VALUE);
+        AgentSelfUpdate.record(getContext(), "unresolved", installed + 1, Integer.MAX_VALUE);
+        AgentSelfUpdate.cancelOnRevocation(getContext());
+        assertTrue("Revocation must invalidate delayed approvals", prefs.getBoolean("cancelApproval", false));
+        android.content.Intent delayed = new android.content.Intent("chat.dclaze.tether.UPDATE_RESULT")
+            .putExtra(android.content.pm.PackageInstaller.EXTRA_SESSION_ID, Integer.MAX_VALUE)
+            .putExtra(android.content.pm.PackageInstaller.EXTRA_STATUS, android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION)
+            .putExtra(android.content.Intent.EXTRA_INTENT, new android.content.Intent(android.content.Intent.ACTION_VIEW));
+        new AgentSelfUpdate().onReceive(getContext(), delayed);
+        assertFalse("A late callback cannot resurrect approval", "approval_required".equals(AgentSelfUpdate.status(getContext()).getString("state")));
+        assertEquals(installed + 1, prefs.getLong("target", -1));
+        assertEquals(installed, AgentSelfUpdate.status(getContext()).getLong("installedVersionCode"));
+        AgentSelfUpdate.setEnabled(getContext(), false);
+    }
+
     private JSONObject release(String tag, String url) throws Exception {
         return new JSONObject().put("tag_name", tag).put("draft", false).put("prerelease", true)
             .put("assets", new JSONArray().put(new JSONObject().put("name", "tether-browser-preview.apk")
