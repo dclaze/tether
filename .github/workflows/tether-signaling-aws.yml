@@ -1,5 +1,10 @@
 name: Tether signaling AWS
 on:
+  push:
+    paths:
+      - 'sharing/aws/**'
+      - 'sharing/rendezvous*'
+      - '.github/workflows/tether-signaling-aws.yml'
   pull_request:
     paths:
       - 'sharing/aws/**'
