@@ -1,0 +1,41 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'chat.dclaze.tether.browser'
+    compileSdk 36
+    useLibrary 'android.test.runner'
+    useLibrary 'android.test.base'
+    defaultConfig {
+        applicationId 'chat.dclaze.tether.agentfixture'
+        minSdk 26
+        targetSdk 35
+        testInstrumentationRunner 'android.test.InstrumentationTestRunner'
+    }
+    sourceSets {
+        main {
+            java.srcDirs = ['src/main/java', layout.buildDirectory.dir('generated/agent-fixture')]
+            assets.srcDirs = ['../../../android/app/src/main/assets']
+            res.srcDir layout.buildDirectory.dir('generated/fixture-res')
+        }
+    }
+}
+
+dependencies { implementation 'androidx.webkit:webkit:1.12.1' }
+
+tasks.register('copyAgentSources', Copy) {
+    from('../../../android/app/src/main/java') {
+        include 'chat/dclaze/tether/browser/AgentPeer.java', 'chat/dclaze/tether/browser/AgentRendezvous.java', 'chat/dclaze/tether/browser/AgentSignalCrypto.java'
+    }
+    into layout.buildDirectory.dir('generated/agent-fixture')
+}
+tasks.named('preBuild').configure { dependsOn 'copyAgentSources' }
+
+tasks.register('generateFixtureCertificate', Exec) {
+    def resources = layout.buildDirectory.dir('generated/fixture-res/raw').get().asFile
+    def key = layout.buildDirectory.file('fixture-tls.key').get().asFile
+    def cert = new File(resources, 'tether_fixture_ca.pem')
+    outputs.files key, cert
+    doFirst { resources.mkdirs() }
+    commandLine 'openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-keyout', key, '-out', cert, '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost'
+}
+tasks.named('preBuild').configure { dependsOn 'generateFixtureCertificate' }

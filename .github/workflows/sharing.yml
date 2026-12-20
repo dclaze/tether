@@ -1,0 +1,20 @@
+name: Shared browser relay
+on:
+  push:
+    branches: [main, 'shared/**']
+    paths: ['sharing/**', '.github/workflows/sharing.yml']
+  pull_request:
+    paths: ['sharing/**', '.github/workflows/sharing.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Test relay and storage
+        run: node --test sharing/*.test.mjs

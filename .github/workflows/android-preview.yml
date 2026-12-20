@@ -1,10 +1,19 @@
 name: Android browser preview
 on:
   push:
-    branches: [main, 'android/**']
+    branches: [main, 'android/**', 'shared/**']
     tags: ['android-preview-*']
     paths-ignore: ['**/*.md']
   workflow_dispatch:
+    inputs:
+      signaling_origin:
+        description: 'Deployed HTTPS signaling origin (otherwise use repository variable)'
+        type: string
+        required: false
+      require_configured:
+        description: 'Require a live native signaling probe before building'
+        type: boolean
+        default: true
 permissions:
   contents: read
 jobs:
@@ -12,8 +21,18 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      TETHER_SIGNALING_ORIGIN: ${{ inputs.signaling_origin || vars.TETHER_SIGNALING_ORIGIN }}
+      REQUIRE_SIGNALING: ${{ startsWith(github.ref, 'refs/tags/android-preview-') || (github.event_name == 'workflow_dispatch' && inputs.require_configured) }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Require native signaling readiness for configured delivery
+        run: |
+          if [ "$REQUIRE_SIGNALING" = true ]; then test -n "$TETHER_SIGNALING_ORIGIN"; fi
+          if [ -n "$TETHER_SIGNALING_ORIGIN" ]; then node android/test-scripts/check-signaling.mjs; fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -39,7 +58,24 @@ jobs:
         env:
           JOLT_KEYSTORE_PATH: ${{ runner.temp }}/jolt-preview.jks
           JOLT_KEYSTORE_PASSWORD: ${{ secrets.JOLT_PREVIEW_PASSWORD }}
-        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.1.12297006" ./gradlew --no-daemon :app:assembleDebug
+        run: |
+          args=()
+          if [ -n "$TETHER_SIGNALING_ORIGIN" ]; then args+=("-PagentSignalingOrigin=$TETHER_SIGNALING_ORIGIN"); fi
+          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.1.12297006" ./gradlew --no-daemon :app:assembleDebug "${args[@]}"
+      - name: Verify preview package and signing identity
+        run: |
+          APK=android/app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | grep -F "package: name='chat.dclaze.tether.browser.jolt2'"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK" | grep -F 'Signer #1 certificate SHA-256 digest: 328f581bb525ca9480eefb34e0f56445ffe12ad9964dc2225ddee205aa668826'
+      - name: Verify embedded agent endpoint
+        if: env.TETHER_SIGNALING_ORIGIN != ''
+        run: |
+          python3 - <<'PY'
+          import os, zipfile
+          endpoint = os.environ['TETHER_SIGNALING_ORIGIN'].encode()
+          with zipfile.ZipFile('android/app/build/outputs/apk/debug/app-debug.apk') as apk:
+              assert any(endpoint in apk.read(item) for item in apk.namelist() if item.endswith('.dex')), 'Endpoint missing from APK'
+          PY
       - name: Prepare download and checksum
         run: |
           cp android/app/build/outputs/apk/debug/app-debug.apk tether-browser-preview.apk
@@ -60,4 +96,4 @@ jobs:
         run: |
           gh release create "$TAG" tether-browser-preview.apk tether-browser-preview.apk.sha256 \
             --verify-tag --prerelease --title "Android browser preview $TAG" \
-            --notes 'Early debug-signed Android preview for 64-bit ARM. Jolt is generated procedurally and floats after the user grants display-over-apps permission. Agent connectivity, OpenUI, iOS and the planned full browser are not implemented. This build uses Android system WebView. The preview is signed with a dedicated persistent preview key.'
+            --notes 'Early signed Android preview for 64-bit ARM using system WebView. Jolt can float with Android permission and be dragged to the bottom target to dismiss. The embedded HTTPS signaling endpoint passed native room creation and capability checks at build time. A physical-device owner-approved WebRTC connection still needs verification.'

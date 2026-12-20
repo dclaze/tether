@@ -1,0 +1,131 @@
+import http from 'node:http';
+import { createRequire } from 'node:module';
+import { constants } from 'node:fs';
+import { mkdtemp, open, readFile, writeFile, rm } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { createInterface } from 'node:readline';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { openSignal, sealSignal } from './signal-crypto.mjs';
+
+const emit = value => process.stdout.write(`${JSON.stringify(value)}\n`);
+const require = createRequire(import.meta.url);
+const { chromium } = require('playwright-core');
+const root = dirname(fileURLToPath(import.meta.url));
+const abort = new AbortController();
+let browser, server, temporary, page, stopped = false, eventCounter = 0;
+let lines;
+
+async function shutdown() {
+  if (stopped) return;
+  stopped = true;
+  abort.abort();
+  if (lines) lines.close();
+  if (browser) await browser.close().catch(() => {});
+  if (server) await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+  if (temporary) await rm(temporary, { recursive: true, force: true });
+}
+
+async function readInvite() {
+  if (process.argv[2] === '--clipboard') return (await promisify(execFile)('pbpaste', [], { maxBuffer: 4096 })).stdout;
+  if (process.argv[2] !== '--invite-file' || !process.argv[3]) throw new Error('Private invite required');
+  const file = await open(process.argv[3], constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || info.mode & 0o077 || info.size > 4096 || (process.getuid && info.uid !== process.getuid())) throw new Error('Private invite file required');
+    return await file.readFile('utf8');
+  } finally { await file.close(); }
+}
+
+function parseInvite(raw) {
+  if (raw.length > 4096) throw new Error('Invalid invitation');
+  const value = JSON.parse(raw);
+  if (!value || Object.keys(value).sort().join(',') !== 'expiresAt,id,inviteToken,key,origin' || !/^[A-Za-z0-9_-]{22}$/.test(value.id) || !/^[A-Za-z0-9_-]{43}$/.test(value.inviteToken) || !/^[A-Za-z0-9_-]{43}$/.test(value.key) || !Number.isSafeInteger(value.expiresAt) || value.expiresAt <= Date.now() || value.expiresAt > Date.now() + 125000) throw new Error('Invalid invitation');
+  const origin = new URL(value.origin);
+  if (origin.protocol !== 'https:' || origin.username || origin.password || origin.search || origin.hash || !/^(?:\/[A-Za-z0-9._~-]+)*\/?$/.test(origin.pathname)) throw new Error('Invalid endpoint');
+  value.origin = origin.toString().replace(/\/$/, '');
+  return value;
+}
+
+async function request(invite, method, suffix, token, body) {
+  const response = await fetch(`${invite.origin}/v1/rooms${suffix}`, {
+    method, redirect: 'error', signal: abort.signal,
+    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {})
+  });
+  if (!response.ok) throw new Error('Rendezvous request failed');
+  const reader = response.body.getReader();
+  const chunks = []; let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > 20000) throw new Error('Rendezvous response too large');
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+async function main() {
+  const stun = process.argv.find(argument => argument.startsWith('--stun='))?.slice(7);
+  if (stun && !/^stun:[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/.test(stun)) throw new Error('Invalid STUN server');
+  const invitation = parseInvite(await readInvite());
+  temporary = await mkdtemp(join(tmpdir(), 'tether-agent-peer-'));
+  server = http.createServer(async (incoming, outgoing) => {
+    const name = incoming.url === '/' ? 'peer.html' : incoming.url === '/peer.js' ? 'peer.js' : null;
+    if (incoming.method !== 'GET' || !name) return outgoing.writeHead(404).end();
+    try {
+      outgoing.writeHead(200, { 'Content-Type': name.endsWith('.js') ? 'text/javascript' : 'text/html', 'Cache-Control': 'no-store', 'Content-Security-Policy': "default-src 'self'; style-src 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'" }).end(await readFile(join(root, name)));
+    } catch { outgoing.writeHead(500).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  browser = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}) });
+  page = await browser.newPage();
+  await page.exposeFunction('proofEvents', async event => {
+    if (event.type === 'message') {
+      const path = join(temporary, `message-${++eventCounter}.json`);
+      await writeFile(path, event.text, { mode: 0o600 });
+      emit({ type: 'message', path });
+    } else emit(event);
+  });
+  await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  lines = createInterface({ input: process.stdin });
+  lines.on('line', async line => {
+    try {
+      const command = JSON.parse(line);
+      if (command.type === 'send') { await page.evaluate(text => window.proof.send(text), command.text); emit({ type: 'sent' }); }
+      else if (command.type === 'stop') { emit({ type: 'stopped' }); await shutdown(); }
+      else throw new Error('Unknown command');
+    } catch { emit({ type: 'error', message: 'Command rejected' }); }
+  });
+  lines.on('close', shutdown);
+  emit({ type: 'joining' });
+  const joined = await request(invitation, 'POST', `/${invitation.id}/join`, invitation.inviteToken, {});
+  if (!/^[A-Za-z0-9_-]{43}$/.test(joined.peerToken)) throw new Error('Invalid join');
+  invitation.inviteToken = null;
+  emit({ type: 'awaiting-owner-approval' });
+  let received;
+  while (!stopped && Date.now() < invitation.expiresAt && !received) {
+    const state = await request(invitation, 'GET', `/${invitation.id}/state?after=0`, joined.peerToken);
+    if (state.expiresAt !== invitation.expiresAt || !Array.isArray(state.messages) || state.messages.length > 1) throw new Error('Invalid room state');
+    if (state.messages.length) {
+      const message = state.messages[0];
+      if (!state.approved || message.type !== 'offer' || message.seq !== 1) throw new Error('Invalid offer');
+      received = await openSignal(invitation.key, { session: invitation.id, expires: invitation.expiresAt, ...message });
+      break;
+    }
+    await new Promise(resolve => setTimeout(resolve, 2000));
+  }
+  if (!received || stopped) throw new Error('Invitation expired');
+  const answer = await page.evaluate(({ offer, stunUrl }) => window.proof.answerOffer(offer, stunUrl), { offer: received, stunUrl: stun || null });
+  await request(invitation, 'POST', `/${invitation.id}/messages`, joined.peerToken, await sealSignal(invitation.key, answer));
+  invitation.key = null;
+  emit({ type: 'answer-sent' });
+}
+
+for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => void shutdown());
+main().catch(async () => { if (!stopped) emit({ type: 'failed' }); await shutdown(); });

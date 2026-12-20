@@ -1,0 +1,89 @@
+(() => {
+  let peer, channel, timer, session, expires;
+  const notify = value => window.agentNative.postMessage(JSON.stringify(value));
+  const stop = () => {
+    clearTimeout(timer);
+    if (channel) channel.close();
+    if (peer) peer.close();
+    channel = peer = null;
+  };
+  const selectedPath = async () => {
+    const stats = await peer.getStats();
+    let pair;
+    for (const report of stats.values()) if (report.type === 'transport' && report.selectedCandidatePairId) pair = stats.get(report.selectedCandidatePairId);
+    if (!pair) for (const report of stats.values()) if (report.type === 'candidate-pair' && report.nominated && report.state === 'succeeded') pair = report;
+    const local = pair && stats.get(pair.localCandidateId), remote = pair && stats.get(pair.remoteCandidateId);
+    return !local || !remote ? 'unknown' : local.candidateType === 'relay' || remote.candidateType === 'relay' ? 'relay' : 'direct';
+  };
+  const gather = connection => new Promise((resolve, reject) => {
+    if (connection.iceGatheringState === 'complete') return resolve();
+    const timeout = setTimeout(() => reject(new Error('gather timeout')), 20000);
+    connection.addEventListener('icegatheringstatechange', () => {
+      if (connection.iceGatheringState === 'complete') { clearTimeout(timeout); resolve(); }
+    });
+  });
+  const bindChannel = (active, dataChannel) => {
+    channel = dataChannel;
+    channel.onopen = async () => {
+      if (active !== peer || Date.now() >= expires) return;
+      clearTimeout(timer);
+      const path = await selectedPath().catch(() => 'unknown');
+      if (active === peer) notify({ type: 'open', session, path });
+    };
+    channel.onmessage = event => {
+      if (active !== peer || typeof event.data !== 'string' || event.data.length > 100000) return;
+      notify({ type: 'request', data: event.data });
+    };
+    channel.onclose = () => { if (active === peer) notify({ type: 'ended', reason: 'closed' }); };
+  };
+  const initialize = (newSession, newExpires, stunUrl) => {
+    stop();
+    if (typeof newSession !== 'string' || !newSession || !Number.isSafeInteger(newExpires) || newExpires <= Date.now() || newExpires > Date.now() + 125000) throw new Error('invalid session');
+    session = newSession; expires = newExpires;
+    timer = setTimeout(() => { stop(); notify({ type: 'ended', reason: 'expired' }); }, Math.min(120000, expires - Date.now()));
+    if (stunUrl && (typeof stunUrl !== 'string' || !/^stun:[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/.test(stunUrl))) throw new Error('invalid STUN');
+    peer = new RTCPeerConnection({ iceServers: stunUrl ? [{ urls: stunUrl }] : [] });
+    const active = peer;
+    peer.onconnectionstatechange = () => {
+      if (active === peer && peer.connectionState === 'failed') { stop(); notify({ type: 'ended', reason: 'failed' }); }
+    };
+    return active;
+  };
+  window.tetherAgent = {
+    async accept(offer, stunUrl) {
+      try {
+        if (offer.version !== 1 || offer.type !== 'offer' || typeof offer.session !== 'string' || !offer.session || !Number.isSafeInteger(offer.expires) || offer.expires <= Date.now() || offer.expires > Date.now() + 125000 || typeof offer.sdp !== 'string' || !offer.sdp.startsWith('v=0') || offer.sdp.length > 100000) throw new Error('invalid offer');
+        const active = initialize(offer.session, offer.expires, stunUrl);
+        peer.ondatachannel = event => {
+          if (channel || event.channel.label !== 'tether-proof') { event.channel.close(); return; }
+          bindChannel(active, event.channel);
+        };
+        await peer.setRemoteDescription({ type: 'offer', sdp: offer.sdp });
+        await peer.setLocalDescription(await peer.createAnswer());
+        await gather(peer);
+        if (active !== peer || Date.now() >= expires) return;
+        notify({ type: 'answer', version: 1, session, expires, sdp: peer.localDescription.sdp });
+      } catch { stop(); notify({ type: 'ended', reason: 'negotiation failed' }); }
+    },
+    async create(newSession, newExpires, stunUrl) {
+      try {
+        const active = initialize(newSession, newExpires, stunUrl);
+        bindChannel(active, peer.createDataChannel('tether-proof'));
+        await peer.setLocalDescription(await peer.createOffer());
+        await gather(peer);
+        if (active === peer && Date.now() < expires) notify({ type: 'offer', version: 1, session, expires, sdp: peer.localDescription.sdp });
+      } catch { stop(); notify({ type: 'ended', reason: 'negotiation failed' }); }
+    },
+    async applyAnswer(answer) {
+      try {
+        if (!peer || Date.now() >= expires || answer.version !== 1 || answer.type !== 'answer' || answer.session !== session || answer.expires !== expires || typeof answer.sdp !== 'string' || !answer.sdp.startsWith('v=0')) throw new Error('invalid answer');
+        await peer.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
+      } catch { stop(); notify({ type: 'ended', reason: 'invalid answer' }); }
+    },
+    send(value) {
+      if (!channel || channel.readyState !== 'open' || typeof value !== 'string' || value.length > 60000) return false;
+      channel.send(value); return true;
+    },
+    stop
+  };
+})();

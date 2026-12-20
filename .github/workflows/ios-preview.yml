@@ -1,0 +1,48 @@
+name: iOS browser preview
+on:
+  push:
+    branches: [main, 'ios/**', 'shared/**']
+    paths:
+      - 'ios/**'
+      - 'sharing/**'
+      - '.github/workflows/ios-preview.yml'
+  pull_request:
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios-preview.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  simulator:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test shared Swift client
+        run: swift test --package-path ios
+      - name: Test against local sharing relay
+        if: ${{ hashFiles('sharing/server.mjs') != '' }}
+        run: |
+          PORT=18787 node sharing/server.mjs &
+          relay_pid=$!
+          trap 'kill "$relay_pid"' EXIT
+          sleep 1
+          TETHER_TEST_RELAY=http://127.0.0.1:18787 swift test --package-path ios --filter testLiveRelayWhenConfigured
+      - name: Build iOS simulator app
+        run: |
+          xcodebuild -version
+          xcodebuild -project ios/Tether.xcodeproj -scheme Tether -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/tether-ios" CODE_SIGNING_ALLOWED=NO build
+      - name: Package simulator app
+        run: |
+          ditto -c -k --keepParent "$RUNNER_TEMP/tether-ios/Build/Products/Debug-iphonesimulator/Tether.app" "$RUNNER_TEMP/tether-ios-simulator.zip"
+          shasum -a 256 "$RUNNER_TEMP/tether-ios-simulator.zip" > "$RUNNER_TEMP/tether-ios-simulator.zip.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tether-ios-simulator
+          path: |
+            ${{ runner.temp }}/tether-ios-simulator.zip
+            ${{ runner.temp }}/tether-ios-simulator.zip.sha256
+          if-no-files-found: error

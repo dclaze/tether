@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tether direct connection proof</title>
+<style>
+  body { font: 16px system-ui; max-width: 42rem; margin: 2rem auto; padding: 0 1rem; color: #30233c; }
+  label, button, input { display: block; margin: .8rem 0; }
+  input { box-sizing: border-box; width: 100%; padding: .6rem; }
+  button { padding: .7rem; } #status { white-space: pre-wrap; }
+</style>
+<h1>Direct connection proof</h1>
+<p>Paste a private offer received over an authenticated channel before approving.</p>
+<label>Private offer <input id="offer" type="password" autocomplete="off" spellcheck="false"></label>
+<button id="review">Review request</button>
+<p id="identity"></p>
+<button id="approve" disabled>Approve this connection</button>
+<button id="copy" disabled>Copy private answer</button>
+<label>Message to agent <input id="message" autocomplete="off"></label>
+<button id="send" disabled>Send message</button>
+<button id="stop">Stop connection</button>
+<p id="status">Not connected</p>
+<script type="module" src="/peer.js"></script>
+</html>

@@ -17,10 +17,12 @@ final class JoltView extends View {
     private static final int POINTS = 72;
     private final float[] frame = new float[POINTS * 2 + 4];
     private final float[] grains = new float[84 * 3];
+    private final float[] sparks = new float[24];
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path body = new Path();
     private final Path mouth = new Path();
     private final Path eyeAperture = new Path();
+    private final Path electricity = new Path();
     private final Shader clay = new RadialGradient(.46f, .33f, .68f, new int[]{Color.rgb(225,174,236), Color.rgb(190,126,210), Color.rgb(122,76,151)}, new float[]{0, .55f, 1}, Shader.TileMode.CLAMP);
     private final Shader eye = new RadialGradient(-.015f, -.016f, .085f, new int[]{Color.rgb(255,254,251), Color.rgb(245,233,228), Color.rgb(176,145,164)}, null, Shader.TileMode.CLAMP);
     private final Shader pupil = new RadialGradient(-.012f, -.013f, .052f, new int[]{Color.rgb(99,80,93), Color.rgb(37,28,39), Color.rgb(19,15,22)}, null, Shader.TileMode.CLAMP);
@@ -38,6 +40,8 @@ final class JoltView extends View {
     private long animateUntil = started + 2500;
     private boolean awake = true;
     private boolean motionAllowed;
+    private boolean floatingContrast;
+    private boolean updating;
     private Runnable visibilityChanged;
     private float tiltX, tiltY;
     private final Runnable tick = this::invalidate;
@@ -76,6 +80,8 @@ final class JoltView extends View {
         animateUntil = SystemClock.uptimeMillis() + 900;
         removeCallbacks(tick); post(tick);
     }
+    void setFloatingContrast(boolean enabled) { floatingContrast = enabled; invalidate(); }
+    void setUpdating(boolean enabled) { updating = enabled; removeCallbacks(tick); invalidate(); }
     boolean acceptsMotion() { return motionAllowed; }
     void setVisibilityChanged(Runnable callback) { visibilityChanged = callback; }
     void refreshMotionPreference() {
@@ -100,7 +106,7 @@ final class JoltView extends View {
         super.onDraw(canvas);
         if (!awake) return;
         long now = SystemClock.uptimeMillis(), elapsed = now - started;
-        boolean active = motionAllowed && now < animateUntil;
+        boolean active = motionAllowed && (updating || now < animateUntil);
         float energy = active ? 0.75f : 0f;
         JoltCore.frame(frame, motionAllowed ? elapsed / 1000f : .5f, motionAllowed ? tiltX : 0f, motionAllowed ? tiltY : 0f, energy);
         float w = getWidth(), h = getHeight();
@@ -114,7 +120,12 @@ final class JoltView extends View {
             body.quadTo(x, y, mx, my);
         }
         body.close();
-        paint.setStyle(Paint.Style.FILL);
+        if (floatingContrast) {
+            paint.setShader(null); paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(.018f);
+            paint.setStrokeJoin(Paint.Join.ROUND); paint.setColor(Color.argb(185, 240, 218, 252));
+            canvas.drawPath(body, paint);
+        }
+        paint.setColor(Color.WHITE); paint.setStyle(Paint.Style.FILL);
         if (Build.VERSION.SDK_INT >= 33 && clayMaterial != null) {
             ProceduralMaterial.update(clayMaterial, elapsed / 1000f, energy);
             paint.setShader(clayMaterial);
@@ -137,13 +148,32 @@ final class JoltView extends View {
         paint.setColor(Color.rgb(222,111,157)); canvas.drawOval(.475f,.58f+mouthDepth,.527f,.60f+mouthDepth,paint);
         paint.setColor(Color.rgb(142,83,163)); paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(.012f); paint.setStrokeCap(Paint.Cap.ROUND);
         canvas.drawArc(.33f,.31f,.41f,.37f,190,100,false,paint); canvas.drawArc(.57f,.285f,.65f,.345f,250,100,false,paint);
-        paint.setStyle(Paint.Style.FILL); canvas.restore();
+        paint.setStyle(Paint.Style.FILL);
+        if (updating) drawElectricity(canvas, elapsed);
+        canvas.restore();
         removeCallbacks(tick);
         if (awake && motionAllowed) {
             long phase = elapsed % 5400;
             long delay = active || phase < 300 ? 33 : Math.max(33, 5400 - phase);
             postDelayed(tick, delay);
         }
+    }
+
+    private void drawElectricity(Canvas canvas, long elapsed) {
+        JoltElectricFrame.fill(elapsed, motionAllowed, sparks);
+        electricity.reset();
+        for (int index = 0; index < sparks.length; index += 8) {
+            electricity.moveTo(sparks[index], sparks[index + 1]);
+            electricity.lineTo(sparks[index + 2], sparks[index + 3]);
+            electricity.lineTo(sparks[index + 4], sparks[index + 5]);
+            electricity.lineTo(sparks[index + 6], sparks[index + 7]);
+        }
+        paint.setShader(null); paint.setStyle(Paint.Style.STROKE); paint.setStrokeJoin(Paint.Join.ROUND);
+        paint.setStrokeCap(Paint.Cap.ROUND); paint.setStrokeWidth(.035f); paint.setColor(Color.argb(105, 139, 242, 255));
+        canvas.drawPath(electricity, paint);
+        paint.setStrokeWidth(.012f); paint.setColor(Color.rgb(235, 255, 255));
+        canvas.drawPath(electricity, paint);
+        paint.setStyle(Paint.Style.FILL);
     }
 
     private void drawEye(Canvas c, float x, float y, float dx, float dy, float blink) {

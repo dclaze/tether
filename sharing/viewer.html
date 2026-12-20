@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Tether · Live browser</title>
+  <link rel="stylesheet" href="/viewer.css">
+  <script src="/viewer.js" defer></script>
+</head>
+<body>
+  <header><div class="brand"><span class="mark">t</span> tether</div><span id="status" role="status">Invitation</span></header>
+  <main>
+    <section id="join" class="join-card">
+      <h1>Join a shared browser</h1>
+      <p>Watch alongside the host and point to what you see. The host decides who can control the page.</p>
+      <form id="join-form">
+        <label for="name">Your name</label>
+        <input id="name" maxlength="48" autocomplete="nickname" required placeholder="First name">
+        <button type="submit">Join session</button>
+      </form>
+      <p id="join-error" role="alert"></p>
+    </section>
+    <section id="session" hidden>
+      <div class="session-bar">
+        <div><h1 id="host-name">Shared browser</h1><p id="mode">View only</p></div>
+        <button id="request-control" type="button">Request control</button>
+      </div>
+      <div id="participants" aria-label="Viewers"></div>
+      <div id="viewport">
+        <p id="waiting">Waiting for the host’s browser…</p>
+        <div id="surface" hidden>
+          <img id="frame" alt="Host’s shared browser" draggable="false">
+          <div id="pointers" aria-hidden="true"></div>
+        </div>
+      </div>
+      <div id="control-tools" hidden>
+        <div class="control-scroll">
+          <button id="scroll-up" type="button" aria-label="Scroll up">↑</button>
+          <button id="scroll-down" type="button" aria-label="Scroll down">↓</button>
+        </div>
+        <form id="type-form">
+          <input id="type-text" maxlength="200" autocomplete="off" aria-label="Text to enter on host" placeholder="Type into the focused field">
+          <button type="submit">Send</button>
+        </form>
+        <button id="backspace" type="button">Backspace</button>
+        <button id="enter" type="button">Enter</button>
+      </div>
+      <p class="hint" id="hint">Tap the page to point something out.</p>
+    </section>
+  </main>
+</body>
+</html>
