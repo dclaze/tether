@@ -171,11 +171,22 @@ ui['join-form'].onsubmit=async event=>{
     setTimeout(()=>{if(generation===attempt&&channel?.readyState!=='open')stop('The viewer connection could not be established.');},Math.max(0,invite.expiresAt-Date.now()));
   }catch(error){if(generation===attempt)stop('Could not connect. Ask the host for a fresh viewer invitation.');}
 };
-if(location.hash.startsWith('#invite=')){
-  try{
-    const value=location.hash.slice(8).replace(/-/g,'+').replace(/_/g,'/');
-    const raw=atob(value+'='.repeat((4-value.length%4)%4));
-    ui.invite.value=new TextDecoder().decode(Uint8Array.from(raw,c=>c.charCodeAt(0)));
-  }catch{}
+function receiveFragmentInvitation(){
+  if(!location.hash.startsWith('#invite='))return;
+  const fragment=location.hash.slice(8);
   history.replaceState(null,'',location.pathname+location.search);
+  stop();
+  try{
+    if(fragment.length>5500)throw Error('Invalid invitation');
+    const value=fragment.replace(/-/g,'+').replace(/_/g,'/');
+    const raw=atob(value+'='.repeat((4-value.length%4)%4));
+    const invitation=new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(raw,c=>c.charCodeAt(0)));
+    parse(invitation);
+    ui.invite.value=invitation;
+  }catch{
+    ui.error.hidden=false;
+    ui.error.textContent='This is not a valid viewer invitation.';
+  }
 }
+window.addEventListener('hashchange',receiveFragmentInvitation);
+receiveFragmentInvitation();

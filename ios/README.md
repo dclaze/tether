@@ -11,7 +11,7 @@ The GitHub workflow builds an unsigned simulator app and uploads a zipped simula
 
 ## View a shared Tether session
 
-Tap Join, enter a display name, and paste a viewer invitation issued by a Tether host. The native app requires an invitation with an explicit viewer role and separate rendezvous room; an agent connection invitation is rejected before any network call. The owner must admit the viewer. The viewer continuously renders the actual host canvas, including browser pages and decision cards. It cannot navigate to host content on its own.
+Tap Join, enter a display name, and paste a viewer invitation or matching HTTPS viewer link issued by a Tether host. The native app requires an invitation with an explicit viewer role and separate rendezvous room; an agent connection invitation is rejected before any network call. The owner must admit the viewer. The viewer continuously renders the actual host canvas, including browser pages and decision cards. It cannot navigate to host content on its own.
 
 Tap to ping the host while view-only. Request control for host approval. The host validates grants, the latest frame and the visible control region; viewer text and keys are enabled only for a browser control surface. The app clears the view when the host pauses or ends sharing, when the viewer leaves, or when the app backgrounds.
 

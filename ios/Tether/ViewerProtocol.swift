@@ -25,7 +25,22 @@ struct ViewerInvite: Decodable {
     let expiresAt: Int64
 
     static func parse(_ raw: String, now: Int64 = millisecondsNow()) throws -> ViewerInvite {
-        guard raw.utf8.count <= 4096, let data = raw.data(using: .utf8),
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var link: URLComponents?
+        let data: Data
+        if trimmed.hasPrefix("{") {
+            data = Data(trimmed.utf8)
+        } else {
+            guard trimmed.utf8.count <= 6_000, let candidate = URLComponents(string: trimmed),
+                  candidate.scheme == "https", candidate.host != nil, candidate.user == nil,
+                  candidate.password == nil, candidate.query == nil,
+                  let fragment = candidate.fragment, fragment.hasPrefix("invite="),
+                  let decoded = Data(urlBase64: String(fragment.dropFirst(7)))
+            else { throw ViewerError.invitation }
+            link = candidate
+            data = decoded
+        }
+        guard data.count <= 4096,
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               Set(object.keys) == ["role", "origin", "id", "inviteToken", "key", "expiresAt"],
               let value = try? JSONDecoder().decode(Self.self, from: data),
@@ -39,6 +54,11 @@ struct ViewerInvite: Decodable {
               url.percentEncodedPath.range(of: #"^(?:/[A-Za-z0-9._~-]+)*/?$"#, options: .regularExpression) != nil,
               !url.path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." })
         else { throw ViewerError.invitation }
+        if let link {
+            let originPath = url.percentEncodedPath.hasSuffix("/") ? String(url.percentEncodedPath.dropLast()) : url.percentEncodedPath
+            guard link.host?.lowercased() == url.host?.lowercased(), (link.port ?? 443) == (url.port ?? 443),
+                  link.percentEncodedPath == originPath + "/viewer" else { throw ViewerError.invitation }
+        }
         return value
     }
 

@@ -31,6 +31,17 @@ final class ViewerProtocolTests: XCTestCase {
         XCTAssertThrowsError(try ViewerInvite.parse(noRole))
     }
 
+    func testNativeViewerLinkPaste() throws {
+        let raw = try invitation()
+        let fragment = Data(raw.utf8).base64EncodedString().replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        let pasted = try ViewerInvite.parse("https://relay.example.com/stage/viewer#invite=\(fragment)")
+        XCTAssertEqual(pasted.id, String(repeating: "a", count: 22))
+        XCTAssertThrowsError(try ViewerInvite.parse("https://elsewhere.example.com/stage/viewer#invite=\(fragment)"))
+        XCTAssertThrowsError(try ViewerInvite.parse("https://relay.example.com/stage/elsewhere#invite=\(fragment)"))
+        XCTAssertThrowsError(try ViewerInvite.parse("https://relay.example.com/stage/viewer?invite=\(fragment)"))
+    }
+
     func testCryptoInteroperability() throws {
         let invite = try ViewerInvite.parse(invitation())
         let signal = ViewerSignal(version: 1, type: "offer", session: invite.id, expires: invite.expiresAt, sdp: "v=0\r\n")
