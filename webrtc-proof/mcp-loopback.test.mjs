@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { request } from 'node:https';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,7 +29,8 @@ async function waitFor(check, timeout = 15000, interval = 100) {
   throw new Error('Loopback fixture timed out');
 }
 
-test('stdio MCP controls a WebRTC peer through locally approved fixture signaling', { timeout: 45000 }, async context => {
+const durable = process.env.TETHER_TEST_DURABLE === '1';
+test(`${durable ? 'Durable daemon' : 'stdio MCP'} controls a WebRTC peer through locally approved fixture signaling`, { timeout: 45000 }, async context => {
   const ca = await readFile(certificate);
   const service = spawn(process.execPath, [fixture], { stdio: ['ignore', 'pipe', 'pipe'] });
   let ready = false, exited = false;
@@ -66,13 +68,54 @@ test('stdio MCP controls a WebRTC peer through locally approved fixture signalin
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   await page.evaluate(({ id, expires }) => window.tetherAgent.create(id, expires, null), { id: room.id, expires: room.expiresAt });
   const offer = await waitFor(() => events.find(event => event.type === 'offer'));
-  const client = new Client({ name: 'loopback-fixture', version: '1' });
-  const transport = new StdioClientTransport({ command: process.execPath, args: [fileURLToPath(new URL('./mcp.mjs', import.meta.url))], env: {
+  const env = {
     ...process.env, NODE_EXTRA_CA_CERTS: certificate, NODE_OPTIONS: '--dns-result-order=ipv4first', CHROMIUM_PATH: process.env.CHROMIUM_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-  } });
-  await client.connect(transport);
-  context.after(() => client.close());
-  const call = (name, args = {}) => client.callTool({ name, arguments: args });
+  };
+  let call, terminateCaller;
+  if (durable) {
+    const daemon = fileURLToPath(new URL('./durable-agent.mjs', import.meta.url));
+    function launch(args, command) {
+      const child = spawn(process.execPath, [daemon, ...args], { env, stdio: ['pipe', 'pipe', 'ignore'] });
+      let raw = '';
+      child.stdout.on('data', chunk => { raw += chunk; });
+      child.stdin.end(command ? JSON.stringify(command) : '');
+      return { child, result: once(child, 'close').then(([code]) => {
+        if (code === null) return null;
+        assert.equal(code, 0);
+        return JSON.parse(raw);
+      }) };
+    }
+    const { socketPath } = await launch(['start']).result;
+    assert.equal((await stat(socketPath)).mode & 0o777, 0o600);
+    assert.equal((await stat(socketPath.substring(0, socketPath.lastIndexOf('/')))).mode & 0o777, 0o700);
+    const command = (type, args) => launch(['call', socketPath], { type, arguments: args });
+    context.after(async () => { await command('stop').result.catch(() => {}); });
+    call = async (name, args = {}) => {
+      const result = await command(name.replace(/^tether_/, ''), args).result;
+      assert.equal(result.ok, true);
+      const content = result.imagePath ? [{ type: 'text' }, { type: 'image', data: (await readFile(result.imagePath)).toString('base64') }] : [];
+      return { structuredContent: result.data, content };
+    };
+    terminateCaller = async () => {
+      const pending = command('view');
+      const operation = await waitFor(() => events.filter(event => event.type === 'request').map(event => JSON.parse(event.data)).find(event => event.type === 'view'));
+      pending.child.kill('SIGKILL');
+      await pending.result;
+      await page.evaluate(message => window.tetherAgent.send(JSON.stringify(message)), { type: 'result', id: operation.id, allowed: false });
+      await waitFor(async () => {
+        const result = await command('status').result;
+        return result.ok && result.data.state === 'connected';
+      });
+      assert.equal(events.filter(event => event.type === 'request').length, 1);
+      events.splice(0);
+    };
+  } else {
+    const client = new Client({ name: 'loopback-fixture', version: '1' });
+    const transport = new StdioClientTransport({ command: process.execPath, args: [fileURLToPath(new URL('./mcp.mjs', import.meta.url))], env });
+    await client.connect(transport);
+    context.after(() => client.close());
+    call = (name, args = {}) => client.callTool({ name, arguments: args });
+  }
   assert.equal((await call('tether_connect', { inviteFile: invitation, stun: '' })).structuredContent.state, 'joining');
   await waitFor(async () => (await call('tether_status')).structuredContent.state === 'awaiting-owner-approval');
   await api(`/v1/rooms/${room.id}/approve`, 'POST', room.hostToken, {});
@@ -84,6 +127,7 @@ test('stdio MCP controls a WebRTC peer through locally approved fixture signalin
   const decoded = await openSignal(key, { session: room.id, expires: room.expiresAt, ...answer });
   await page.evaluate(value => window.tetherAgent.applyAnswer(value), decoded);
   await waitFor(async () => (await call('tether_status')).structuredContent.state === 'connected');
+  if (terminateCaller) await terminateCaller();
   const result = call('tether_view');
   const operation = await waitFor(() => events.filter(event => event.type === 'request').map(event => JSON.parse(event.data)).find(event => event.type === 'view'));
   await page.evaluate(message => window.tetherAgent.send(JSON.stringify(message)), { type: 'result', id: operation.id, allowed: true, data: { frame: '3596b27b-6744-4e64-9e47-6ba608daea76', image: 'data:image/jpeg;base64,YWJj' } });
