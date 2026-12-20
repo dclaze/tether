@@ -1,0 +1,17 @@
+CREATE TABLE IF NOT EXISTS rendezvous_rooms (
+  id TEXT PRIMARY KEY,
+  version INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  state TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS rendezvous_rooms_expiry ON rendezvous_rooms(expires_at);
+CREATE TABLE IF NOT EXISTS rendezvous_rates (
+  bucket TEXT PRIMARY KEY,
+  expires_at INTEGER NOT NULL,
+  count INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS rendezvous_rates_expiry ON rendezvous_rates(expires_at);
+CREATE TABLE IF NOT EXISTS rendezvous_maintenance (
+  id TEXT PRIMARY KEY,
+  completed_at INTEGER NOT NULL
+);
