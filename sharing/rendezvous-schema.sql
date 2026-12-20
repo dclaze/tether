@@ -15,3 +15,11 @@ CREATE TABLE IF NOT EXISTS rendezvous_maintenance (
   id TEXT PRIMARY KEY,
   completed_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS rendezvous_pairs (
+  slot TEXT PRIMARY KEY,
+  id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  expires_at INTEGER,
+  state TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS rendezvous_pairs_expiry ON rendezvous_pairs(expires_at);
