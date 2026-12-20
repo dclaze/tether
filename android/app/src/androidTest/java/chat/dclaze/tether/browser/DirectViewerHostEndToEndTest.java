@@ -56,7 +56,7 @@ public final class DirectViewerHostEndToEndTest extends ActivityInstrumentationT
             Guest agent = join(agentInvite,"tether-proof","Grant session");
             getInstrumentation().runOnMainSync(() -> browser.loadDataWithBaseURL("https://fixture.invalid/", "<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'><style>html,body,button{background:#ffed00;margin:0;width:100%;height:100%;border:0}</style><button onclick='window.taps=(window.taps||0)+1'>Guest fixture</button>","text/html","UTF-8",null));
             waitForText(browser,"Guest fixture");
-            clickButton("Share"); clickDialog("Invite viewer"); JSONObject viewerInvite=copyInvitation("Copy invitation");
+            clickButton("Share"); clickDialog("Invite viewer"); JSONObject viewerInvite=copyInvitation("Copy viewer link");
             assertEquals("viewer",viewerInvite.getString("role"));
             Guest viewer=join(viewerInvite,"tether-viewer","Allow view-only");
             viewer.send(new JSONObject().put("type","viewer_hello").put("name","Guest Beta"));
@@ -107,8 +107,8 @@ public final class DirectViewerHostEndToEndTest extends ActivityInstrumentationT
         SSLSocketFactory previous = HttpsURLConnection.getDefaultSSLSocketFactory();
         Context context=getInstrumentation().getTargetContext();
         java.io.File directory=context.getFilesDir();
-        java.io.File inviteFile=new java.io.File(directory,"direct-viewer-invite.json"), stageFile=new java.io.File(directory,"direct-viewer-stage.json");
-        inviteFile.delete(); stageFile.delete();
+        java.io.File inviteFile=new java.io.File(directory,"direct-viewer-invite.json"), stageFile=new java.io.File(directory,"direct-viewer-stage.json"), linkFile=new java.io.File(directory,"direct-viewer-link.txt");
+        inviteFile.delete(); stageFile.delete(); linkFile.delete();
         try {
             if (LOCAL.equals(BuildConfig.AGENT_SIGNALING_ORIGIN)) trustFixture();
             context.getSharedPreferences(MainActivity.class.getName(),Context.MODE_PRIVATE).edit().putBoolean("joltPromptShown",true).putLong("tetherUpdateLastCheck",System.currentTimeMillis()).commit();
@@ -116,8 +116,12 @@ public final class DirectViewerHostEndToEndTest extends ActivityInstrumentationT
             clickButton("Connect agent"); Guest agent=join(copyInvitation("Copy invitation"),"tether-proof","Grant session");
             getInstrumentation().runOnMainSync(()->browser.loadDataWithBaseURL("https://fixture.invalid/","<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'><style>html,body,button{background:#ffed00;width:100%;height:100%;margin:0;border:0}</style><button onclick='window.taps=(window.taps||0)+1'>Guest fixture</button>","text/html","UTF-8",null));
             waitForText(browser,"Guest fixture"); double[] center=normalized(browser,.5,.4,direct);
-            clickButton("Share"); clickDialog("Invite viewer"); JSONObject invitation=copyInvitation("Copy invitation");
-            atomic(inviteFile,invitation); stage(stageFile,"invite",center); clickDialog("Allow view-only");
+            clickButton("Share"); clickDialog("Invite viewer"); JSONObject invitation=copyInvitation("Copy viewer link");
+            atomic(inviteFile,invitation);
+            ClipboardManager clipboard=(ClipboardManager)activity.getSystemService(Context.CLIPBOARD_SERVICE);
+            String copiedLink=clipboard.getPrimaryClip().getItemAt(0).getText().toString();
+            atomicText(linkFile,copiedLink);
+            stage(stageFile,"invite",center); clickDialog("Allow view-only");
             Object viewer=waitViewer(direct); stage(stageFile,"view-only",center); waitPointer(viewer,0); SystemClock.sleep(500);
             assertEquals("View-only interop guest cannot activate", "0",js(browser,"window.taps||0"));
             stage(stageFile,"request-control",center); waitFlag(viewer,"requested",true); openViewerAvatar(direct); clickDialog("Allow control"); waitFlag(viewer,"allowed",true);
@@ -140,9 +144,10 @@ public final class DirectViewerHostEndToEndTest extends ActivityInstrumentationT
             agent.send(new JSONObject().put("type","jolt_message").put("id","agent-alive").put("text","Agent remains connected"));assertTrue(agent.packet("result").getBoolean("allowed"));stage(stageFile,"complete",choice);
             SystemClock.sleep(2500);
         } catch (Exception | AssertionError failure) { try { stage(stageFile,"failed",new double[]{0,0}); } catch(Exception ignored){} throw failure; }
-        finally {for(Guest guest:guests)guest.close();HttpsURLConnection.setDefaultSSLSocketFactory(previous);inviteFile.delete();}
+        finally {for(Guest guest:guests)guest.close();HttpsURLConnection.setDefaultSSLSocketFactory(previous);inviteFile.delete();linkFile.delete();}
     }
-    private static void atomic(java.io.File file,JSONObject content)throws Exception{java.io.File pending=new java.io.File(file.getParentFile(),file.getName()+".tmp");try(java.io.FileOutputStream out=new java.io.FileOutputStream(pending)){out.write(content.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));}assertTrue(pending.renameTo(file));}
+    private static void atomic(java.io.File file,JSONObject content)throws Exception{atomicText(file,content.toString());}
+    private static void atomicText(java.io.File file,String content)throws Exception{java.io.File pending=new java.io.File(file.getParentFile(),file.getName()+".tmp");try(java.io.FileOutputStream out=new java.io.FileOutputStream(pending)){out.write(content.getBytes(java.nio.charset.StandardCharsets.UTF_8));}assertTrue(pending.renameTo(file));}
     private static void stage(java.io.File file,String name,double[] xy)throws Exception{atomic(file,new JSONObject().put("stage",name).put("x",xy[0]).put("y",xy[1]));}
     private Object waitViewer(Object direct)throws Exception{for(int i=0;i<600;i++){java.util.Map<?,?> viewers=(java.util.Map<?,?>)field(direct,"viewers");if(!viewers.isEmpty()){Object viewer=viewers.values().iterator().next();if(Boolean.TRUE.equals(field(viewer,"ready")))return viewer;}SystemClock.sleep(100);}throw new AssertionError("External viewer did not join");}
     private static void waitFlag(Object viewer,String key,boolean expected)throws Exception{for(int i=0;i<600;i++){if(Boolean.valueOf(expected).equals(field(viewer,key)))return;SystemClock.sleep(100);}throw new AssertionError("Missing viewer flag "+key);}
@@ -150,17 +155,60 @@ public final class DirectViewerHostEndToEndTest extends ActivityInstrumentationT
     private void waitValue(WebView web,String expression,String expected)throws Exception{for(int i=0;i<600;i++){if(expected.equals(js(web,expression)))return;SystemClock.sleep(100);}throw new AssertionError("Expected guest action result "+expected);}
     private void openViewerAvatar(Object direct)throws Exception{LinearLayout avatars=(LinearLayout)field(direct,"avatars");getInstrumentation().runOnMainSync(()->{assertEquals(1,avatars.getChildCount());avatars.getChildAt(0).performClick();});}
 
+    public void testViewerLinkCancelExpiryAndPendingBackground() throws Exception {
+        if (!BuildConfig.SHARE_RELAY_FIXTURE || BuildConfig.AGENT_SIGNALING_ORIGIN.isEmpty()) return;
+        SSLSocketFactory previous=HttpsURLConnection.getDefaultSSLSocketFactory();
+        try {
+            if(LOCAL.equals(BuildConfig.AGENT_SIGNALING_ORIGIN))trustFixture();
+            Context context=getInstrumentation().getTargetContext();context.getSharedPreferences(MainActivity.class.getName(),Context.MODE_PRIVATE).edit().putBoolean("joltPromptShown",true).putLong("tetherUpdateLastCheck",System.currentTimeMillis()).commit();
+            activity=getActivity();browser=(WebView)field(activity,"web");Object direct=field(activity,"directViewer");
+            clickButton("Share");clickDialog("Invite viewer");JSONObject first=copyInvitation("Copy viewer link");
+            Object pending=field(direct,"pending");AgentRendezvous firstConnection=(AgentRendezvous)field(pending,"connection");String host=(String)field(firstConnection,"hostToken");
+            java.lang.reflect.Field expiresField=AgentRendezvous.class.getDeclaredField("expires");expiresField.setAccessible(true);
+            getInstrumentation().runOnMainSync(()->{try{long expires=expiresField.getLong(firstConnection);expiresField.setLong(firstConnection,System.currentTimeMillis()-1);assertNull("Expired private link cannot be copied",firstConnection.viewerLink());assertFalse(firstConnection.copyInvite());expiresField.setLong(firstConnection,expires);}catch(ReflectiveOperationException failure){throw new AssertionError(failure);}});
+            clickButton("Inviting…");clickDialog("Cancel invitation");
+            long deadline=SystemClock.elapsedRealtime()+15_000;int status=0;while(SystemClock.elapsedRealtime()<deadline){status=httpStatus(first.getString("origin"),"GET","/v1/rooms/"+first.getString("id")+"/state",host,null);if(status==404)break;SystemClock.sleep(500);}assertEquals("Cancellation removed room",404,status);
+            assertEquals("Canceled link cannot join",404,httpStatus(first.getString("origin"),"POST","/v1/rooms/"+first.getString("id")+"/join",first.getString("inviteToken"),new JSONObject()));
+            // Model the actual owner leaving Tether to send the copied HTTPS link, the guest
+            // joining while the owner is away, and the owner returning for explicit approval.
+            clickButton("Share");clickDialog("Invite viewer");JSONObject second=copyInvitation("Copy viewer link");
+            Object pendingSecond=field(direct,"pending");AgentRendezvous secondConnection=(AgentRendezvous)field(pendingSecond,"connection");
+            getInstrumentation().getUiAutomation().executeShellCommand("input keyevent KEYCODE_HOME").close();
+            deadline=SystemClock.elapsedRealtime()+8000;while(activity.hasWindowFocus()&&SystemClock.elapsedRealtime()<deadline)SystemClock.sleep(100);assertFalse("Owner left Tether",activity.hasWindowFocus());
+            String token=request(second.getString("origin"),"POST","/v1/rooms/"+second.getString("id")+"/join",second.getString("inviteToken"),new JSONObject()).getString("peerToken");
+            deadline=SystemClock.elapsedRealtime()+20_000;while(!Boolean.TRUE.equals(field(secondConnection,"pendingPeer"))&&SystemClock.elapsedRealtime()<deadline)SystemClock.sleep(200);
+            assertTrue("Guest claim retained while owner is away",Boolean.TRUE.equals(field(secondConnection,"pendingPeer")));assertFalse("No automatic approval while away",Boolean.TRUE.equals(field(secondConnection,"approved")));
+            getInstrumentation().getUiAutomation().executeShellCommand("am start -f 0x10020000 -n "+context.getPackageName()+"/chat.dclaze.tether.browser.MainActivity").close();
+            clickDialog("Allow view-only");Guest viewer=completeJoin(second,token,"tether-viewer");viewer.send(new JSONObject().put("type","viewer_hello").put("name","Returning fixture"));
+            assertFalse(viewer.state(false,false).getBoolean("allowed")); assertNotNull(viewer.frame().getString("image"));
+            viewer.send(new JSONObject().put("type","leave"));
+        } finally {for(Guest guest:guests)guest.close();HttpsURLConnection.setDefaultSSLSocketFactory(previous);}
+    }
+    private static int httpStatus(String base,String method,String path,String token,JSONObject body)throws Exception{HttpURLConnection c=(HttpURLConnection)new URL(base+path).openConnection();c.setRequestMethod(method);c.setConnectTimeout(8000);c.setReadTimeout(8000);if(token!=null)c.setRequestProperty("Authorization","Bearer "+token);try{if(body!=null){c.setDoOutput(true);c.setRequestProperty("Content-Type","application/json");try(java.io.OutputStream output=c.getOutputStream()){output.write(body.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));}}return c.getResponseCode();}finally{c.disconnect();}}
+
     private JSONObject copyInvitation(String button) throws Exception {
         ClipboardManager clipboard=(ClipboardManager)activity.getSystemService(Context.CLIPBOARD_SERVICE);
         getInstrumentation().runOnMainSync(clipboard::clearPrimaryClip); clickDialog(button);
         for(int i=0;i<80&&!clipboard.hasPrimaryClip();i++) SystemClock.sleep(100);
         assertTrue("Private invitation copied",clipboard.hasPrimaryClip());
-        return new JSONObject(clipboard.getPrimaryClip().getItemAt(0).getText().toString());
+        String copied=clipboard.getPrimaryClip().getItemAt(0).getText().toString();
+        assertTrue(clipboard.getPrimaryClipDescription().getExtras().getBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE));
+        if (copied.startsWith("https://")) {
+            java.net.URI link=java.net.URI.create(copied); assertNull(link.getQuery()); assertTrue(link.getPath().endsWith("/viewer"));
+            String fragment=link.getRawFragment(); assertNotNull(fragment); assertTrue(fragment.startsWith("invite="));
+            JSONObject invitation=new JSONObject(new String(Base64.decode(fragment.substring("invite=".length()),Base64.URL_SAFE|Base64.NO_WRAP|Base64.NO_PADDING),java.nio.charset.StandardCharsets.UTF_8));
+            assertEquals("viewer",invitation.getString("role")); assertEquals(invitation.getString("origin")+"/viewer",copied.substring(0,copied.indexOf('#'))); return invitation;
+        }
+        return new JSONObject(copied);
     }
     private Guest join(JSONObject invite,String label,String approval) throws Exception {
         String base=invite.getString("origin"), id=invite.getString("id"), key=invite.getString("key"); long expires=invite.getLong("expiresAt");
         String token=request(base,"POST","/v1/rooms/"+id+"/join",invite.getString("inviteToken"),new JSONObject()).getString("peerToken");
         clickDialog(approval);
+        return completeJoin(invite,token,label);
+    }
+    private Guest completeJoin(JSONObject invite,String token,String label)throws Exception{
+        String base=invite.getString("origin"), id=invite.getString("id"), key=invite.getString("key"); long expires=invite.getLong("expiresAt");
         JSONObject signal=null; long deadline=SystemClock.elapsedRealtime()+40_000;
         while(signal==null&&SystemClock.elapsedRealtime()<deadline){ JSONObject state=request(base,"GET","/v1/rooms/"+id+"/state?after=0",token,null); if(state.getJSONArray("messages").length()>0)signal=state.getJSONArray("messages").getJSONObject(0); else SystemClock.sleep(3500); }
         assertNotNull("Host offer must be delivered",signal);

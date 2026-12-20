@@ -132,28 +132,12 @@ final class DirectViewerHost {
 
     private void inviteDialog(Viewer viewer) {
         if (!foreground || pending != viewer || !viewers.containsKey(viewer.id)) return;
-        String invitation = viewer.connection.privateInvitation();
+        String invitation = viewer.connection.viewerLink();
         if (invitation == null) { toast("Waiting for viewer invitation or approval"); return; }
         new AlertDialog.Builder(activity).setTitle("Viewer invitation")
-            .setMessage("Copy the private one-time invitation into a trusted conversation with your viewer, then return to Tether to admit them. The invitation expires in two minutes. Leaving Tether ends any already active viewers.")
+            .setMessage("Copy the private HTTPS viewer link and send it to your guest in a trusted conversation. Return to Tether to admit them. The link expires in two minutes. Leaving Tether ends already active viewers.")
             .setNegativeButton("Cancel invitation", (dialog, which) -> remove(viewer))
-            .setPositiveButton("Copy invitation", (dialog, which) -> toast(viewer.connection.copyInvite() ? "Viewer invitation copied" : "Invitation unavailable"))
-            .setNeutralButton("QR code", (dialog, which) -> main.post(() -> showQR(viewer))).show();
-    }
-
-    private void showQR(Viewer viewer) {
-        String invitation = viewer.connection.privateInvitation();
-        if (invitation == null) return;
-        try {
-            int size = 520;
-            com.google.zxing.common.BitMatrix qr = new com.google.zxing.qrcode.QRCodeWriter().encode(invitation, com.google.zxing.BarcodeFormat.QR_CODE, size, size);
-            int[] pixels = new int[size * size];
-            for (int y = 0; y < size; y++) for (int x = 0; x < size; x++) pixels[y * size + x] = qr.get(x, y) ? Color.BLACK : Color.WHITE;
-            Bitmap code = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888);
-            android.widget.ImageView image = new android.widget.ImageView(activity); image.setImageBitmap(code); image.setAdjustViewBounds(true); image.setContentDescription("Private viewer invitation QR code");
-            AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("Scan with viewer").setView(image).setPositiveButton("Close", null).create();
-            dialog.setOnDismissListener(ignored -> { image.setImageDrawable(null); code.recycle(); }); dialog.show();
-        } catch (com.google.zxing.WriterException unavailable) { toast("QR unavailable; copy invitation instead"); }
+            .setPositiveButton("Copy viewer link", (dialog, which) -> toast(viewer.connection.copyInvite() ? "Private viewer link copied" : "Invitation unavailable")).show();
     }
 
     void onForeground() {

@@ -188,7 +188,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         requireMain();
         if (!foreground || Build.VERSION.SDK_INT < 33 || room == null || !waitingForPeer || System.currentTimeMillis() >= expires) return false;
         try {
-            String invitation = privateInvitation();
+            String invitation = viewerMode ? viewerLink() : privateInvitation();
             if (invitation == null) return false;
             ClipData clip = ClipData.newPlainText(viewerMode ? "Tether viewer invitation" : "Tether invitation", invitation);
             PersistableBundle extras = new PersistableBundle();
@@ -198,6 +198,15 @@ public final class AgentRendezvous implements AgentPeer.Listener {
             clipboard.setPrimaryClip(clip);
             return true;
         } catch (Exception unavailable) { return false; }
+    }
+
+    String viewerLink() {
+        requireMain();
+        if (!viewerMode) return null;
+        String invitation = privateInvitation();
+        if (invitation == null) return null;
+        String fragment = android.util.Base64.encodeToString(invitation.getBytes(StandardCharsets.UTF_8), android.util.Base64.URL_SAFE | android.util.Base64.NO_WRAP | android.util.Base64.NO_PADDING);
+        return base + "/viewer#invite=" + fragment;
     }
 
     String privateInvitation() {
