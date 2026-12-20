@@ -72,6 +72,18 @@ A query string is rejected; the fragment is parsed on the client. The one-respon
 HTML uses hash-based CSP and no-store caching, and shares the existing stage
 throttle without introducing another public API route.
 
+The same API exposes GET/HEAD `/.well-known/assetlinks.json` for the signed
+Android preview (`chat.dclaze.tether.browser.jolt2`) and `/connect` as a
+browser fallback for Android App Links. The association fingerprint
+is verified from the anonymously downloaded preview APK. Neither endpoint
+opens a session, reads the database or logs a fragment. Query strings are
+rejected. The fallback's hash-CSP script validates the fragment shape, removes
+it from the address bar, and uses a single explicit Open Tether gesture to
+hand it directly to the Android Chrome package-targeted intent. It makes no
+network requests. Unsupported browsers may be unable to launch the app.
+The native app validates the invitation and requires explicit owner approval. Verify the live HTTPS
+association and Android OS App Link state after deploying a signed build.
+
 Verify actual synthetic
 pairing, approval and encrypted offer/answer through the service, and check
 physical room expiry. Direct production device connectivity requires a native

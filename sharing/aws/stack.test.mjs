@@ -8,6 +8,7 @@ test('CDK isolates signaling, limits throughput, schedules cleanup and scopes Gi
   const { stack, access } = buildStacks(new App());
   const template = Template.fromStack(stack);
   template.resourceCountIs('AWS::DynamoDB::Table', 1);
+  template.resourceCountIs('AWS::ApiGatewayV2::Route', 1);
   template.hasResourceProperties('AWS::DynamoDB::Table', {
     BillingMode: 'PAY_PER_REQUEST', TimeToLiveSpecification: { AttributeName: 'ttl', Enabled: true },
     OnDemandThroughput: { MaxReadRequestUnits: 20, MaxWriteRequestUnits: 10 }
@@ -45,5 +46,7 @@ test('CDK isolates signaling, limits throughput, schedules cleanup and scopes Gi
   template.hasResourceProperties('AWS::Lambda::Function', { Code: { ZipFile: Match.anyValue() } });
   const [lambda] = Object.values(template.findResources('AWS::Lambda::Function'));
   assert.match(lambda.Properties.Code.ZipFile, /Join a shared session/);
+  assert.match(lambda.Properties.Code.ZipFile, /assetlinks\.json/);
+  assert.match(lambda.Properties.Code.ZipFile, /Connect to Tether/);
   assert.ok(Buffer.byteLength(JSON.stringify(template.toJSON())) < 51_200, 'CloudFormation inline template limit');
 });
