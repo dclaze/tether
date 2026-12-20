@@ -303,9 +303,11 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             }
             assertNotNull("Decision card visibly rendered", decision);
             assertAgentBubble(activity, "Your agent needs a choice. Review the card below.");
+            assertAgentReplyActions(activity, false);
             waitForOverlayWindows(app, 1);
             for (int attempt = 0; attempt < 100 && !message.getText().toString().contains("Review the options carefully."); attempt++) SystemClock.sleep(100);
             assertAgentBubble(activity, "Review the options carefully.");
+            assertAgentReplyActions(activity, true);
             waitForOverlayWindows(app, 1);
             // The added bubble reduces the viewport. Scroll the actual option into view before physical input.
             JSONObject bounds = new JSONObject(evaluate(decision, "(()=>{const b=[...document.querySelectorAll('button')].find(e=>e.innerText==='Option B');if(!b)return {};b.scrollIntoView({block:'center'});const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,width:innerWidth}})()"));
@@ -345,6 +347,12 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             app.stopService(new android.content.Intent(app, JoltService.class));
             invite.delete(); pending.delete(); ready.delete(); joltReady.delete(); bubbleReady.delete(); cardReady.delete(); complete.delete(); done.delete();
         }
+    }
+
+    private void assertAgentReplyActions(MainActivity activity, boolean expected) throws Exception {
+        Field field = MainActivity.class.getDeclaredField("agentReplyActions"); field.setAccessible(true);
+        View actions = (View) field.get(activity);
+        getInstrumentation().runOnMainSync(() -> assertEquals(expected, actions.isShown()));
     }
 
     private void assertAgentBubble(MainActivity activity, String expected) throws Exception {

@@ -22,6 +22,7 @@ public final class AgentAttentionUiTest extends ActivityInstrumentationTestCase2
         AgentRendezvous.Listener listener = (AgentRendezvous.Listener) field(activity, "agentListener");
         TextView message = (TextView) field(activity, "agentMessage");
         View row = (View) field(activity, "agentMessageRow");
+        View replyActions = (View) field(activity, "agentReplyActions");
         JoltView homeJolt = (JoltView) field(activity, "homeJolt");
         JoltView toolbarJolt = (JoltView) field(activity, "joltButton");
         Field animateUntil = JoltView.class.getDeclaredField("animateUntil");
@@ -30,20 +31,29 @@ public final class AgentAttentionUiTest extends ActivityInstrumentationTestCase2
         String source = "root = Card([text])\ntext = TextContent(\"Fixture decision\")";
         getInstrumentation().runOnMainSync(() -> {
             assertFalse(row.isShown());
+            assertTrue(listener.onDecision(source, choices));
+            assertTrue(row.isShown());
+            assertFalse("Automatic activity must stay compact", replyActions.isShown());
+            LinearLayout automaticCard = (LinearLayout) field(activity, "interactiveSurface");
+            assertTrue(automaticCard.getChildAt(0).performClick());
+            assertFalse("Closing the card must clear its automatic cue", row.isShown());
             expireReaction(animateUntil, homeJolt);
             assertTrue(listener.onCanvasAction("jolt_message", "Please review this with me."));
             assertTrue(row.isShown());
+            assertTrue("Authored messages retain their controls", replyActions.isShown());
             assertTrue(message.getText().toString().contains("Please review this with me."));
             assertReacting(animateUntil, homeJolt);
             expireReaction(animateUntil, toolbarJolt);
             assertTrue(listener.onDecision(source, choices));
             assertTrue(message.getText().toString().contains("Your agent needs a choice."));
             assertTrue(message.getText().toString().contains("Please review this with me."));
+            assertTrue("Preserved authored text retains its controls", replyActions.isShown());
             assertTrue(message.getContentDescription().toString().contains("Review the card below."));
             assertReacting(animateUntil, toolbarJolt);
             expireReaction(animateUntil, toolbarJolt);
             assertTrue(listener.onCanvasAction("jolt_message", "Review the options carefully."));
             assertTrue(message.getText().toString().contains("Review the options carefully."));
+            assertTrue(replyActions.isShown());
             assertReacting(animateUntil, toolbarJolt);
             LinearLayout card = (LinearLayout) field(activity, "interactiveSurface");
             assertTrue(card.getChildAt(0).performClick());
@@ -53,6 +63,7 @@ public final class AgentAttentionUiTest extends ActivityInstrumentationTestCase2
             assertTrue(message.getText().toString().contains("Your agent opened Tether home."));
             listener.onState("stopped");
             assertFalse(row.isShown());
+            assertFalse(replyActions.isShown());
         });
         context.stopService(new Intent(context, JoltService.class));
     }

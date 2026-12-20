@@ -62,6 +62,7 @@ public final class MainActivity extends Activity {
     private String authoredAgentMessage;
     private boolean agentActivityShown;
     private LinearLayout agentMessageRow;
+    private LinearLayout agentReplyActions;
     private AgentRendezvous agent;
     private AgentRendezvous.Listener agentListener;
     private String agentState = "stopped";
@@ -150,13 +151,14 @@ public final class MainActivity extends Activity {
         agentMessage.setPadding(dp(16), dp(8), dp(16), dp(8));
         agentMessage.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         agentMessageRow.addView(agentMessage);
-        LinearLayout replyActions = new LinearLayout(this);
-        replyActions.setGravity(Gravity.END);
+        agentReplyActions = new LinearLayout(this);
+        agentReplyActions.setGravity(Gravity.END);
+        agentReplyActions.setVisibility(View.GONE);
         Button replyToJolt = new Button(this); replyToJolt.setText("Reply"); replyToJolt.setAllCaps(false);
-        replyToJolt.setOnClickListener(v -> replyToJolt()); replyActions.addView(replyToJolt);
+        replyToJolt.setOnClickListener(v -> replyToJolt()); agentReplyActions.addView(replyToJolt);
         Button dismissMessage = new Button(this); dismissMessage.setText("Dismiss message"); dismissMessage.setAllCaps(false);
-        dismissMessage.setOnClickListener(v -> clearAgentMessage()); replyActions.addView(dismissMessage);
-        agentMessageRow.addView(replyActions);
+        dismissMessage.setOnClickListener(v -> clearAgentMessage()); agentReplyActions.addView(dismissMessage);
+        agentMessageRow.addView(agentReplyActions);
         LinearLayout.LayoutParams bubbleLayout = new LinearLayout.LayoutParams(-1, -2);
         bubbleLayout.setMargins(dp(12), dp(4), dp(12), dp(4));
         root.addView(agentMessageRow, bubbleLayout);
@@ -368,6 +370,7 @@ public final class MainActivity extends Activity {
         if (!authored && authoredAgentMessage != null) text += "\n" + authoredAgentMessage;
         agentMessage.setText(text);
         agentMessage.setContentDescription(text);
+        agentReplyActions.setVisibility(authoredAgentMessage == null ? View.GONE : View.VISIBLE);
         agentMessageRow.setVisibility(View.VISIBLE);
         joltButton.react();
         if (hero.isShown()) homeJolt.react();
@@ -388,6 +391,7 @@ public final class MainActivity extends Activity {
         if (agentMessage == null) return;
         agentMessage.setText("");
         agentMessage.setContentDescription(null);
+        agentReplyActions.setVisibility(View.GONE);
         agentMessageRow.setVisibility(View.GONE);
         if (joltActive) JoltOverlayControl.clearAgentMessage(this);
     }
