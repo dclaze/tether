@@ -266,7 +266,12 @@ public final class MainActivity extends Activity {
             @Override public boolean browserVisible() { return interactiveSurface == null; }
             @Override public boolean onCanvasAction(String type, String message) { return canvasAction(type, message); }
             @Override public JSONObject onCanvasState() {
-                try { return new JSONObject().put("floating", joltActive).put("canRestore", Settings.canDrawOverlays(MainActivity.this) && getPreferences(MODE_PRIVATE).getBoolean("agentRestoreJolt", false)); }
+                try {
+                    boolean overlayPermission = Settings.canDrawOverlays(MainActivity.this);
+                    boolean restoreEnabled = getPreferences(MODE_PRIVATE).getBoolean("agentRestoreJolt", false);
+                    return new JSONObject().put("floating", joltActive).put("canRestore", overlayPermission && restoreEnabled)
+                        .put("overlayPermission", overlayPermission).put("restoreEnabled", restoreEnabled);
+                }
                 catch (org.json.JSONException ignored) { return new JSONObject(); }
             }
             @Override public boolean onDecision(String source, org.json.JSONArray options) {
@@ -285,7 +290,7 @@ public final class MainActivity extends Activity {
                 });
             }
         };
-        agent = AgentRendezvous.attach(this, web, agentListener);
+        agent = AgentRendezvous.attach(this, web, agentListener, AgentSessionService.backgroundLifecycle());
         setContentView(root);
         IntentFilter stateFilter = new IntentFilter(JoltService.STATE_CHANGED);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(joltState, stateFilter, getPackageName() + ".INTERNAL_STATE", null, Context.RECEIVER_NOT_EXPORTED);
@@ -305,6 +310,7 @@ public final class MainActivity extends Activity {
                 agentMessage.setText("Jolt · " + message);
                 agentMessage.setContentDescription("Jolt message. " + message);
                 agentMessageRow.setVisibility(View.VISIBLE);
+                if (joltActive) JoltOverlayControl.showAgentMessage(this, message);
                 // Fall through to the visible companion reaction.
             case "jolt_react":
                 joltButton.react();
@@ -325,7 +331,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void clearAgentMessage() { if (agentMessage != null) { agentMessage.setText(""); agentMessageRow.setVisibility(View.GONE); } }
+    private void clearAgentMessage() { if (agentMessage != null) { agentMessage.setText(""); agentMessageRow.setVisibility(View.GONE); if (joltActive) JoltOverlayControl.clearAgentMessage(this); } }
 
     private void replyToJolt() {
         long epoch = agentSessionEpoch;
@@ -391,6 +397,7 @@ public final class MainActivity extends Activity {
             new AlertDialog.Builder(this).setTitle("Connect agent")
                 .setMessage("Copy the private invitation and paste it into a trusted conversation. The pasted invitation may be visible there.")
                 .setNegativeButton("Cancel connection", (dialog, which) -> agent.stop())
+                .setNeutralButton("Jolt settings", (dialog, which) -> new Handler(Looper.getMainLooper()).post(this::agentJoltSettings))
                 .setPositiveButton("Copy invitation", (dialog, which) -> {
                     if (agent.copyInvite()) Toast.makeText(this, "Invitation copied", Toast.LENGTH_SHORT).show();
                     else Toast.makeText(this, "Invitation unavailable", Toast.LENGTH_SHORT).show();
@@ -532,7 +539,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         foreground = true;
-        if (agentListener != null) { agent = AgentRendezvous.attach(this, web, agentListener); agent.onForeground(); }
+        if (agentListener != null) { agent = AgentRendezvous.attach(this, web, agentListener, AgentSessionService.backgroundLifecycle()); agent.onForeground(); }
         refreshJoltState();
         if (joltButton != null) joltButton.setAwake(true);
         if (homeJolt != null) homeJolt.setAwake(hero.getVisibility() == View.VISIBLE);

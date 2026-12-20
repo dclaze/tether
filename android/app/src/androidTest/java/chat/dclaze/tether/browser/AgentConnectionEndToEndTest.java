@@ -68,7 +68,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             String id = invitation.getString("id"), key = invitation.getString("key");
             long expires = invitation.getLong("expiresAt");
             String peerToken = call("POST", "/v1/rooms/" + id + "/join", invitation.getString("inviteToken"), new JSONObject()).getString("peerToken");
-            click("Allow");
+            click("Ask each time");
             JSONObject message = null;
             long timeout = SystemClock.elapsedRealtime() + 20000;
             while (SystemClock.elapsedRealtime() < timeout && message == null) {
@@ -177,10 +177,11 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
         java.io.File pending = new java.io.File(app.getFilesDir(), "mcp-fixture-invitation.tmp");
         java.io.File ready = new java.io.File(app.getFilesDir(), "mcp-fixture-ready");
         java.io.File joltReady = new java.io.File(app.getFilesDir(), "mcp-fixture-jolt-ready");
+        java.io.File bubbleReady = new java.io.File(app.getFilesDir(), "mcp-fixture-bubble-ready");
         java.io.File cardReady = new java.io.File(app.getFilesDir(), "mcp-fixture-card-ready");
         java.io.File complete = new java.io.File(app.getFilesDir(), "mcp-fixture-complete");
         java.io.File done = new java.io.File(app.getFilesDir(), "mcp-fixture-done");
-        invite.delete(); pending.delete(); ready.delete(); joltReady.delete(); cardReady.delete(); complete.delete(); done.delete();
+        invite.delete(); pending.delete(); ready.delete(); joltReady.delete(); bubbleReady.delete(); cardReady.delete(); complete.delete(); done.delete();
         try {
             if (ORIGIN.equals(BuildConfig.AGENT_SIGNALING_ORIGIN)) trustFixtureCertificate();
             app.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
@@ -201,7 +202,6 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
                 output.write(clipboard.getPrimaryClip().getItemAt(0).getText().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
             }
             assertTrue("Invitation must be published atomically", pending.renameTo(invite));
-            click("Session control");
             click("Grant session");
             waitForAgentConnected(activity);
             Field browserField = MainActivity.class.getDeclaredField("web");
@@ -229,7 +229,10 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             setDialogText("My fixture reply");
             click("Send reply");
             instrumentation.getUiAutomation().executeShellCommand("appops set " + app.getPackageName() + " SYSTEM_ALERT_WINDOW allow").close();
+            if (android.os.Build.VERSION.SDK_INT >= 33) instrumentation.getUiAutomation().executeShellCommand("pm grant " + app.getPackageName() + " android.permission.POST_NOTIFICATIONS").close();
             click("Agent full"); click("Jolt settings"); click("Allow restore");
+            for (int attempt = 0; attempt < 40 && !activity.getPreferences(Context.MODE_PRIVATE).getBoolean("agentRestoreJolt", false); attempt++) SystemClock.sleep(100);
+            assertTrue("Owner restore preference must be enabled", activity.getPreferences(Context.MODE_PRIVATE).getBoolean("agentRestoreJolt", false));
             // Exercise the actual overlay service attachment and owner dismissal lifecycle.
             instrumentation.runOnMainSync(() -> activity.startForegroundService(new android.content.Intent(activity, JoltService.class)));
             waitForFloating(activity, true);
@@ -237,7 +240,16 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             waitForFloating(activity, false);
             assertTrue(joltReady.createNewFile());
             waitForFloating(activity, true);
-            for (int attempt = 0; attempt < 100 && !evaluate(browser, "document.title").contains("tapped"); attempt++) SystemClock.sleep(100);
+            for (int attempt = 0; attempt < 100 && !message.getText().toString().contains("MCP floating fixture"); attempt++) SystemClock.sleep(100);
+            assertTrue("Floating message reached the in-app companion", message.getText().toString().contains("MCP floating fixture"));
+            waitForOverlayWindows(app, 2);
+            instrumentation.runOnMainSync(() -> {
+                Button dismiss = findButton(activity.getWindow().getDecorView(), "Dismiss message");
+                assertNotNull(dismiss); assertTrue(dismiss.performClick());
+            });
+            waitForOverlayWindows(app, 1);
+            assertTrue(bubbleReady.createNewFile());
+            for (int attempt = 0; attempt < 200 && !evaluate(browser, "document.title").contains("tapped"); attempt++) SystemClock.sleep(100);
             assertTrue("Preapproved MCP tap activates page", evaluate(browser, "document.title").contains("tapped"));
             for (int attempt = 0; attempt < 100; attempt++) {
                 if (evaluate(browser, "document.title").contains("navigated")) break;
@@ -298,8 +310,22 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
         } finally {
             HttpsURLConnection.setDefaultSSLSocketFactory(previous);
             app.stopService(new android.content.Intent(app, JoltService.class));
-            invite.delete(); pending.delete(); ready.delete(); joltReady.delete(); cardReady.delete(); complete.delete(); done.delete();
+            invite.delete(); pending.delete(); ready.delete(); joltReady.delete(); bubbleReady.delete(); cardReady.delete(); complete.delete(); done.delete();
         }
+    }
+
+    private void waitForOverlayWindows(Context context, int expected) throws Exception {
+        for (int attempt = 0; attempt < 60; attempt++) {
+            android.os.ParcelFileDescriptor fd = getInstrumentation().getUiAutomation().executeShellCommand("dumpsys window windows");
+            int count = 0;
+            try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(new android.os.ParcelFileDescriptor.AutoCloseInputStream(fd)))) {
+                String line;
+                while ((line = reader.readLine()) != null) if (line.contains("Window #") && line.contains("u0 " + context.getPackageName() + "}")) count++;
+            }
+            if (count == expected) return;
+            SystemClock.sleep(100);
+        }
+        fail("Expected " + expected + " actual Jolt overlay windows");
     }
 
     private void waitForFloating(MainActivity activity, boolean expected) throws Exception {
@@ -363,8 +389,15 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
     private void click(String text) throws Exception {
         for (int attempt = 0; attempt < 160; attempt++) {
             AccessibilityNodeInfo root = getInstrumentation().getUiAutomation().getRootInActiveWindow();
-            if (root != null) for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByText(text))
-                if (node.getText() != null && text.equalsIgnoreCase(node.getText().toString()) && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return;
+            if (root != null) for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByText(text)) {
+                if (node.getText() == null || !text.equalsIgnoreCase(node.getText().toString())) continue;
+                android.graphics.Rect bounds = new android.graphics.Rect(); node.getBoundsInScreen(bounds);
+                if (bounds.isEmpty()) continue;
+                long down = SystemClock.uptimeMillis();
+                injectTap(down, MotionEvent.ACTION_DOWN, bounds.centerX(), bounds.centerY());
+                injectTap(down, MotionEvent.ACTION_UP, bounds.centerX(), bounds.centerY());
+                return;
+            }
             SystemClock.sleep(100);
         }
         throw new AssertionError("Could not click " + text);

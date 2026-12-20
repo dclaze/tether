@@ -37,8 +37,16 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         default JSONObject onCanvasState() { return new JSONObject(); }
     }
 
+    public interface BackgroundLifecycle {
+        default boolean prepare(Activity activity, AgentRendezvous session) { return false; }
+        default void restore(AgentRendezvous session, java.util.function.Consumer<Boolean> reply) { reply.accept(false); }
+        default boolean held(AgentRendezvous session) { return false; }
+        default void release(AgentRendezvous session) { }
+    }
+
     private static AgentRendezvous shared;
     private final Context context;
+    private final BackgroundLifecycle background;
     private Listener listener;
     private Activity attachedActivity;
     private String currentState = "stopped";
@@ -55,14 +63,22 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     private boolean foreground;
     private long cursor;
 
-    private AgentRendezvous(Context context) {
+    private AgentRendezvous(Context context, BackgroundLifecycle background) {
         this.context = context.getApplicationContext();
+        this.background = background;
         peer = new AgentPeer(context, this);
     }
 
-    public static AgentRendezvous attach(Activity activity, WebView browser, Listener listener) {
+    public AgentRendezvous(Activity activity, WebView browser, Listener listener) {
+        this(activity, new BackgroundLifecycle() {});
+        attachedActivity = activity;
+        this.listener = listener;
+        peer.attach(activity, browser);
+    }
+
+    public static AgentRendezvous attach(Activity activity, WebView browser, Listener listener, BackgroundLifecycle background) {
         requireMain();
-        if (shared == null || shared.closed) shared = new AgentRendezvous(activity);
+        if (shared == null || shared.closed) shared = new AgentRendezvous(activity, background);
         shared.attachedActivity = activity;
         shared.listener = listener;
         shared.peer.attach(activity, browser);
@@ -76,6 +92,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         requireMain();
         if (attachedActivity != activity) return;
         onBackground();
+        peer.detachUi();
         attachedActivity = null;
         listener = null;
     }
@@ -92,18 +109,15 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     }
 
     @Override public boolean prepareBackgroundRestore() {
-        if (!context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).getBoolean("agentRestoreJolt", false)
-            || !android.provider.Settings.canDrawOverlays(context) || attachedActivity == null || !foreground) return false;
-        return AgentSessionService.acquire(attachedActivity, this);
+        return attachedActivity != null && foreground && background.prepare(attachedActivity, this);
     }
 
     @Override public void restoreInBackground(java.util.function.Consumer<Boolean> reply) {
-        if (!context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).getBoolean("agentRestoreJolt", false)) { reply.accept(false); return; }
-        AgentSessionService.restore(this, reply);
+        background.restore(this, reply);
     }
 
     public void revokeBackgroundRestore() {
-        if (AgentSessionService.heldBy(this)) stop();
+        if (background.held(this)) stop();
     }
 
     public boolean start(String httpsOrigin) {
@@ -178,7 +192,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         expires = cursor = 0;
         waitingForPeer = pendingPeer = approved = networkApproved = false;
         peer.stop();
-        AgentSessionService.release(this);
+        background.release(this);
         if (origin != null && id != null && token != null) deleteRoom(origin, id, token);
         if (previous == generation) publishState("stopped");
     }

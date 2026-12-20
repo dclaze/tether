@@ -92,7 +92,7 @@ export class AgentPeerBridge {
         reject(new Error('Action timed out; outcome may be unknown, do not automatically retry'));
       }, this.responseTimeout);
       this.pending = { id, resolve, reject, timer };
-      const delay = Math.max(0, 800 - (Date.now() - this.lastRequest));
+      const delay = Math.max(0, 1000 - (Date.now() - this.lastRequest));
       setTimeout(() => {
         if (this.child !== child || this.pending?.id !== id) return;
         this.lastRequest = Date.now();

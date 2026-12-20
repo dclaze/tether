@@ -57,6 +57,7 @@ public class JoltPresentationInstrumentedTest extends InstrumentationTestCase {
         waitForRunning(context, false);
         waitForWindows(context, 0);
         JoltOverlayControl.showPrompt(context, JoltPrompt.REVIEW);
+        JoltOverlayControl.showAgentMessage(context, "Private agent fixture");
         JoltOverlayControl.setUpdating(context, true);
         SystemClock.sleep(500);
         assertFalse("presentation calls must not start a dismissed overlay", running(context));
@@ -87,6 +88,10 @@ public class JoltPresentationInstrumentedTest extends InstrumentationTestCase {
                 SystemClock.sleep(100);
             }
             assertTrue("tapping the bubble must open tether", focusedOnActivity(context));
+            waitForWindows(context, 1);
+            JoltOverlayControl.showAgentMessage(context, "Private agent fixture");
+            waitForWindows(context, 2);
+            JoltOverlayControl.clearAgentMessage(context);
             waitForWindows(context, 1);
             JoltOverlayControl.showPrompt(context, JoltPrompt.CONTINUE);
             waitForWindows(context, 2);

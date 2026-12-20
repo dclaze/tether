@@ -19,7 +19,6 @@ import java.io.FileOutputStream;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 
 @SuppressWarnings("deprecation")
 public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTestCase2<MainActivity> {
@@ -70,7 +69,6 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
                 output.write(clipboard.getPrimaryClip().getItemAt(0).getText().toString().getBytes(StandardCharsets.UTF_8));
             }
             assertTrue(pending.renameTo(invitation));
-            click("Session control");
             click("Grant session");
             Field agentField = MainActivity.class.getDeclaredField("agent");
             agentField.setAccessible(true);

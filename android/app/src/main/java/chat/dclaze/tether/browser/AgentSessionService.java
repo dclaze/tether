@@ -53,6 +53,21 @@ public final class AgentSessionService extends Service {
         @Override public void onNullBinding(ComponentName name) { onServiceDisconnected(name); }
     };
 
+    static AgentRendezvous.BackgroundLifecycle backgroundLifecycle() {
+        return new AgentRendezvous.BackgroundLifecycle() {
+            @Override public boolean prepare(Activity activity, AgentRendezvous session) {
+                return activity.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).getBoolean("agentRestoreJolt", false)
+                    && acquire(activity, session);
+            }
+            @Override public void restore(AgentRendezvous session, Consumer<Boolean> reply) {
+                if (application == null || !application.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).getBoolean("agentRestoreJolt", false)) reply.accept(false);
+                else AgentSessionService.restore(session, reply);
+            }
+            @Override public boolean held(AgentRendezvous session) { return heldBy(session); }
+            @Override public void release(AgentRendezvous session) { AgentSessionService.release(session); }
+        };
+    }
+
     static boolean acquire(Activity activity, AgentRendezvous session) {
         if (owner != null || live != null || holdToken != null || !Settings.canDrawOverlays(activity)
             || !activity.getSystemService(NotificationManager.class).areNotificationsEnabled()) return false;
