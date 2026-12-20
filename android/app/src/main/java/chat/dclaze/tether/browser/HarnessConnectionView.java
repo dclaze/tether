@@ -64,7 +64,7 @@ final class HarnessConnectionView extends LinearLayout {
         harnessName = text(context, 12, true);
         identity.addView(harnessName, new LayoutParams(-1, -2));
         TextView selfReported = text(context, 10, false);
-        selfReported.setText("Self-reported");
+        selfReported.setText("Not verified");
         identity.addView(selfReported, new LayoutParams(-1, -2));
         labels.addView(identity, new LayoutParams(0, -2, 2));
         addView(labels, new LayoutParams(-1, -2));
@@ -86,7 +86,7 @@ final class HarnessConnectionView extends LinearLayout {
         String name = profile == null ? "Agent" : profile.name;
         harnessName.setText(name);
         statusText.setText(status());
-        setContentDescription("Jolt. " + name + ", self-reported identity. " + status());
+        setContentDescription("Jolt. " + name + ", identity not verified. " + status());
         topology.invalidate();
     }
 

@@ -13,8 +13,7 @@ import org.json.JSONObject;
 public final class HarnessConnectionViewTest extends ActivityInstrumentationTestCase2<MainActivity> {
     public HarnessConnectionViewTest() { super(MainActivity.class); }
 
-    public void testProfileValidationAndRenderedPath() throws Exception {
-        String name = "Demo harness";
+    static JSONObject fixtureProfile() throws Exception {
         Bitmap supplied = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888);
         supplied.eraseColor(Color.rgb(24, 121, 104));
         Canvas mascot = new Canvas(supplied);
@@ -31,7 +30,12 @@ public final class HarnessConnectionViewTest extends ActivityInstrumentationTest
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         supplied.compress(Bitmap.CompressFormat.PNG, 100, output);
         String avatar = Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP);
-        JSONObject payload = new JSONObject().put("name", name).put("avatar", avatar);
+        return new JSONObject().put("name", "Demo harness").put("avatar", avatar);
+    }
+
+    public void testProfileValidationAndRenderedPath() throws Exception {
+        JSONObject payload = fixtureProfile();
+        String name = payload.getString("name");
         String key = AgentSignalCrypto.newKey(), room = "aaaaaaaaaaaaaaaaaaaaaa";
         long deadline = System.currentTimeMillis() + 60_000;
         AgentSignalCrypto.Sealed encrypted = AgentSignalCrypto.seal(key, room, deadline, "harness", payload.toString());
@@ -59,7 +63,7 @@ public final class HarnessConnectionViewTest extends ActivityInstrumentationTest
                 assertEquals(Color.rgb(24, 121, 104), frame.getPixel(Math.round(width * .8f), Math.round(39 * density)));
                 String description = view.getContentDescription().toString();
                 assertTrue(description.contains(name));
-                assertTrue(description.contains("self-reported"));
+                assertTrue(description.contains("identity not verified"));
                 if (state.equals("approval-pending")) assertTrue(description.contains("Awaiting approval"));
                 if (state.equals("connecting")) assertTrue(description.contains("Connecting"));
                 if (state.endsWith("unknown")) assertTrue(description.contains("Path unknown"));

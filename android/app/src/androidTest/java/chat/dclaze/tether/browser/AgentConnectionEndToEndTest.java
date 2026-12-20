@@ -137,7 +137,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             assertEquals(ORIGIN, invitation.getString("origin"));
             String id = invitation.getString("id"), key = invitation.getString("key");
             long expires = invitation.getLong("expiresAt");
-            AgentSignalCrypto.Sealed harness = AgentSignalCrypto.seal(key, id, expires, "harness", new JSONObject().put("name", "Demo harness").toString());
+            AgentSignalCrypto.Sealed harness = AgentSignalCrypto.seal(key, id, expires, "harness", HarnessConnectionViewTest.fixtureProfile().toString());
             JSONObject metadata = new JSONObject().put("harness", new JSONObject().put("iv", harness.iv).put("ciphertext", harness.ciphertext));
             String peerToken = call("POST", "/v1/rooms/" + id + "/join", invitation.getString("inviteToken"), metadata).getString("peerToken");
             waitForHarness(target, "Awaiting approval");
@@ -465,7 +465,14 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
         AtomicReference<String> rendered = new AtomicReference<>();
         for (int attempt = 0; attempt < 100; attempt++) {
             getInstrumentation().runOnMainSync(() -> rendered.set(connection.getContentDescription().toString()));
-            if (rendered.get().contains("Demo harness") && rendered.get().contains(expected)) return;
+            if (rendered.get().contains("Demo harness") && rendered.get().contains(expected)) {
+                Field profileField = MainActivity.class.getDeclaredField("harnessProfile");
+                profileField.setAccessible(true);
+                HarnessProfile received = (HarnessProfile) profileField.get(activity);
+                assertNotNull(received.avatar);
+                assertEquals(android.graphics.Color.rgb(24, 121, 104), received.avatar.getPixel(32, 32));
+                return;
+            }
             SystemClock.sleep(100);
         }
         fail("Expected harness status " + expected + "; observed " + rendered.get());

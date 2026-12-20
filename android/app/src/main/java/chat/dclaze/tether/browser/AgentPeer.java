@@ -212,14 +212,14 @@ public final class AgentPeer {
         options.setPadding(consentDp(24), consentDp(8), consentDp(24), consentDp(8));
         android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
         scroll.addView(options);
-        if (profile != null) consentText(options, profile.name + " · Self-reported identity");
+        if (profile != null) consentText(options, profile.name + " · Identity not verified");
         consentChoice(options, "Ask each time", "Review every action. Leaving Tether disconnects.", () -> {
             dismissConnectionDialog();
             allowConnection(requestGeneration, false);
         });
         android.widget.CheckBox persistent = new android.widget.CheckBox(activity);
         persistent.setText("Keep this pairing until I revoke it");
-        consentChoice(options, "Grant session", "Allow routine view and control of visible Tether and Jolt. Consequential actions still require approval.", () -> {
+        consentChoice(options, "Grant session", "Allow routine view and control of visible Tether and Jolt. Some sensitive actions still ask for approval.", () -> {
             dismissConnectionDialog();
             allowConnection(requestGeneration, true, offered && persistent.isChecked());
         });
