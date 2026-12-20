@@ -44,6 +44,10 @@ public final class AgentPeer {
         default boolean onCanvasAction(String type, String message) { return false; }
         default JSONObject onCanvasState() { return new JSONObject(); }
         default void onHostApproved() { }
+        default boolean durablePairOffered() { return false; }
+        default boolean durablePairAvailable() { return false; }
+        default void requestPairingPermissions() { }
+        default boolean onDurableGrant() { return false; }
         default boolean prepareBackgroundRestore() { return false; }
         default void backgroundAttention(String type, String message, java.util.function.Consumer<Boolean> reply) { reply.accept(false); }
         default void onOffer(String privateOfferJson) { }
@@ -74,6 +78,7 @@ public final class AgentPeer {
     private String stunServer;
     private JSONObject pendingOffer;
     private boolean pendingHost;
+    private boolean pairingSetup;
     private String frame;
     private String frameUrl;
     private int frameWidth;
@@ -101,7 +106,7 @@ public final class AgentPeer {
         if (transport != null && transport.getParent() == null) activity.addContentView(transport, new FrameLayout.LayoutParams(1, 1));
     }
 
-    public boolean retainsBackground() { return connected && (viewerMode ? viewerRetention : sessionControl && backgroundRestore); }
+    public boolean retainsBackground() { return viewerMode ? connected && viewerRetention : sessionControl && backgroundRestore && transport != null; }
 
     void setViewerRetention(boolean retained) { requireMainThread(); if (viewerMode) viewerRetention = retained; }
 
@@ -178,7 +183,7 @@ public final class AgentPeer {
     public boolean applyAnswer(String privateAnswerJson) {
         requireMainThread();
         try {
-            if (transport == null || !foreground || session == null || System.currentTimeMillis() >= expires || privateAnswerJson == null || privateAnswerJson.length() > 100000) return false;
+            if (transport == null || (!foreground && !retainsBackground()) || session == null || System.currentTimeMillis() >= expires || privateAnswerJson == null || privateAnswerJson.length() > 100000) return false;
             JSONObject answer = new JSONObject(privateAnswerJson);
             if (answer.getInt("version") != 1 || !"answer".equals(answer.getString("type")) || !session.equals(answer.getString("session")) || expires != answer.getLong("expires") || !answer.getString("sdp").startsWith("v=0")) return false;
             transport.evaluateJavascript("window.tetherAgent.applyAnswer(" + answer.toString() + ")", null);
@@ -187,7 +192,7 @@ public final class AgentPeer {
     }
 
     private void showPendingOffer(long requestGeneration) {
-        if (pendingOffer == null || dialog != null || !active(requestGeneration)) return;
+        if (pendingOffer == null || dialog != null || pairingSetup || !active(requestGeneration)) return;
         if (viewerMode) {
             dialog = new AlertDialog.Builder(activity).setTitle("Allow viewer?")
                 .setMessage("A guest claimed your private invitation. Admit them to view the visible Tether app? They can point and request control. You can grant or revoke browser control separately." + (stunServer == null ? "" : "\n\nSTUN can see your public IP."))
@@ -197,21 +202,60 @@ public final class AgentPeer {
             dialog.show();
             return;
         }
+        android.widget.CheckBox persistent = new android.widget.CheckBox(activity);
+        persistent.setText("Keep this pairing until I revoke it");
+        persistent.setPadding(24, 8, 24, 8);
+        boolean offered = listener.durablePairOffered();
+        android.widget.LinearLayout options = new android.widget.LinearLayout(activity);
+        options.setOrientation(android.widget.LinearLayout.VERTICAL);
+        options.addView(persistent);
+        if (!offered) options.setVisibility(View.GONE);
+        if (offered && !listener.durablePairAvailable()) {
+            persistent.setEnabled(false);
+            android.widget.Button enable = new android.widget.Button(activity);
+            enable.setText("Set up background Jolt");
+            enable.setOnClickListener(view -> {
+                pairingSetup = true;
+                AlertDialog previous = dialog;
+                dialog = null;
+                if (previous != null) previous.dismiss();
+                listener.requestPairingPermissions();
+            });
+            options.addView(enable);
+        }
         dialog = new AlertDialog.Builder(activity)
+            .setView(options)
             .setTitle("Connect agent?")
             .setMessage("Grant session: view and control visible Tether and Jolt; consequential actions still ask.\n\nAsk each time: approve every action; leaving disconnects.\n\nBackground Jolt requires Grant session + separate opt-in. Page control pauses. Disconnect ends access." + (stunServer == null ? "" : "\n\nSTUN can see your public IP."))
             .setNegativeButton("Deny", (ignored, which) -> stop())
             .setNeutralButton("Ask each time", (ignored, which) -> allowConnection(requestGeneration, false))
-            .setPositiveButton("Grant session", (ignored, which) -> allowConnection(requestGeneration, true))
+            .setPositiveButton("Grant session", (ignored, which) -> allowConnection(requestGeneration, true, offered && persistent.isChecked()))
             .setOnCancelListener(ignored -> stop()).create();
         dialog.show();
     }
 
+    boolean isPairingSetup() { return pairingSetup; }
+
+    void finishPairingSetup() {
+        requireMainThread();
+        pairingSetup = false;
+        if (foreground && pendingOffer != null) showPendingOffer(generation);
+    }
+
     private void allowConnection(long requestGeneration, boolean grantSession) {
+        allowConnection(requestGeneration, grantSession, false);
+    }
+
+    private void allowConnection(long requestGeneration, boolean grantSession, boolean persistent) {
         dialog = null;
         if (!active(requestGeneration)) { stop(); return; }
         sessionControl = !viewerMode && grantSession;
         backgroundRestore = !viewerMode && grantSession && listener.prepareBackgroundRestore();
+        if (persistent && (!backgroundRestore || !listener.onDurableGrant())) {
+            android.widget.Toast.makeText(context, "Persistent pairing requires background Jolt attention and permissions.", android.widget.Toast.LENGTH_LONG).show();
+            stop();
+            return;
+        }
         JSONObject offer = pendingOffer;
         pendingOffer = null;
         if (pendingHost) listener.onHostApproved();
@@ -229,6 +273,7 @@ public final class AgentPeer {
         stunServer = null;
         pendingOffer = null;
         pendingHost = false;
+        pairingSetup = false;
         expires = 0;
         requestIds.clear();
         if (dialog != null) { AlertDialog previous = dialog; dialog = null; previous.dismiss(); }
@@ -241,8 +286,30 @@ public final class AgentPeer {
         listener.onState("stopped");
     }
 
+    boolean resumePairedHost(String roomId, long expiresAt, String stunUrl) {
+        requireMainThread();
+        if (viewerMode || pendingOffer != null || transport != null || dialog != null
+            || !validStun(stunUrl) || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+            || roomId == null || !roomId.matches("[A-Za-z0-9_-]{22}")
+            || expiresAt <= System.currentTimeMillis() || expiresAt > System.currentTimeMillis() + 125000) return false;
+        session = roomId;
+        stunServer = stunUrl;
+        expires = expiresAt;
+        pendingHost = sessionControl = backgroundRestore = true;
+        long requestGeneration = ++generation;
+        listener.onHostApproved();
+        startTransport(new JSONObject(), requestGeneration);
+        handler.postDelayed(() -> { if (generation == requestGeneration && !connected) stop(); },
+            Math.min(120000, Math.max(0, expires - System.currentTimeMillis())));
+        return transport != null;
+    }
+
+    private boolean mayNegotiate(long expectedGeneration) {
+        return active(expectedGeneration) || (!viewerMode && sessionControl && backgroundRestore && sessionActive(expectedGeneration));
+    }
+
     private void startTransport(JSONObject offer, long requestGeneration) {
-        if (!active(requestGeneration)) return;
+        if (!mayNegotiate(requestGeneration)) return;
         WebViewAssetLoader assets = new WebViewAssetLoader.Builder().setDomain("tether-peer.invalid")
             .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(context)).build();
         transport = new WebView(context);
@@ -269,14 +336,14 @@ public final class AgentPeer {
                 return new WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
             }
             @Override public void onPageFinished(WebView view, String url) {
-                if (transport == view && PAGE.equals(url) && active(requestGeneration)) {
+                if (transport == view && PAGE.equals(url) && mayNegotiate(requestGeneration)) {
                     String stunArgument = stunServer == null ? "null" : JSONObject.quote(stunServer);
                     if (pendingHost) view.evaluateJavascript("window.tetherAgent.create(" + JSONObject.quote(session) + "," + expires + "," + stunArgument + "," + JSONObject.quote(viewerMode ? "tether-viewer" : "tether-proof") + ")", null);
                     else view.evaluateJavascript("window.tetherAgent.accept(" + offer.toString() + "," + stunArgument + ")", null);
                 }
             }
         });
-        activity.addContentView(peer, new FrameLayout.LayoutParams(1, 1));
+        if (activity != null && foreground) activity.addContentView(peer, new FrameLayout.LayoutParams(1, 1));
         peer.loadUrl(PAGE);
     }
 
