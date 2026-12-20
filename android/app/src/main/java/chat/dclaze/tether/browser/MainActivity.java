@@ -502,7 +502,8 @@ public final class MainActivity extends Activity {
         }
         if ("pairing-revoking".equals(agentState)) {
             new AlertDialog.Builder(this).setTitle("Pairing revocation pending")
-                .setMessage("Local agent access ended. Tether will retry server revocation when connected.")
+                .setMessage(agent.revocationUnresolved() ? "Local agent access ended. The revocation credential could not be saved. Server revocation remains unconfirmed; revoke from the paired machine if needed."
+                    : "Local agent access ended. Tether will retry server revocation when connected.")
                 .setNegativeButton("Done", null)
                 .setPositiveButton("Connect once", (dialog, which) -> startAgentInvitation()).show();
             return;

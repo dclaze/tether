@@ -32,7 +32,16 @@ public final class AgentRevocationJobService extends JobService {
     @Override public boolean onStartJob(JobParameters params) {
         AgentPairingStore store = new AgentPairingStore(this);
         JSONObject record = store.readPendingRevocation();
-        if (record == null) return false;
+        if (record == null) {
+            if (!store.hasPendingRevocation()) return false;
+            // The credential may be temporarily unavailable from Android Keystore.
+            // Keep the persisted retry until confirmation is possible.
+            running = params;
+            new Handler(Looper.getMainLooper()).post(() -> {
+                if (running == params) { running = null; jobFinished(params, true); }
+            });
+            return true;
+        }
         running = params;
         new Thread(() -> {
             boolean confirmed = AgentRendezvous.revokePairRequest(record);

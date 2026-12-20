@@ -140,6 +140,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
 
     public boolean backgroundAllowed() { return peer.retainsBackground() && authorizationActive(); }
     boolean hasPendingRevocation() { return !viewerMode && pairingStore.hasPendingRevocation(); }
+    boolean revocationUnresolved() { return hasPendingRevocation() && (pairingStore.hasUnresolvedRevocation() || pairingStore.readPendingRevocation() == null); }
 
     @Override public boolean authorizationActive() {
         return pairing == null || (lastPairContact > 0
@@ -416,7 +417,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         main.removeCallbacks(leaseWatchdog);
         attemptedRoom = null;
         nextPairPollAt = 0;
-        if (revoked != null) pairingStore.markRevocationPending(revoked);
+        if (revoked != null && !pairingStore.markRevocationPending(revoked)) pairingStore.failClosedRevocation(revoked);
         resetTransport();
         background.release(this);
         if (hasPendingRevocation()) {

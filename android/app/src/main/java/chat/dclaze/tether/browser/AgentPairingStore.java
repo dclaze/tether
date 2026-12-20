@@ -17,11 +17,16 @@ import javax.crypto.spec.GCMParameterSpec;
 /** One owner-approved pairing, encrypted with an app-private Android Keystore key. */
 final class AgentPairingStore {
     private static final String ALIAS = "tether-agent-pairing-v1";
+    private static final String UNRESOLVED = "tether-agent-revoke-unresolved-v1";
+    private static JSONObject emergencyRevocation;
+    private static Boolean unresolvedMarker;
     private final SharedPreferences preferences;
 
     AgentPairingStore(Context context) {
-        preferences = context.getSharedPreferences("agentPairing", Context.MODE_PRIVATE);
+        this(context.getSharedPreferences("agentPairing", Context.MODE_PRIVATE));
     }
+
+    AgentPairingStore(SharedPreferences preferences) { this.preferences = preferences; }
 
     JSONObject read() {
         if (hasPendingRevocation()) return null;
@@ -29,10 +34,35 @@ final class AgentPairingStore {
         return value != null && !value.optBoolean("revocationPending") ? value : null;
     }
 
-    boolean hasPendingRevocation() { return preferences.getBoolean("revocationPending", false); }
+    boolean hasPendingRevocation() {
+        return preferences.getBoolean("revocationPending", false) || hasUnresolvedRevocation();
+    }
+
+    boolean hasUnresolvedRevocation() {
+        if (emergencyRevocation != null) return true;
+        if (unresolvedMarker == null) {
+            try { KeyStore store = KeyStore.getInstance("AndroidKeyStore"); store.load(null); unresolvedMarker = store.containsAlias(UNRESOLVED); }
+            catch (Exception ignored) { return false; }
+        }
+        return unresolvedMarker;
+    }
 
     JSONObject readPendingRevocation() {
-        return hasPendingRevocation() ? readEncrypted() : null;
+        if (!hasPendingRevocation()) return null;
+        return emergencyRevocation != null ? emergencyRevocation : readEncrypted();
+    }
+
+    void failClosedRevocation(JSONObject grant) {
+        // Storage failure must never allow the previously saved grant to resume.
+        // Retain the minimum broker credential in memory for a best-effort retry.
+        try {
+            emergencyRevocation = new JSONObject().put("origin", grant.getString("origin"))
+                .put("pairId", grant.getString("pairId")).put("phoneToken", grant.getString("phoneToken"))
+                .put("revocationPending", true);
+        } catch (Exception invalid) { emergencyRevocation = grant; }
+        unresolvedMarker = true;
+        try { generateKey(UNRESOLVED); } catch (Exception ignored) { }
+        destroyKey(ALIAS);
     }
 
     boolean markRevocationPending(JSONObject grant) {
@@ -82,8 +112,10 @@ final class AgentPairingStore {
 
     void clear() {
         // Destroy the key as well as the ciphertext so a failed preference write cannot restore consent.
-        try { KeyStore store = KeyStore.getInstance("AndroidKeyStore"); store.load(null); store.deleteEntry(ALIAS); }
-        catch (Exception ignored) { }
+        destroyKey(ALIAS);
+        destroyKey(UNRESOLVED);
+        emergencyRevocation = null;
+        unresolvedMarker = false;
         preferences.edit().remove("pairing").remove("revocationPending").commit();
     }
 
@@ -92,8 +124,17 @@ final class AgentPairingStore {
         store.load(null);
         if (store.containsAlias(ALIAS)) return (SecretKey) store.getKey(ALIAS, null);
         if (!create) return null;
+        return generateKey(ALIAS);
+    }
+
+    private static void destroyKey(String alias) {
+        try { KeyStore store = KeyStore.getInstance("AndroidKeyStore"); store.load(null); store.deleteEntry(alias); }
+        catch (Exception ignored) { }
+    }
+
+    private static SecretKey generateKey(String alias) throws Exception {
         KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
-        generator.init(new KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+        generator.init(new KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setKeySize(256).build());
         return generator.generateKey();

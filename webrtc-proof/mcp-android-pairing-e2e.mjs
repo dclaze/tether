@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
-import { mkdtemp, chmod, rm } from 'node:fs/promises';
+import { mkdtemp, chmod, rm, writeFile, unlink } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -23,6 +23,7 @@ const directory = await mkdtemp('/tmp/tether-pair-test-');
 await chmod(directory, 0o700);
 const pairFile = join(directory, 'pair.json');
 const seedFile = join(directory, 'enrollment.key');
+const revokeBlock = join(directory, 'block-delete');
 const serviceName = 'pairing-' + process.pid;
 env.TETHER_PAIR_ENROLLMENT_KEY_FILE = seedFile;
 let socket, fixture;
@@ -30,7 +31,7 @@ let socket, fixture;
 async function startFixture() {
   const generated = await exec(process.execPath, [join(dirname(machine), 'enrollment-key.mjs'), 'generate', '0-mini', seedFile], { env });
   fixture = spawn(process.execPath, [join(dirname(machine), 'android-fixture/rendezvous-server.mjs')], {
-    env: { ...env, TETHER_FIXTURE_PAIR_ENROLLMENT: generated.stdout.trim() }, stdio: ['ignore', 'pipe', 'pipe']
+    env: { ...env, TETHER_FIXTURE_PAIR_ENROLLMENT: generated.stdout.trim(), TETHER_FIXTURE_REVOKE_BLOCK_FILE: revokeBlock }, stdio: ['ignore', 'pipe', 'pipe']
   });
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('TLS pairing fixture did not start')), 10_000);
@@ -140,6 +141,7 @@ try {
   assert.equal((await call('view_canvas')).data?.allowed, false);
   // Remove the emulator's localhost broker route before the phone revokes.
   // Machine-side state is still reachable, and the phone must retain a tombstone.
+  await writeFile(revokeBlock, 'blocked', { mode: 0o600 });
   await exec(adb, ['-s', serial, 'reverse', '--remove', 'tcp:28765']);
   await touch('pairing-reconnected');
   await waitFor(() => exists('pairing-revoked'));
@@ -148,7 +150,8 @@ try {
   await touch('pairing-retry-offline');
   await waitFor(() => exists('pairing-offline-verified'));
   await exec(adb, ['-s', serial, 'reverse', 'tcp:28765', 'tcp:28765']);
-  await exec(adb, ['-s', serial, 'shell', 'cmd', 'jobscheduler', 'run', '-f', app, '9431']);
+  await unlink(revokeBlock);
+  await exec(adb, ['-s', serial, 'shell', 'cmd', 'jobscheduler', 'run', '-f', app, '9431']).catch(error => { if (error.code !== 23) throw error; });
   await waitFor(async () => await state() === 'closed', 90_000);
   await touch('pairing-verified');
   process.stdout.write('Android durable pairing: explicit grant, offscreen scope, Jolt/helper/service recovery, offline revoke retry and server confirmation passed.\n');

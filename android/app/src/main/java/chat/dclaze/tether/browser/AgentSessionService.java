@@ -43,7 +43,7 @@ public final class AgentSessionService extends Service {
     private final Runnable bindRetry = this::bindOverlay;
     private final Runnable checkPermission = new Runnable() {
         @Override public void run() {
-            if (live != this || owner == null || releasing) return;
+            if (live != AgentSessionService.this || owner == null || releasing) return;
             if (!Settings.canDrawOverlays(AgentSessionService.this)
                 || !notificationsVisible(AgentSessionService.this)) owner.stop();
             else main.postDelayed(this, 2000);
@@ -102,13 +102,19 @@ public final class AgentSessionService extends Service {
     }
 
     static boolean notificationsVisible(Context context) {
-        NotificationManager notifications = context.getSystemService(NotificationManager.class);
-        return notifications.areNotificationsEnabled() && disabledNotificationChannel(context) == null;
+        return notificationsVisible(context, "agent-session", "jolt");
     }
 
-    static String disabledNotificationChannel(Context context) {
+    static boolean notificationsVisible(Context context, String... requiredChannels) {
+        return context.getSystemService(NotificationManager.class).areNotificationsEnabled()
+            && disabledNotificationChannel(context, requiredChannels) == null;
+    }
+
+    static String disabledNotificationChannel(Context context) { return disabledNotificationChannel(context, "agent-session", "jolt"); }
+
+    private static String disabledNotificationChannel(Context context, String... requiredChannels) {
         NotificationManager notifications = context.getSystemService(NotificationManager.class);
-        for (String channel : new String[]{"agent-session", "jolt"}) {
+        for (String channel : requiredChannels) {
             NotificationChannel existing = notifications.getNotificationChannel(channel);
             if (existing != null && existing.getImportance() == NotificationManager.IMPORTANCE_NONE) return channel;
         }
@@ -238,7 +244,7 @@ public final class AgentSessionService extends Service {
     }
 
     private void restartOverlay() {
-        if (live != this || owner == null || releasing) return;
+        if (live != AgentSessionService.this || owner == null || releasing) return;
         if (!Settings.canDrawOverlays(this) || !notificationsVisible(this)) { owner.stop(); return; }
         bindAttempts = 0;
         holdToken = UUID.randomUUID().toString();

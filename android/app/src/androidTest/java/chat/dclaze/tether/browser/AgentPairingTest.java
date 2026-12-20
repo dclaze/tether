@@ -49,17 +49,54 @@ public final class AgentPairingTest extends ActivityInstrumentationTestCase2<Mai
         store.clear();
     }
 
+    public void testFailedDurableRevocationWriteDestroysActiveKey() throws Exception {
+        Context context = getInstrumentation().getTargetContext();
+        AgentPairingStore real = new AgentPairingStore(context);
+        real.clear();
+        JSONObject grant = new JSONObject().put("origin", BuildConfig.AGENT_SIGNALING_ORIGIN)
+            .put("pairId", "C".repeat(22)).put("phoneToken", "A".repeat(43)).put("pairKey", "B".repeat(43));
+        assertTrue(real.write(grant));
+        android.content.SharedPreferences preferences = context.getSharedPreferences("agentPairing", Context.MODE_PRIVATE);
+        android.content.SharedPreferences failing = (android.content.SharedPreferences) java.lang.reflect.Proxy.newProxyInstance(
+            getClass().getClassLoader(), new Class[]{android.content.SharedPreferences.class}, (proxy, method, args) -> {
+                if (!"edit".equals(method.getName())) return method.invoke(preferences, args);
+                return java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
+                    new Class[]{android.content.SharedPreferences.Editor.class}, (editor, operation, values) ->
+                    "commit".equals(operation.getName()) ? false : "apply".equals(operation.getName()) ? null : editor);
+            });
+        try {
+            AgentPairingStore failingStore = new AgentPairingStore(failing);
+            assertFalse(failingStore.markRevocationPending(grant));
+            failingStore.failClosedRevocation(grant);
+            assertNull(real.read());
+            assertTrue(real.hasUnresolvedRevocation());
+            assertEquals(grant.getString("phoneToken"), real.readPendingRevocation().getString("phoneToken"));
+            // Simulate a fresh process by removing in-memory emergency state.
+            java.lang.reflect.Field memory = AgentPairingStore.class.getDeclaredField("emergencyRevocation");
+            java.lang.reflect.Field marker = AgentPairingStore.class.getDeclaredField("unresolvedMarker");
+            memory.setAccessible(true); marker.setAccessible(true);
+            memory.set(null, null); marker.set(null, null);
+            AgentPairingStore reopened = new AgentPairingStore(context);
+            assertNull("Old encrypted grant cannot be decrypted after restart", reopened.read());
+            assertTrue("Keystore marker retains unresolved revocation state", reopened.hasPendingRevocation());
+            assertTrue(reopened.hasUnresolvedRevocation());
+            assertNull("No credential is available for a false confirmation", reopened.readPendingRevocation());
+        } finally { real.clear(); }
+    }
+
     public void testBlockedNotificationChannelDeniesBackgroundPairing() throws Exception {
         if (!BuildConfig.SHARE_RELAY_FIXTURE) return;
         Context context = getInstrumentation().getTargetContext();
         shell("pm grant " + context.getPackageName() + " android.permission.POST_NOTIFICATIONS");
         android.app.NotificationManager notifications = context.getSystemService(android.app.NotificationManager.class);
         assertTrue(notifications.areNotificationsEnabled());
-        for (String channel : new String[]{"agent-session", "jolt"}) {
-            notifications.createNotificationChannel(new android.app.NotificationChannel(channel, channel,
-                android.app.NotificationManager.IMPORTANCE_NONE));
-            assertEquals(android.app.NotificationManager.IMPORTANCE_NONE, notifications.getNotificationChannel(channel).getImportance());
-            assertFalse("A blocked required channel prevents background authority", AgentSessionService.notificationsVisible(context));
+        for (String channel : new String[]{"pairing-test-agent-session", "pairing-test-jolt"}) {
+            try {
+                notifications.createNotificationChannel(new android.app.NotificationChannel(channel, channel,
+                    android.app.NotificationManager.IMPORTANCE_NONE));
+                assertEquals(android.app.NotificationManager.IMPORTANCE_NONE, notifications.getNotificationChannel(channel).getImportance());
+                assertFalse("A blocked required channel prevents background authority", AgentSessionService.notificationsVisible(context, channel));
+            } finally { notifications.deleteNotificationChannel(channel); }
         }
     }
 
