@@ -68,6 +68,15 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     private boolean closed;
     private boolean foreground;
     private long cursor;
+    private JSONObject pairingCandidate, pairing;
+    private final AgentPairingStore pairingStore;
+    private long pairingEpoch;
+    private long lastPairContact;
+    private long nextPairPollAt;
+    private String attemptedRoom;
+    private boolean pairPollInFlight;
+    private boolean pairApprovalPending;
+    private final Runnable pairPoll = () -> pollPairing(pairingEpoch);
 
     private AgentRendezvous(Context context, BackgroundLifecycle background) { this(context, background, false); }
 
@@ -76,6 +85,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         this.background = background;
         this.viewerMode = viewerMode;
         peer = new AgentPeer(context, this, viewerMode);
+        pairingStore = new AgentPairingStore(context);
     }
 
     public AgentRendezvous(Activity activity, WebView browser, Listener listener) {
@@ -124,6 +134,49 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     }
 
     public boolean backgroundAllowed() { return peer.retainsBackground(); }
+    boolean hasPairing() { return pairing != null; }
+
+    private boolean pairingPermissions() {
+        return context.getSharedPreferences("chat.dclaze.tether.browser.MainActivity", Context.MODE_PRIVATE).getBoolean("agentBackgroundAttention", false)
+            && android.provider.Settings.canDrawOverlays(context)
+            && context.getSystemService(android.app.NotificationManager.class).areNotificationsEnabled();
+    }
+
+    private static boolean validPair(JSONObject value) {
+        return value != null && value.optString("origin").equals(BuildConfig.AGENT_SIGNALING_ORIGIN.replaceFirst("/$", ""))
+            && value.optString("pairId").matches("[A-Za-z0-9_-]{22}")
+            && value.optString("phoneToken").matches("[A-Za-z0-9_-]{43}")
+            && value.optString("pairKey").matches("[A-Za-z0-9_-]{43}");
+    }
+
+    private boolean loadPairing() {
+        JSONObject saved = pairingStore.read();
+        if (viewerMode || !validPair(saved)) return false;
+        if (!pairingPermissions()) {
+            pairing = saved;
+            stop();
+            return false;
+        }
+        pairing = saved;
+        pairingEpoch++;
+        lastPairContact = android.os.SystemClock.elapsedRealtime();
+        return true;
+    }
+
+    static AgentRendezvous restoreFromService(Context context, BackgroundLifecycle background) {
+        requireMain();
+        if (shared == null || shared.closed) shared = new AgentRendezvous(context, background);
+        if (shared.pairing != null || shared.loadPairing()) return shared;
+        return null;
+    }
+
+    void beginPairingResume() {
+        requireMain();
+        if (pairing != null) {
+            publishState("pairing-waiting");
+            schedulePairPoll(0);
+        }
+    }
 
     public void detach(Activity activity) {
         requireMain();
@@ -137,7 +190,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     public void destroyActivity(Activity activity) {
         requireMain();
         if (attachedActivity == activity) detach(activity);
-        if (!peer.retainsBackground() && attachedActivity == null) close();
+        if (!peer.retainsBackground() && pairing == null && attachedActivity == null) close();
     }
 
     private void publishState(String state) {
@@ -161,7 +214,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     }
 
     public void revokeBackgroundRestore() {
-        if (background.held(this)) stop();
+        if (pairing != null || background.held(this)) stop();
     }
 
     public boolean start(String httpsOrigin) {
@@ -170,7 +223,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
 
     public boolean start(String httpsOrigin, String stunUrl) {
         requireMain();
-        if (base != null || closed) return false;
+        if (base != null || closed || pairing != null) return false;
         if (!AgentPeer.validStun(stunUrl)) return false;
         try {
             URI uri = new URI(httpsOrigin);
@@ -207,7 +260,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
      * approval or data channel is created until the normal owner approval dialog. */
     boolean adoptAgentLink(String link) {
         requireMain();
-        if (viewerMode || closed || !foreground || base != null || !"stopped".equals(currentState)) return false;
+        if (viewerMode || closed || !foreground || base != null || pairing != null || !"stopped".equals(currentState)) return false;
         final String origin, id, token, signalKey;
         final long deadline;
         try {
@@ -219,14 +272,17 @@ public final class AgentRendezvous implements AgentPeer.Listener {
             String payload = new String(android.util.Base64.decode(uri.getRawFragment().substring(7),
                 android.util.Base64.URL_SAFE | android.util.Base64.NO_WRAP | android.util.Base64.NO_PADDING), StandardCharsets.UTF_8);
             JSONObject invite = new JSONObject(payload);
-            if (invite.length() != 6 || !"agent-host".equals(invite.getString("role")) || !origin.equals(invite.getString("origin"))) return false;
+            if ((invite.length() != 6 && invite.length() != 9) || !"agent-host".equals(invite.getString("role")) || !origin.equals(invite.getString("origin"))) return false;
+            if (invite.length() == 9 && !validPair(invite)) return false;
             id = invite.getString("id"); token = invite.getString("hostToken"); signalKey = invite.getString("key");
             deadline = invite.getLong("expiresAt");
             if (!id.matches("[A-Za-z0-9_-]{22}") || !token.matches("[A-Za-z0-9_-]{43}") || !signalKey.matches("[A-Za-z0-9_-]{43}")
                 || deadline <= System.currentTimeMillis() || deadline > System.currentTimeMillis() + 125000) return false;
+            if (invite.length() == 9) pairingCandidate = new JSONObject().put("origin", origin)
+                .put("pairId", invite.getString("pairId")).put("phoneToken", invite.getString("phoneToken")).put("pairKey", invite.getString("pairKey"));
         } catch (Exception invalid) { return false; }
         String stun = BuildConfig.AGENT_STUN_SERVER.isEmpty() ? null : BuildConfig.AGENT_STUN_SERVER;
-        if (!AgentPeer.validStun(stun)) return false;
+        if (!AgentPeer.validStun(stun)) { pairingCandidate = null; return false; }
         base = origin;
         stunServer = stun;
         long current = ++generation;
@@ -290,6 +346,13 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         requireMain();
         foreground = true;
         peer.onForeground();
+        if (!viewerMode && pairing == null && "stopped".equals(currentState) && attachedActivity != null) loadPairing();
+        if (pairing != null) {
+            if (!pairingPermissions()) stop();
+            else if (background.held(this)) schedulePairPoll(0);
+            else if (attachedActivity != null && background.prepare(attachedActivity, this)) beginPairingResume();
+            else suspendService();
+        }
         if (listener != null && pendingAttentionMessage != null) {
             listener.onBackgroundMessage(pendingAttentionMessage);
             pendingAttentionMessage = null;
@@ -300,12 +363,44 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         requireMain();
         foreground = false;
         peer.onBackground();
-        if (approved && !peer.retainsBackground()) stop();
+        if (approved && !peer.retainsBackground() && pairing == null) stop();
     }
 
     public void stop() {
         requireMain();
-        long previous = ++generation;
+        JSONObject revoked = pairing;
+        pairing = pairingCandidate = null;
+        pairingEpoch++;
+        pairApprovalPending = pairPollInFlight = false;
+        main.removeCallbacks(pairPoll);
+        attemptedRoom = null;
+        nextPairPollAt = 0;
+        if (revoked != null) {
+            pairingStore.clear();
+            network.execute(() -> {
+                try { request(revoked.optString("origin"), "DELETE", "/v1/pairs/" + revoked.optString("pairId"), revoked.optString("phoneToken"), null); }
+                catch (Exception ignored) { }
+            });
+        }
+        resetTransport();
+        background.release(this);
+        publishState("stopped");
+    }
+
+    void suspendService() {
+        requireMain();
+        pairingCandidate = null;
+        pairingEpoch++;
+        main.removeCallbacks(pairPoll);
+        pairApprovalPending = pairPollInFlight = false;
+        nextPairPollAt = 0;
+        attemptedRoom = null;
+        resetTransport();
+        publishState(pairing == null ? "stopped" : "pairing-paused");
+    }
+
+    private void resetTransport() {
+        ++generation;
         String origin = base, id = room, token = hostToken;
         base = room = hostToken = inviteToken = key = null;
         stunServer = null;
@@ -313,12 +408,120 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         waitingForPeer = pendingPeer = approved = networkApproved = false;
         pendingAttentionMessage = null;
         peer.stop();
-        background.release(this);
         if (origin != null && id != null && token != null) deleteRoom(origin, id, token);
-        if (previous == generation) publishState("stopped");
+    }
+
+    private void transportFailed() {
+        if (pairing == null || pairApprovalPending) { stop(); return; }
+        resetTransport();
+        publishState("pairing-waiting");
+        schedulePairPoll(0);
     }
 
     public void close() { requireMain(); if (!closed) { stop(); peer.close(); closed = true; if (shared == this) shared = null; } }
+
+    @Override public boolean durablePairOffered() {
+        return validPair(pairingCandidate);
+    }
+
+    @Override public boolean durablePairAvailable() { return durablePairOffered() && pairingPermissions(); }
+
+    @Override public boolean onDurableGrant() {
+        requireMain();
+        if (!durablePairAvailable() || !background.held(this) || !pairingStore.write(pairingCandidate)) return false;
+        pairing = pairingCandidate;
+        attemptedRoom = room;
+        pairingCandidate = null;
+        pairingEpoch++;
+        pairApprovalPending = true;
+        lastPairContact = android.os.SystemClock.elapsedRealtime();
+        return true;
+    }
+
+    private void schedulePairPoll(long delay) {
+        main.removeCallbacks(pairPoll);
+        if (pairing != null && !pairApprovalPending && !pairPollInFlight)
+            main.postDelayed(pairPoll, Math.max(delay, nextPairPollAt - android.os.SystemClock.elapsedRealtime()));
+    }
+
+    private void pollPairing(long epoch) {
+        if (pairing == null || pairingEpoch != epoch || pairPollInFlight || pairApprovalPending) return;
+        if (!pairingPermissions()) { stop(); return; }
+        if (!background.held(this)) { suspendService(); return; }
+        JSONObject grant = pairing;
+        pairPollInFlight = true;
+        nextPairPollAt = android.os.SystemClock.elapsedRealtime() + 15_000;
+        network.execute(() -> {
+            try {
+                JSONObject state = request(grant.getString("origin"), "GET", "/v1/pairs/" + grant.getString("pairId") + "/state", grant.getString("phoneToken"), null);
+                boolean allowed = state.getBoolean("approved");
+                JSONObject offer = state.optJSONObject("offer");
+                JSONObject invitation = offer == null ? null : decodePairOffer(grant, offer);
+                main.post(() -> {
+                    if (epoch != pairingEpoch) return;
+                    pairPollInFlight = false;
+                    if (!allowed) { stop(); return; }
+                    lastPairContact = android.os.SystemClock.elapsedRealtime();
+                    if (invitation != null && !approved && base == null) resumePairRoom(invitation);
+                    schedulePairPoll(15_000);
+                });
+            } catch (Exception failure) {
+                main.post(() -> {
+                    if (epoch != pairingEpoch) return;
+                    pairPollInFlight = false;
+                    if (failure instanceof HttpStatus && (((HttpStatus)failure).code == 403 || ((HttpStatus)failure).code == 404)) { stop(); return; }
+                    if (android.os.SystemClock.elapsedRealtime() - lastPairContact >= 45_000 && approved) transportFailed();
+                    schedulePairPoll(15_000);
+                });
+            }
+        });
+    }
+
+    static JSONObject decodePairOffer(JSONObject grant, JSONObject offer) throws Exception {
+        String id = offer.getString("id");
+        long deadline = offer.getLong("expiresAt");
+        if (!id.matches("[A-Za-z0-9_-]{22}") || deadline <= System.currentTimeMillis() || deadline > System.currentTimeMillis() + 125000) throw new IllegalArgumentException("Invalid room");
+        byte[] iv = java.util.Base64.getUrlDecoder().decode(offer.getString("iv"));
+        byte[] ciphertext = java.util.Base64.getUrlDecoder().decode(offer.getString("ciphertext"));
+        byte[] secret = java.util.Base64.getUrlDecoder().decode(grant.getString("pairKey"));
+        if (iv.length != 12 || secret.length != 32 || ciphertext.length < 16 || ciphertext.length > 4096) throw new IllegalArgumentException("Invalid offer");
+        javax.crypto.Cipher cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(javax.crypto.Cipher.DECRYPT_MODE, new javax.crypto.spec.SecretKeySpec(secret, "AES"), new javax.crypto.spec.GCMParameterSpec(128, iv));
+        String aad = new JSONArray().put("tether-pair-v1").put(grant.getString("pairId")).put(id).put(deadline).toString();
+        cipher.updateAAD(aad.getBytes(StandardCharsets.UTF_8));
+        JSONObject invite = new JSONObject(new String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8));
+        if (invite.length() != 6 || !"agent-host".equals(invite.getString("role")) || !grant.getString("origin").equals(invite.getString("origin"))
+            || !id.equals(invite.getString("id")) || deadline != invite.getLong("expiresAt")
+            || !invite.getString("hostToken").matches("[A-Za-z0-9_-]{43}") || !invite.getString("key").matches("[A-Za-z0-9_-]{43}")) throw new IllegalArgumentException("Invalid host invite");
+        return invite;
+    }
+
+    private void resumePairRoom(JSONObject invite) {
+        String id = invite.optString("id");
+        if (id.equals(attemptedRoom) || !pairingPermissions() || !background.held(this)) return;
+        attemptedRoom = id;
+        String origin = invite.optString("origin"), token = invite.optString("hostToken");
+        long deadline = invite.optLong("expiresAt");
+        if (deadline <= System.currentTimeMillis()) return;
+        long current = ++generation;
+        base = origin;
+        publishState("pairing-connecting");
+        network.execute(() -> {
+            try {
+                JSONObject state = request(origin, "GET", "/v1/rooms/" + id + "/state?after=0", token, null);
+                if (state.getLong("expiresAt") != deadline || !state.getBoolean("joined") || state.getBoolean("approved")
+                    || state.getJSONArray("messages").length() != 0 || System.currentTimeMillis() >= deadline) throw new IllegalArgumentException("Invalid room");
+                main.post(() -> {
+                    if (current != generation || pairing == null) return;
+                    room = id; hostToken = token; key = invite.optString("key"); expires = deadline;
+                    stunServer = BuildConfig.AGENT_STUN_SERVER.isEmpty() ? null : BuildConfig.AGENT_STUN_SERVER;
+                    pendingPeer = true;
+                    if (!peer.resumePairedHost(id, deadline, stunServer)) { transportFailed(); return; }
+                    main.postDelayed(() -> poll(current), 2000);
+                });
+            } catch (Exception failure) { fail(current); }
+        });
+    }
 
     boolean sendViewerChoice(String participantId, String name, String option) { requireMain(); return peer.sendViewerChoice(participantId, name, option); }
 
@@ -330,8 +533,21 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         approved = true;
         long current = generation;
         String origin = base, id = room, token = hostToken;
+        JSONObject initialPair = pairApprovalPending ? pairing : null;
+        long epoch = pairingEpoch;
         network.execute(() -> {
             try {
+                if (initialPair != null) {
+                    JSONObject confirmed = request(initialPair.getString("origin"), "POST", "/v1/pairs/" + initialPair.getString("pairId") + "/approve", initialPair.getString("phoneToken"), new JSONObject());
+                    if (!confirmed.getBoolean("approved")) throw new IllegalStateException("Pair approval failed");
+                    main.post(() -> {
+                        if (epoch == pairingEpoch) {
+                            pairApprovalPending = false;
+                            lastPairContact = android.os.SystemClock.elapsedRealtime();
+                            schedulePairPoll(15_000);
+                        }
+                    });
+                }
                 JSONObject result = pacedRequest(origin, "POST", "/v1/rooms/" + id + "/approve", token, new JSONObject());
                 if (!result.optBoolean("approved") || current != generation) throw new IllegalStateException("Approval failed");
                 networkApproved = true;
@@ -364,7 +580,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     @Override public JSONObject onCanvasState() { return listener == null ? new JSONObject() : listener.onCanvasState(); }
     @Override public void onState(String state) {
         if ("stopped".equals(state)) {
-            if (pendingPeer || approved) stop();
+            if (pendingPeer || approved) transportFailed();
         } else if (state.startsWith("connected:")) {
             generation++;
             String origin = base, id = room, token = hostToken;
@@ -373,12 +589,13 @@ public final class AgentRendezvous implements AgentPeer.Listener {
             networkApproved = false;
             if (origin != null && id != null && token != null) deleteRoom(origin, id, token);
             publishState(state);
+            schedulePairPoll(15_000);
         } else publishState(state);
     }
 
     private void poll(long current) {
         if (current != generation || room == null) return;
-        if (System.currentTimeMillis() >= expires) { stop(); return; }
+        if (System.currentTimeMillis() >= expires) { transportFailed(); return; }
         String origin = base, id = room, token = hostToken, signalKey = key;
         long deadline = expires, after = cursor;
         network.execute(() -> {
@@ -406,7 +623,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
                         waitingForPeer = false; pendingPeer = true; inviteToken = null;
                         if (!peer.requestHostConnection(id, deadline, stunServer)) { stop(); return; }
                     }
-                    if (finalAnswer != null && !peer.applyAnswer(finalAnswer)) { stop(); return; }
+                    if (finalAnswer != null && !peer.applyAnswer(finalAnswer)) { transportFailed(); return; }
                     viewerBackoff = 3500;
                     main.postDelayed(() -> poll(current), viewerMode ? 3500 + (long)(Math.random()*500) : 2000);
                 });
@@ -419,7 +636,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     }
 
     private void fail(long current) {
-        main.post(() -> { if (generation == current) { publishState("failed"); stop(); } });
+        main.post(() -> { if (generation == current) { if (pairApprovalPending) { stop(); } else { publishState("failed"); transportFailed(); } } });
     }
 
     private void deleteRoom(String origin, String id, String token) {

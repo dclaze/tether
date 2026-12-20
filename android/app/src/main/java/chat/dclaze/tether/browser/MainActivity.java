@@ -244,10 +244,10 @@ public final class MainActivity extends Activity {
         agentListener = new AgentRendezvous.Listener() {
             @Override public void onState(String state) {
                 agentState = state;
-                String label = state.endsWith(":session") ? "Agent full" : state.startsWith("connected:") ? "Agent on" : "Agent";
+                String label = state.endsWith(":session") ? "Agent full" : state.startsWith("connected:") ? "Agent on" : state.startsWith("pairing-") ? "Agent paired" : "Agent";
                 agentStatus.setText(label);
                 connectAgent.setText(("stopped".equals(state) || "failed".equals(state)) ? "Connect agent" : label);
-                if ("stopped".equals(state) || "failed".equals(state)) {
+                if ("stopped".equals(state) || "failed".equals(state) || "pairing-waiting".equals(state)) {
                     agentSessionEpoch++;
                     clearAgentMessage();
                     closeInteractiveContent();
@@ -461,7 +461,9 @@ public final class MainActivity extends Activity {
             new AlertDialog.Builder(this).setTitle("Agent connection")
                 .setMessage(agentState.startsWith("connected:")
                     ? (agentState.endsWith(":session") ? "Session control granted. " : "Agent connected. ")
-                        + (agent.backgroundAllowed() ? "Leaving Tether pauses page control; approved Jolt attention stays connected. Disconnect ends access." : "Leaving Tether or choosing Disconnect ends access.")
+                        + (agent.hasPairing() ? "Paired until revoked. Leaving Tether pauses page control. Disconnect revokes pairing."
+                            : agent.backgroundAllowed() ? "Leaving Tether pauses page control; approved Jolt attention stays connected. Disconnect ends access." : "Leaving Tether or choosing Disconnect ends access.")
+                    : agent.hasPairing() ? "Paired with the approved agent. Reconnecting when available. Disconnect revokes pairing."
                     : "Waiting for the agent. You will be asked to approve the connection.")
                 .setNeutralButton("Jolt settings", (dialog, which) -> new Handler(Looper.getMainLooper()).post(this::agentJoltSettings))
                 .setNegativeButton("Keep", null).setPositiveButton("Disconnect", (dialog, which) -> agent.stop()).show();
