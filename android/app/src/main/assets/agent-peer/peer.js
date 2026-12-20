@@ -86,7 +86,12 @@
       channel.send(value); return true;
     },
     sendViewer(value) {
-      if (!channel || channel.label !== 'tether-viewer' || channel.readyState !== 'open' || typeof value !== 'string' || value.length > 60000 || channel.bufferedAmount > 120000) return false;
+      if (!channel || channel.label !== 'tether-viewer' || channel.readyState !== 'open' || typeof value !== 'string' || value.length > 60000) return false;
+      // A pause notification must reach the guest even if a frame is already queued.
+      if (channel.bufferedAmount > 120000) {
+        try { const state = JSON.parse(value); if (state.type !== 'viewer_state' || state.paused !== true) return false; }
+        catch { return false; }
+      }
       channel.send(value); return true;
     },
     stop

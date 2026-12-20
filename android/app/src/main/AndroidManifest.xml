@@ -23,5 +23,8 @@
         <service android:name=".AgentSessionService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Approved active agent attention connection" />
         </service>
+        <service android:name=".ViewerSessionService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Owner-approved paused browser viewer sessions" />
+        </service>
     </application>
 </manifest>

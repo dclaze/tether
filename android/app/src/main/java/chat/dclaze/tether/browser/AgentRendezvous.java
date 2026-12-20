@@ -94,6 +94,25 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         return connection;
     }
 
+    void setViewerRetention(boolean retained) { requireMain(); if (viewerMode) peer.setViewerRetention(retained); }
+
+    void attachViewerUi(Activity activity, WebView browser) {
+        requireMain();
+        if (!viewerMode || closed) return;
+        attachedActivity = activity;
+        peer.attach(activity, browser);
+        onForeground();
+    }
+
+    void detachViewerUi(Activity activity) {
+        requireMain();
+        if (!viewerMode || attachedActivity != activity) return;
+        onBackground();
+        peer.detachUi();
+        attachedActivity = null;
+        // The roster listener is lifecycle-independent and holds no detached Activity.
+    }
+
     public static AgentRendezvous attach(Activity activity, WebView browser, Listener listener, BackgroundLifecycle background) {
         requireMain();
         if (shared == null || shared.closed) shared = new AgentRendezvous(activity, background);
@@ -220,7 +239,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     }
 
     boolean sendViewerPacket(String packet) { requireMain(); return viewerMode && peer.sendViewerPacket(packet); }
-    @Override public void onViewerMessage(String packet) { if (viewerMode && foreground && listener != null) listener.onViewerMessage(packet); }
+    @Override public void onViewerMessage(String packet) { if (viewerMode && listener != null) listener.onViewerMessage(packet); }
 
     public void onForeground() {
         requireMain();

@@ -102,6 +102,124 @@ public final class DirectViewerHostEndToEndTest extends ActivityInstrumentationT
         }
     }
 
+    public void testBackgroundViewerRetention() throws Exception {
+        if (!BuildConfig.SHARE_RELAY_FIXTURE || BuildConfig.AGENT_SIGNALING_ORIGIN.isEmpty()) return;
+        SSLSocketFactory previous = HttpsURLConnection.getDefaultSSLSocketFactory();
+        Context context = getInstrumentation().getTargetContext();
+        String pkg = context.getPackageName();
+        try {
+            if (LOCAL.equals(BuildConfig.AGENT_SIGNALING_ORIGIN)) trustFixture();
+            context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
+                .putBoolean("joltPromptShown",true).putBoolean("agentRestoreJolt",true).putBoolean("agentBackgroundAttention",true)
+                .putLong("tetherUpdateLastCheck",System.currentTimeMillis()).commit();
+            shell("appops set "+pkg+" SYSTEM_ALERT_WINDOW allow");
+            activity = getActivity(); browser = (WebView)field(activity,"web");
+            Object direct = field(activity,"directViewer");
+            getInstrumentation().runOnMainSync(() -> browser.loadDataWithBaseURL("https://fixture.invalid/", "<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'><style>html,body,button{background:#ffed00;margin:0;width:100%;height:100%;border:0}</style><button onclick='window.taps=(window.taps||0)+1'>Background fixture</button>","text/html","UTF-8",null));
+            waitForText(browser,"Background fixture");
+            clickButton("Share"); clickDialog("Keep connected");
+            if (android.os.Build.VERSION.SDK_INT>=33 && context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED) clickPermission("Allow");
+            Guest guest=join(copyInvitation("Copy viewer link"),"tether-viewer","Allow view-only");
+            guest.send(new JSONObject().put("type","viewer_hello").put("name","Background guest"));
+            JSONObject state=guest.state(false,false); String participant=state.getString("participantId");
+            clickButton("Connect agent"); Guest agent = join(copyInvitation("Copy invitation"),"tether-proof","Grant session");
+            AgentRendezvous assistant = (AgentRendezvous)field(activity,"agent");
+            for (int i=0;i<100 && !assistant.backgroundAllowed();i++) SystemClock.sleep(100);
+            assertTrue("Assistant background connection authorized",assistant.backgroundAllowed());
+            JSONObject before=guest.frame(); double[] center=normalized(browser,.5,.4,direct); assertYellow(before,center);
+            guest.send(new JSONObject().put("type","request_control")); guest.state(false,true);
+            openViewerAvatar(direct); clickDialog("Allow control"); guest.state(true,false);
+            before=guest.frame();
+            Object session=field(direct,"session"); Object viewer=waitViewer(direct);
+            AgentRendezvous connection=(AgentRendezvous)field(viewer,"connection");
+            Object peer=field(connection,"peer");
+            assertTrue(connection.backgroundAllowed());
+            shell("input keyevent KEYCODE_HOME");
+            JSONObject paused=guest.surface(true);
+            assertEquals(participant,paused.getString("participantId"));
+            assertTrue("Grant retained while paused",paused.getBoolean("allowed"));
+            assertFalse(paused.getBoolean("browserControlAvailable"));
+            for (int i=0;i<50 && field(session,"ui")!=null;i++) SystemClock.sleep(100);
+            assertNull("Roster has no activity UI",field(session,"ui")); assertNull(field(connection,"attachedActivity"));
+            assertNull(field(peer,"activity")); assertNull(field(peer,"browser")); assertNull(field(direct,"frameTarget"));
+            assertTrue("Assistant stays connected",assistant.backgroundAllowed());
+            long previousPointer=(Long)field(viewer,"lastPointer");
+            guest.send(pointer(before,"tap",center));
+            guest.assertNoFrames(2500);
+            assertEquals(previousPointer,((Long)field(viewer,"lastPointer")).longValue());
+            shell("am start -f 0x10020000 -n "+pkg+"/chat.dclaze.tether.browser.MainActivity");
+            JSONObject resumed=guest.surface(false);
+            assertEquals(participant,resumed.getString("participantId")); assertTrue(resumed.getBoolean("allowed"));
+            JSONObject fresh=guest.frame(); assertTrue(fresh.getLong("sequence")>before.getLong("sequence")); assertYellow(fresh,center);
+            assertEquals("No background input", "0",js(browser,"window.taps||0"));
+            long deadline=SystemClock.elapsedRealtime()+10_000;
+            while ("0".equals(js(browser,"window.taps||0")) && SystemClock.elapsedRealtime()<deadline) { guest.send(pointer(guest.frame(),"tap",center)); SystemClock.sleep(700); }
+            assertEquals("Same viewer can control fresh frame after return","1",js(browser,"window.taps||0"));
+            android.app.PendingIntent stop=null;
+            for (android.service.notification.StatusBarNotification notification : context.getSystemService(android.app.NotificationManager.class).getActiveNotifications()) {
+                if (notification.getId()!=43 || notification.getNotification().actions==null) continue;
+                for (android.app.Notification.Action action : notification.getNotification().actions) if ("Stop viewers".contentEquals(action.title)) stop=action.actionIntent;
+            }
+            assertNotNull("Foreground viewer notification has Stop", stop); stop.send();
+            deadline=SystemClock.elapsedRealtime()+10_000;
+            while (ViewerSessionService.currentSession()!=null && SystemClock.elapsedRealtime()<deadline) SystemClock.sleep(100);
+            assertNull(ViewerSessionService.currentSession());
+            assertTrue(((java.util.Map<?,?>)field(direct,"viewers")).isEmpty());
+            assertEquals("closed",guest.raw("closed",10_000));
+            assertNull("Transport destroyed",field(peer,"transport"));
+            agent.send(new JSONObject().put("type","jolt_message").put("id","retained-agent").put("text","Assistant still connected"));
+            assertTrue(agent.packet("result").getBoolean("allowed"));
+        } finally {
+            for (Guest guest:guests) guest.close();
+            getInstrumentation().runOnMainSync(() -> {
+                context.stopService(new android.content.Intent(context,ViewerSessionService.class));
+                context.stopService(new android.content.Intent(context,AgentSessionService.class));
+            });
+            HttpsURLConnection.setDefaultSSLSocketFactory(previous);
+        }
+    }
+
+    public void testNotificationDenialKeepsForegroundOnly() throws Exception {
+        if (!BuildConfig.SHARE_RELAY_FIXTURE || BuildConfig.AGENT_SIGNALING_ORIGIN.isEmpty() || android.os.Build.VERSION.SDK_INT<33) return;
+        SSLSocketFactory previous=HttpsURLConnection.getDefaultSSLSocketFactory();
+        Context context=getInstrumentation().getTargetContext(); String pkg=context.getPackageName();
+        try {
+            if (LOCAL.equals(BuildConfig.AGENT_SIGNALING_ORIGIN)) trustFixture();
+            assertEquals("Run from cleared fixture",android.content.pm.PackageManager.PERMISSION_DENIED,context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS));
+            context.getSharedPreferences(MainActivity.class.getName(),Context.MODE_PRIVATE).edit().putBoolean("joltPromptShown",true)
+                .putLong("tetherUpdateLastCheck",System.currentTimeMillis()).commit();
+            activity=getActivity(); browser=(WebView)field(activity,"web"); Object direct=field(activity,"directViewer");
+            clickButton("Share"); clickDialog("Keep connected"); clickDialog("Don’t allow");
+            Guest guest=join(copyInvitation("Copy viewer link"),"tether-viewer","Allow view-only");
+            guest.send(new JSONObject().put("type","viewer_hello").put("name","Denied guest")); guest.state(false,false); guest.frame();
+            assertNull("Notification denial does not start retention",ViewerSessionService.currentSession());
+            shell("input keyevent KEYCODE_HOME");
+            long deadline=SystemClock.elapsedRealtime()+8_000;
+            while (!((java.util.Map<?,?>)field(direct,"viewers")).isEmpty() && SystemClock.elapsedRealtime()<deadline) SystemClock.sleep(100);
+            assertTrue("Foreground-only guest disconnected",((java.util.Map<?,?>)field(direct,"viewers")).isEmpty());
+            assertNull(ViewerSessionService.currentSession());
+            shell("am start -f 0x10020000 -n "+pkg+"/chat.dclaze.tether.browser.MainActivity");
+        } finally {
+            for (Guest guest:guests) guest.close();
+            HttpsURLConnection.setDefaultSSLSocketFactory(previous);
+        }
+    }
+
+    private void clickPermission(String label) throws Exception {
+        for(int i=0;i<300;i++) {
+            AccessibilityNodeInfo root=getInstrumentation().getUiAutomation().getRootInActiveWindow();
+            if(root!=null) for(AccessibilityNodeInfo node:root.findAccessibilityNodeInfosByText(label)) {
+                if(node.getText()!=null && label.contentEquals(node.getText()) && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return;
+            }
+            SystemClock.sleep(100);
+        }
+        throw new AssertionError("Couldn't select permission "+label);
+    }
+
+    private void shell(String command) throws Exception {
+        try (InputStream result=new android.os.ParcelFileDescriptor.AutoCloseInputStream(getInstrumentation().getUiAutomation().executeShellCommand(command))) { result.readAllBytes(); }
+    }
+
     public void testExternalViewerInterop() throws Exception {
         if (!BuildConfig.SHARE_RELAY_FIXTURE || BuildConfig.AGENT_SIGNALING_ORIGIN.isEmpty()) return;
         SSLSocketFactory previous = HttpsURLConnection.getDefaultSSLSocketFactory();
@@ -163,7 +281,7 @@ public final class DirectViewerHostEndToEndTest extends ActivityInstrumentationT
             Context context=getInstrumentation().getTargetContext();context.getSharedPreferences(MainActivity.class.getName(),Context.MODE_PRIVATE).edit().putBoolean("joltPromptShown",true).putLong("tetherUpdateLastCheck",System.currentTimeMillis()).commit();
             activity=getActivity();browser=(WebView)field(activity,"web");Object direct=field(activity,"directViewer");
             clickButton("Share");clickDialog("Invite viewer");JSONObject first=copyInvitation("Copy viewer link");
-            Object pending=field(direct,"pending");AgentRendezvous firstConnection=(AgentRendezvous)field(pending,"connection");String host=(String)field(firstConnection,"hostToken");
+            Object pending=field(field(direct,"session"),"pending");AgentRendezvous firstConnection=(AgentRendezvous)field(pending,"connection");String host=(String)field(firstConnection,"hostToken");
             java.lang.reflect.Field expiresField=AgentRendezvous.class.getDeclaredField("expires");expiresField.setAccessible(true);
             getInstrumentation().runOnMainSync(()->{try{long expires=expiresField.getLong(firstConnection);expiresField.setLong(firstConnection,System.currentTimeMillis()-1);assertNull("Expired private link cannot be copied",firstConnection.viewerLink());assertFalse(firstConnection.copyInvite());expiresField.setLong(firstConnection,expires);}catch(ReflectiveOperationException failure){throw new AssertionError(failure);}});
             clickButton("Inviting…");clickDialog("Cancel invitation");
@@ -172,7 +290,7 @@ public final class DirectViewerHostEndToEndTest extends ActivityInstrumentationT
             // Model the actual owner leaving Tether to send the copied HTTPS link, the guest
             // joining while the owner is away, and the owner returning for explicit approval.
             clickButton("Share");clickDialog("Invite viewer");JSONObject second=copyInvitation("Copy viewer link");
-            Object pendingSecond=field(direct,"pending");AgentRendezvous secondConnection=(AgentRendezvous)field(pendingSecond,"connection");
+            Object pendingSecond=field(field(direct,"session"),"pending");AgentRendezvous secondConnection=(AgentRendezvous)field(pendingSecond,"connection");
             getInstrumentation().getUiAutomation().executeShellCommand("input keyevent KEYCODE_HOME").close();
             deadline=SystemClock.elapsedRealtime()+8000;while(activity.hasWindowFocus()&&SystemClock.elapsedRealtime()<deadline)SystemClock.sleep(100);assertFalse("Owner left Tether",activity.hasWindowFocus());
             String token=request(second.getString("origin"),"POST","/v1/rooms/"+second.getString("id")+"/join",second.getString("inviteToken"),new JSONObject()).getString("peerToken");
@@ -224,7 +342,7 @@ public final class DirectViewerHostEndToEndTest extends ActivityInstrumentationT
         final BlockingQueue<String> queue=new LinkedBlockingQueue<>(); WebView web;
         void setup(String offer,String label) throws Exception {
             getInstrumentation().runOnMainSync(()->{ web=new WebView(activity); web.getSettings().setJavaScriptEnabled(true); web.addJavascriptInterface(new Object(){@JavascriptInterface public void message(String value){queue.add(value);}},"fixtureNative"); web.setAlpha(0f); activity.addContentView(web,new FrameLayout.LayoutParams(1,1)); web.loadDataWithBaseURL("https://fixture.invalid/","<html>guest</html>","text/html","UTF-8",null); }); SystemClock.sleep(1000);
-            String script="(async()=>{const o="+offer+";const p=new RTCPeerConnection({iceServers:[]});window.fixturePeer=p;p.ondatachannel=e=>{if(e.channel.label!=="+JSONObject.quote(label)+"){fixtureNative.message('wrong-label');return;}window.fixtureChannel=e.channel;e.channel.onopen=()=>fixtureNative.message('open');e.channel.onmessage=m=>fixtureNative.message(m.data)};await p.setRemoteDescription({type:'offer',sdp:o.sdp});await p.setLocalDescription(await p.createAnswer());if(p.iceGatheringState!=='complete')await new Promise(r=>p.addEventListener('icegatheringstatechange',()=>{if(p.iceGatheringState==='complete')r()}));fixtureNative.message(JSON.stringify({version:1,type:'answer',session:o.session,expires:o.expires,sdp:p.localDescription.sdp}))})().catch(()=>fixtureNative.message('error'))";
+            String script="(async()=>{const o="+offer+";const p=new RTCPeerConnection({iceServers:[]});window.fixturePeer=p;p.ondatachannel=e=>{if(e.channel.label!=="+JSONObject.quote(label)+"){fixtureNative.message('wrong-label');return;}window.fixtureChannel=e.channel;e.channel.onopen=()=>fixtureNative.message('open');e.channel.onclose=()=>fixtureNative.message('closed');e.channel.onmessage=m=>fixtureNative.message(m.data)};await p.setRemoteDescription({type:'offer',sdp:o.sdp});await p.setLocalDescription(await p.createAnswer());if(p.iceGatheringState!=='complete')await new Promise(r=>p.addEventListener('icegatheringstatechange',()=>{if(p.iceGatheringState==='complete')r()}));fixtureNative.message(JSON.stringify({version:1,type:'answer',session:o.session,expires:o.expires,sdp:p.localDescription.sdp}))})().catch(()=>fixtureNative.message('error'))";
             getInstrumentation().runOnMainSync(()->web.evaluateJavascript(script,null));
         }
         void send(JSONObject packet){getInstrumentation().runOnMainSync(()->web.evaluateJavascript("window.fixtureChannel.send("+JSONObject.quote(packet.toString())+")",null));}
@@ -232,6 +350,18 @@ public final class DirectViewerHostEndToEndTest extends ActivityInstrumentationT
         JSONObject packet(String type)throws Exception{return packet(type,15_000);}
         JSONObject packet(String type,long timeout)throws Exception{long deadline=SystemClock.elapsedRealtime()+timeout;while(SystemClock.elapsedRealtime()<deadline){String v=queue.poll(250,TimeUnit.MILLISECONDS);if(v!=null&&v.startsWith("{")){JSONObject p=new JSONObject(v);if(type.equals(p.optString("type")))return p;}}throw new AssertionError("Missing guest packet type: "+type);}
         JSONObject state(boolean allowed,boolean requested)throws Exception{long deadline=SystemClock.elapsedRealtime()+15_000;while(SystemClock.elapsedRealtime()<deadline){JSONObject p=packet("viewer_state");if(p.getBoolean("allowed")==allowed&&p.getBoolean("requested")==requested)return p;}throw new AssertionError("Viewer state not reached");}
+        JSONObject surface(boolean paused)throws Exception {
+            long deadline=SystemClock.elapsedRealtime()+15_000;
+            while(SystemClock.elapsedRealtime()<deadline) { JSONObject p=packet("viewer_state"); if(p.getBoolean("paused")==paused)return p; }
+            throw new AssertionError("Viewer pause state not reached");
+        }
+        void assertNoFrames(long duration)throws Exception {
+            long deadline=SystemClock.elapsedRealtime()+duration;
+            while(SystemClock.elapsedRealtime()<deadline) {
+                String value=queue.poll(250,TimeUnit.MILLISECONDS);
+                if(value!=null&&value.startsWith("{"))assertFalse("No frame while backgrounded","frame".equals(new JSONObject(value).optString("type")));
+            }
+        }
         JSONObject frame()throws Exception{JSONObject frame=packet("frame");String v;while((v=queue.poll())!=null){if(v.startsWith("{")){JSONObject p=new JSONObject(v);if("frame".equals(p.optString("type")))frame=p;}}return frame;}
         void close(){if(web!=null)getInstrumentation().runOnMainSync(()->{if(web.getParent() instanceof ViewGroup)((ViewGroup)web.getParent()).removeView(web);web.destroy();});}
     }

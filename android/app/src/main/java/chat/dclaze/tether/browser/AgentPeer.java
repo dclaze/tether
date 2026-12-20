@@ -65,6 +65,7 @@ public final class AgentPeer {
     private boolean connected;
     private boolean sessionControl;
     private boolean backgroundRestore;
+    private boolean viewerRetention;
     private long uiEpoch;
     private long expires;
     private long generation;
@@ -100,7 +101,9 @@ public final class AgentPeer {
         if (transport != null && transport.getParent() == null) activity.addContentView(transport, new FrameLayout.LayoutParams(1, 1));
     }
 
-    public boolean retainsBackground() { return connected && sessionControl && backgroundRestore; }
+    public boolean retainsBackground() { return connected && (viewerMode ? viewerRetention : sessionControl && backgroundRestore); }
+
+    void setViewerRetention(boolean retained) { requireMainThread(); if (viewerMode) viewerRetention = retained; }
 
     public void onForeground() {
         requireMainThread();
@@ -221,6 +224,7 @@ public final class AgentPeer {
         connected = false;
         sessionControl = false;
         backgroundRestore = false;
+        viewerRetention = false;
         session = frame = frameUrl = null;
         stunServer = null;
         pendingOffer = null;
@@ -301,7 +305,7 @@ public final class AgentPeer {
                     if (connected) {
                         String packet = message.optString("data");
                         if (viewerMode) {
-                            if (active(requestGeneration) && packet.length() <= 4096) listener.onViewerMessage(packet);
+                            if (sessionActive(requestGeneration) && (active(requestGeneration) || retainsBackground()) && packet.length() <= 4096) listener.onViewerMessage(packet);
                         } else requestOperation(packet, requestGeneration);
                     }
                     break;
@@ -557,7 +561,13 @@ public final class AgentPeer {
 
     boolean sendViewerPacket(String packet) {
         requireMainThread();
-        if (!viewerMode || transport == null || !foreground || !connected || packet == null || packet.length() > 60000) return false;
+        if (!viewerMode || transport == null || !connected || packet == null || packet.length() > 60000) return false;
+        if (!foreground) {
+            // A retained peer may receive a paused roster, never an offscreen frame.
+            if (!retainsBackground()) return false;
+            try { JSONObject state = new JSONObject(packet); if (!"viewer_state".equals(state.optString("type")) || !state.optBoolean("paused")) return false; }
+            catch (Exception invalid) { return false; }
+        }
         transport.evaluateJavascript("window.tetherAgent.sendViewer(" + JSONObject.quote(packet) + ")", null);
         return true;
     }

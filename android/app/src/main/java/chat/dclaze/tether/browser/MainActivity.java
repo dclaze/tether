@@ -52,10 +52,11 @@ public final class MainActivity extends Activity {
     private JoltView joltButton;
     private JoltView homeJolt;
     private LinearLayout hero;
-    private LinearLayout soundControls;
     private JoltSound joltSound;
-    private Button homeAction;
     private Button connectAgent;
+    private Button homeMenu;
+    private TextView homeTitle;
+    private boolean homeMode = true;
     private Button agentStatus;
     private TextView agentMessage;
     private LinearLayout agentMessageRow;
@@ -63,7 +64,6 @@ public final class MainActivity extends Activity {
     private AgentRendezvous.Listener agentListener;
     private String agentState = "stopped";
     private long agentSessionEpoch;
-    private Button checkUpdates;
     private boolean foreground;
     private boolean joltActive;
     private final BroadcastReceiver joltState = new BroadcastReceiver() {
@@ -173,47 +173,34 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams shareSize = new LinearLayout.LayoutParams(dp(112), dp(40));
         shareSize.setMargins(dp(8), dp(3), 0, dp(3));
         sharingBar.addView(shareButton, shareSize);
+        homeMenu = new Button(this);
+        homeMenu.setText("More"); homeMenu.setAllCaps(false);
+        homeMenu.setTextColor(Color.rgb(66, 39, 83));
+        homeMenu.setBackground(rounded(Color.rgb(249, 241, 252), 18));
+        homeMenu.setOnClickListener(view -> showHomeMenu());
+        LinearLayout.LayoutParams menuSize = new LinearLayout.LayoutParams(dp(68), dp(40));
+        menuSize.setMargins(dp(8), dp(3), 0, dp(3));
+        sharingBar.addView(homeMenu, menuSize);
         root.addView(sharingBar);
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100); progress.setProgressTintList(ColorStateList.valueOf(Color.rgb(167, 104, 190))); progress.setVisibility(View.GONE);
         root.addView(progress, new LinearLayout.LayoutParams(-1, dp(3)));
-        hero = new LinearLayout(this); hero.setGravity(Gravity.CENTER); hero.setPadding(0, dp(20), 0, 0);
-        homeJolt = new JoltView(this); homeJolt.setContentDescription("Show floating Jolt"); homeJolt.setOnClickListener(v -> requestJolt());
-        hero.addView(homeJolt, new LinearLayout.LayoutParams(dp(164), dp(164)));
-        root.addView(hero, new LinearLayout.LayoutParams(-1, dp(184)));
-        soundControls = new LinearLayout(this); soundControls.setGravity(Gravity.CENTER);
-        Button soundToggle = new Button(this);
-        soundToggle.setText(getPreferences(MODE_PRIVATE).getBoolean("joltSoundEnabled", true) ? "Jolt sounds on" : "Jolt sounds off");
-        soundToggle.setAllCaps(false);
-        soundToggle.setOnClickListener(v -> {
-            boolean enabled = !getPreferences(MODE_PRIVATE).getBoolean("joltSoundEnabled", true);
-            getPreferences(MODE_PRIVATE).edit().putBoolean("joltSoundEnabled", enabled).apply();
-            soundToggle.setText(enabled ? "Jolt sounds on" : "Jolt sounds off");
-        });
-        Button soundPreview = new Button(this); soundPreview.setText("Try beep"); soundPreview.setAllCaps(false);
-        soundPreview.setOnClickListener(v -> {
-            homeJolt.react();
-            boolean enabled = getPreferences(MODE_PRIVATE).getBoolean("joltSoundEnabled", true);
-            if (enabled && Settings.canDrawOverlays(this)) {
-                startForegroundService(new Intent(this, JoltService.class).setAction(JoltService.SIGNAL).putExtra("soundEnabled", true));
-            } else if (!joltSound.play(JoltSound.Cue.ATTENTION, enabled)) {
-                Toast.makeText(this, "Sound is off, muted, or was just played", Toast.LENGTH_SHORT).show();
-            }
-        });
-        soundControls.addView(soundToggle); soundControls.addView(soundPreview); root.addView(soundControls);
+        homeTitle = new TextView(this);
+        homeTitle.setText("tether");
+        homeTitle.setTextSize(34);
+        homeTitle.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        homeTitle.setTextColor(Color.rgb(60, 35, 72));
+        homeTitle.setGravity(Gravity.CENTER);
+        root.addView(homeTitle, new LinearLayout.LayoutParams(-1, dp(48)));
+        hero = new LinearLayout(this); hero.setGravity(Gravity.CENTER);
+        homeJolt = new JoltView(this); homeJolt.setContentDescription("Jolt settings"); homeJolt.setOnClickListener(v -> showJoltSettings());
+        hero.addView(homeJolt, new LinearLayout.LayoutParams(dp(132), dp(132)));
+        root.addView(hero, new LinearLayout.LayoutParams(-1, dp(132)));
         connectAgent = new Button(this); connectAgent.setText("Connect agent"); connectAgent.setTextSize(16); connectAgent.setAllCaps(false);
         connectAgent.setTextColor(Color.WHITE); connectAgent.setBackground(rounded(Color.rgb(91, 56, 111), 24));
         connectAgent.setOnClickListener(v -> showAgentMenu());
         LinearLayout.LayoutParams connectLayout = new LinearLayout.LayoutParams(dp(190), dp(48)); connectLayout.gravity = Gravity.CENTER_HORIZONTAL; connectLayout.setMargins(0, dp(4), 0, dp(4));
         root.addView(connectAgent, connectLayout);
-        homeAction = new Button(this); homeAction.setText("Make Jolt float"); homeAction.setTextSize(16); homeAction.setAllCaps(false);
-        homeAction.setTextColor(Color.rgb(82, 48, 97)); homeAction.setBackground(rounded(Color.rgb(222, 197, 235), 24)); homeAction.setOnClickListener(v -> requestJolt());
-        LinearLayout.LayoutParams homeActionLayout = new LinearLayout.LayoutParams(dp(190), dp(48)); homeActionLayout.gravity = Gravity.CENTER_HORIZONTAL; homeActionLayout.setMargins(0, dp(4), 0, dp(4));
-        root.addView(homeAction, homeActionLayout);
-        checkUpdates = new Button(this); checkUpdates.setText("Check for updates"); checkUpdates.setAllCaps(false);
-        checkUpdates.setOnClickListener(view -> TetherUpdates.check(this));
-        LinearLayout.LayoutParams updateLayout = new LinearLayout.LayoutParams(dp(190), dp(48)); updateLayout.gravity = Gravity.CENTER_HORIZONTAL;
-        root.addView(checkUpdates, updateLayout);
         web = new WebView(this);
         web.setBackgroundColor(Color.rgb(239, 224, 247));
         WebSettings settings = web.getSettings();
@@ -237,9 +224,9 @@ public final class MainActivity extends Activity {
             @Override public void onPageFinished(WebView view, String url) {
                 if (sharing != null) sharing.pageChanged();
                 if (directViewer != null) directViewer.pageChanged();
-                boolean isHome = url != null && url.startsWith("https://tether.invalid/");
-                setHomeControlsVisible(isHome && interactiveSurface == null);
-                if (url != null && !isHome) address.setText(url);
+                homeMode = "https://tether.invalid/".equals(url);
+                updateMode();
+                if (url != null) address.setText(url.startsWith("https://tether.invalid/") ? "" : url);
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
@@ -257,7 +244,9 @@ public final class MainActivity extends Activity {
         agentListener = new AgentRendezvous.Listener() {
             @Override public void onState(String state) {
                 agentState = state;
-                agentStatus.setText(state.endsWith(":session") ? "Agent full" : state.startsWith("connected:") ? "Agent on" : "Agent");
+                String label = state.endsWith(":session") ? "Agent full" : state.startsWith("connected:") ? "Agent on" : "Agent";
+                agentStatus.setText(label);
+                connectAgent.setText(("stopped".equals(state) || "failed".equals(state)) ? "Connect agent" : label);
                 if ("stopped".equals(state) || "failed".equals(state)) {
                     agentSessionEpoch++;
                     clearAgentMessage();
@@ -312,6 +301,10 @@ public final class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(joltState, stateFilter, getPackageName() + ".INTERNAL_STATE", null, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(joltState, stateFilter, getPackageName() + ".INTERNAL_STATE", null);
         if (state == null || web.restoreState(state) == null) showHome();
+        else {
+            homeMode = state.getBoolean("homeMode", true);
+            updateMode();
+        }
         if (state == null) root.post(() -> TetherUpdates.checkQuietly(this));
         if (state == null && !Settings.canDrawOverlays(this) && !getPreferences(MODE_PRIVATE).getBoolean("joltPromptShown", false)) {
             getPreferences(MODE_PRIVATE).edit().putBoolean("joltPromptShown", true).apply();
@@ -361,6 +354,42 @@ public final class MainActivity extends Activity {
             }).show();
     }
 
+    private void showHomeMenu() {
+        new AlertDialog.Builder(this).setTitle("Tether")
+            .setItems(new String[]{"Browse web", "Jolt settings", "Check for updates"}, (dialog, which) -> {
+                if (which == 0) openBrowser();
+                else if (which == 1) showJoltSettings();
+                else TetherUpdates.check(this);
+            }).show();
+    }
+
+    private void showJoltSettings() {
+        boolean soundEnabled = getPreferences(MODE_PRIVATE).getBoolean("joltSoundEnabled", true);
+        boolean backgroundEnabled = getPreferences(MODE_PRIVATE).getBoolean("agentBackgroundAttention", false);
+        String floatingAction = joltActive ? "Dismiss floating Jolt" : "Make Jolt float";
+        new AlertDialog.Builder(this).setTitle("Jolt settings")
+            .setItems(new String[]{
+                floatingAction,
+                soundEnabled ? "Jolt sounds on" : "Jolt sounds off",
+                "Try beep",
+                backgroundEnabled ? "Background Jolt attention on" : "Background Jolt attention off"
+            }, (dialog, which) -> {
+                if (which == 0) requestJolt();
+                else if (which == 1) {
+                    getPreferences(MODE_PRIVATE).edit().putBoolean("joltSoundEnabled", !soundEnabled).apply();
+                    showJoltSettings();
+                } else if (which == 2) {
+                    homeJolt.react();
+                    if (soundEnabled && Settings.canDrawOverlays(this)) {
+                        startForegroundService(new Intent(this, JoltService.class).setAction(JoltService.SIGNAL).putExtra("soundEnabled", true));
+                    } else if (!joltSound.play(JoltSound.Cue.ATTENTION, soundEnabled)) {
+                        Toast.makeText(this, "Sound is off, muted, or was just played", Toast.LENGTH_SHORT).show();
+                    }
+                    showJoltSettings();
+                } else agentJoltSettings();
+            }).setPositiveButton("Done", null).show();
+    }
+
     private void agentJoltSettings() {
         boolean enabled = getPreferences(MODE_PRIVATE).getBoolean("agentBackgroundAttention", false);
         new AlertDialog.Builder(this).setTitle("Background Jolt attention")
@@ -380,6 +409,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == 491 && directViewer != null) directViewer.notificationsResult(results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
         if (requestCode == 490 && results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             getPreferences(MODE_PRIVATE).edit().putBoolean("agentRestoreJolt", true).putBoolean("agentBackgroundAttention", true).apply();
             Toast.makeText(this, "Background Jolt attention starts with your next approved connection.", Toast.LENGTH_LONG).show();
@@ -387,11 +417,18 @@ public final class MainActivity extends Activity {
     }
 
     private void showHome() {
-        setHomeControlsVisible(interactiveSurface == null); address.setText("");
-        String html = "<!doctype html><html><meta name='viewport' content='width=device-width, initial-scale=1'>"
-            + "<style>*{box-sizing:border-box}body{font:16px system-ui;margin:0;background:#efe0f7;color:#3c2548}main{max-width:34em;margin:auto;padding:12px 28px;text-align:center}h1{font-size:52px;line-height:1;letter-spacing:-.08em;margin:8px 0 12px}p{line-height:1.5;color:#684f76;margin:8px 0}.tag{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#8a5c9e;font-weight:700}.pill{color:#684f76;text-decoration:none;display:inline-block;border:1px solid #c7a8d3;border-radius:100px;padding:9px 16px;margin-top:14px;background:#f8effb}</style>"
-            + "<main><span class='tag'>Your browser companion</span><h1>tether</h1><p>Where do you want to go?</p></main></html>";
-        web.loadDataWithBaseURL("https://tether.invalid/", html, "text/html", "UTF-8", null);
+        homeMode = true;
+        updateMode();
+        address.setText("");
+        web.loadDataWithBaseURL("https://tether.invalid/", "<html><body style='background:#efe0f7'></body></html>", "text/html", "UTF-8", "https://tether.invalid/");
+    }
+
+    private void openBrowser() {
+        homeMode = false;
+        updateMode();
+        address.setText("");
+        web.loadDataWithBaseURL("https://tether.invalid/browser", "<html><body style='background:#efe0f7'></body></html>", "text/html", "UTF-8", "https://tether.invalid/browser");
+        address.requestFocus();
     }
 
     private void navigate() {
@@ -404,7 +441,7 @@ public final class MainActivity extends Activity {
         else url = "https://" + input;
         closeInteractiveContent();
         ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(address.getWindowToken(), 0);
-        address.clearFocus(); setHomeControlsVisible(false); web.loadUrl(url);
+        address.clearFocus(); homeMode = false; updateMode(); web.loadUrl(url);
     }
 
     private void showAgentMenu() {
@@ -442,15 +479,25 @@ public final class MainActivity extends Activity {
             Toast.makeText(this, "Agent connection is unavailable", Toast.LENGTH_SHORT).show();
     }
 
-    private void goBack() { if (interactiveSurface != null) closeInteractiveContent(); else if (web.canGoBack()) web.goBack(); else showHome(); }
+    private void goBack() {
+        if (interactiveSurface != null) closeInteractiveContent();
+        else if (!homeMode && web.canGoBack()) web.goBack();
+        else showHome();
+    }
 
-    private void setHomeControlsVisible(boolean visible) {
+    private void updateMode() {
+        boolean presentation = interactiveSurface != null;
+        boolean visible = homeMode && !presentation;
         int visibility = visible ? View.VISIBLE : View.GONE;
+        browserToolbar.setVisibility(visible ? View.GONE : View.VISIBLE);
+        browserBack.setVisibility(presentation ? View.GONE : View.VISIBLE);
+        address.setVisibility(presentation || visible ? View.GONE : View.VISIBLE);
+        browserToolbar.setGravity(presentation ? Gravity.END | Gravity.CENTER_VERTICAL : Gravity.CENTER_VERTICAL);
+        homeTitle.setVisibility(visibility);
+        homeMenu.setVisibility(visibility);
+        agentStatus.setVisibility(visible ? View.GONE : View.VISIBLE);
         hero.setVisibility(visibility);
         connectAgent.setVisibility(visibility);
-        checkUpdates.setVisibility(visibility);
-        homeAction.setVisibility(visible && !Settings.canDrawOverlays(this) ? View.VISIBLE : View.GONE);
-        soundControls.setVisibility(visibility);
         homeJolt.setAwake(visible);
     }
     private boolean sendGuestChoice(String participantId, String name, String option) {
@@ -486,10 +533,7 @@ public final class MainActivity extends Activity {
             interactiveSurface.addView(close);
             interactiveSurface.addView(interactiveRenderer.getView(), new LinearLayout.LayoutParams(-1, 0, 1));
             browserSurface.addView(interactiveSurface, new FrameLayout.LayoutParams(-1, -1));
-            setHomeControlsVisible(false);
-            browserBack.setVisibility(View.GONE);
-            address.setVisibility(View.GONE);
-            browserToolbar.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            updateMode();
             currentDecisionOptions = decisionChoices;
             currentDecisionEpoch = agentSessionEpoch;
             interactiveRenderer.render(source, false);
@@ -513,11 +557,7 @@ public final class MainActivity extends Activity {
         if (interactiveSurface != null) { browserSurface.removeView(interactiveSurface); interactiveSurface = null; }
         if (hadInteractiveContent && !isFinishing() && !isDestroyed()) {
             if (directViewer != null) directViewer.pageChanged();
-            browserBack.setVisibility(View.VISIBLE);
-            address.setVisibility(View.VISIBLE);
-            browserToolbar.setGravity(Gravity.CENTER_VERTICAL);
-            String url = web.getUrl();
-            setHomeControlsVisible(url != null && url.startsWith("https://tether.invalid/"));
+            updateMode();
         }
     }
     private void requestJolt() {
@@ -591,12 +631,11 @@ public final class MainActivity extends Activity {
         }
     }
     @Override protected void onPause() { foreground = false; if (agent != null) agent.detach(this); if (sharing != null) sharing.stop(); if (directViewer != null) directViewer.onBackground(); if (joltButton != null) joltButton.setAwake(false); if (homeJolt != null) homeJolt.setAwake(false); super.onPause(); }
-    private void startJolt() { startForegroundService(new Intent(this, JoltService.class)); if (homeAction != null) homeAction.setVisibility(View.GONE); }
+    private void startJolt() { startForegroundService(new Intent(this, JoltService.class)); }
     private void setJoltActive(boolean active) {
         joltActive = active;
-        if (homeAction != null) homeAction.setText(active ? "Jolt is on" : "Make Jolt float");
         if (joltButton != null) joltButton.setContentDescription(active ? "Jolt is on; open controls" : "Show floating Jolt");
-        if (homeJolt != null) homeJolt.setContentDescription(active ? "Jolt is on; open controls" : "Show floating Jolt");
+        if (homeJolt != null) homeJolt.setContentDescription("Jolt settings");
     }
     private void refreshJoltState() {
         if (!Settings.canDrawOverlays(this) || !joltRunning()) { setJoltActive(false); return; }
@@ -641,8 +680,9 @@ public final class MainActivity extends Activity {
             }
         });
     }
-    @Override public void onBackPressed() { if (interactiveSurface != null) closeInteractiveContent(); else if (web.canGoBack()) web.goBack(); else super.onBackPressed(); }
+    @Override public void onBackPressed() { if (interactiveSurface != null) closeInteractiveContent(); else if (!homeMode) goBack(); else super.onBackPressed(); }
     @Override public void onSaveInstanceState(Bundle state) {
+        state.putBoolean("homeMode", homeMode);
         state.putBoolean("awaitingOverlayPermission", awaitingOverlayPermission);
         state.putBoolean("awaitingAppInfo", awaitingAppInfo);
         super.onSaveInstanceState(state); web.saveState(state);
