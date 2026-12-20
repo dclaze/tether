@@ -18,7 +18,7 @@ public final class AgentConnectionUiTest extends ActivityInstrumentationTestCase
             .edit().putBoolean("joltPromptShown", true).apply();
         MainActivity activity = getActivity();
         getInstrumentation().runOnMainSync(() -> {
-            Button button = findButton(activity.getWindow().getDecorView(), "Connect assistant");
+            Button button = findButton(activity.getWindow().getDecorView(), "+ Add agent");
             assertNotNull(button);
             assertTrue(button.performClick());
         });

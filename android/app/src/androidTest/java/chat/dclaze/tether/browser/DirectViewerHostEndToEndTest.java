@@ -52,7 +52,7 @@ public final class DirectViewerHostEndToEndTest extends ActivityInstrumentationT
             context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit().putBoolean("joltPromptShown",true).putLong("tetherUpdateLastCheck",System.currentTimeMillis()).commit();
             activity = getActivity(); browser = (WebView) field(activity,"web");
             Object direct = field(activity,"directViewer"); assertNotNull(direct);
-            clickButton("Connect assistant"); JSONObject agentInvite = copyInvitation("Copy invitation");
+            clickButton("+ Add agent"); JSONObject agentInvite = copyInvitation("Copy invitation");
             Guest agent = join(agentInvite,"tether-proof","Grant session");
             getInstrumentation().runOnMainSync(() -> browser.loadDataWithBaseURL("https://fixture.invalid/", "<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'><style>html,body,button{background:#ffed00;margin:0;width:100%;height:100%;border:0}</style><button onclick='window.taps=(window.taps||0)+1'>Guest fixture</button>","text/html","UTF-8",null));
             waitForText(browser,"Guest fixture");
@@ -122,7 +122,7 @@ public final class DirectViewerHostEndToEndTest extends ActivityInstrumentationT
             Guest guest=join(copyInvitation("Copy viewer link"),"tether-viewer","Allow view-only");
             guest.send(new JSONObject().put("type","viewer_hello").put("name","Background guest"));
             JSONObject state=guest.state(false,false); String participant=state.getString("participantId");
-            clickButton("Connect assistant"); Guest agent = join(copyInvitation("Copy invitation"),"tether-proof","Grant session");
+            clickButton("+ Add agent"); Guest agent = join(copyInvitation("Copy invitation"),"tether-proof","Grant session");
             AgentRendezvous assistant = (AgentRendezvous)field(activity,"agent");
             for (int i=0;i<100 && !assistant.backgroundAllowed();i++) SystemClock.sleep(100);
             assertTrue("Assistant background connection authorized",assistant.backgroundAllowed());
@@ -231,7 +231,7 @@ public final class DirectViewerHostEndToEndTest extends ActivityInstrumentationT
             if (LOCAL.equals(BuildConfig.AGENT_SIGNALING_ORIGIN)) trustFixture();
             context.getSharedPreferences(MainActivity.class.getName(),Context.MODE_PRIVATE).edit().putBoolean("joltPromptShown",true).putLong("tetherUpdateLastCheck",System.currentTimeMillis()).commit();
             activity=getActivity(); browser=(WebView)field(activity,"web"); Object direct=field(activity,"directViewer");
-            clickButton("Connect assistant"); Guest agent=join(copyInvitation("Copy invitation"),"tether-proof","Grant session");
+            clickButton("+ Add agent"); Guest agent=join(copyInvitation("Copy invitation"),"tether-proof","Grant session");
             getInstrumentation().runOnMainSync(()->browser.loadDataWithBaseURL("https://fixture.invalid/","<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'><style>html,body,button{background:#ffed00;width:100%;height:100%;margin:0;border:0}</style><button onclick='window.taps=(window.taps||0)+1'>Guest fixture</button>","text/html","UTF-8",null));
             waitForText(browser,"Guest fixture"); double[] center=normalized(browser,.5,.4,direct);
             clickButton("Share"); clickDialog("Invite viewer"); JSONObject invitation=copyInvitation("Copy viewer link");

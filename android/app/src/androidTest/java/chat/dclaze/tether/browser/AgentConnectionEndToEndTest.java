@@ -60,7 +60,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             MainActivity activity = getActivity();
             instrumentation.runOnMainSync(() -> {
                 clipboard.clearPrimaryClip();
-                Button button = findButton(activity.getWindow().getDecorView(), "Connect assistant");
+                Button button = findButton(activity.getWindow().getDecorView(), "+ Add agent");
                 assertNotNull(button);
                 assertTrue(button.performClick());
             });
@@ -149,7 +149,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             MainActivity target = activity;
             Instrumentation instrumentation = getInstrumentation();
             instrumentation.runOnMainSync(() -> {
-                Button button = findButton(target.getWindow().getDecorView(), "Connect assistant");
+                Button button = findButton(target.getWindow().getDecorView(), "+ Add agent");
                 assertNotNull(button);
                 assertTrue(button.performClick());
             });
@@ -298,7 +298,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             MainActivity activity = getActivity();
             Instrumentation instrumentation = getInstrumentation();
             instrumentation.runOnMainSync(() -> {
-                Button button = findButton(activity.getWindow().getDecorView(), "Connect assistant");
+                Button button = findButton(activity.getWindow().getDecorView(), "+ Add agent");
                 assertNotNull(button);
                 assertTrue(button.performClick());
             });
@@ -339,7 +339,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             click("Send reply");
             instrumentation.getUiAutomation().executeShellCommand("appops set " + app.getPackageName() + " SYSTEM_ALERT_WINDOW allow").close();
             if (android.os.Build.VERSION.SDK_INT >= 33) instrumentation.getUiAutomation().executeShellCommand("pm grant " + app.getPackageName() + " android.permission.POST_NOTIFICATIONS").close();
-            click("Assistant connected"); click("Jolt settings"); click("Allow restore");
+            click("✓ Connected"); click("Jolt settings"); click("Allow restore");
             for (int attempt = 0; attempt < 40 && !activity.getPreferences(Context.MODE_PRIVATE).getBoolean("agentRestoreJolt", false); attempt++) SystemClock.sleep(100);
             assertTrue("Owner restore preference must be enabled", activity.getPreferences(Context.MODE_PRIVATE).getBoolean("agentRestoreJolt", false));
             // Exercise the actual overlay service attachment and owner dismissal lifecycle.
@@ -602,8 +602,14 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
     private void waitForAgentConnected(MainActivity activity) throws Exception {
         for (int attempt = 0; attempt < 320; attempt++) {
             AtomicReference<Button> button = new AtomicReference<>();
-            getInstrumentation().runOnMainSync(() -> button.set(findButton(activity.getWindow().getDecorView(), "Assistant connected")));
-            if (button.get() != null) return;
+            getInstrumentation().runOnMainSync(() -> button.set(findButton(activity.getWindow().getDecorView(), "✓ Connected")));
+            if (button.get() != null) {
+                SystemClock.sleep(400);
+                int expanded = (int) (232 * activity.getResources().getDisplayMetrics().density + .5f);
+                assertTrue("Connected action collapses from its expanded width", button.get().getLayoutParams().width < expanded);
+                assertEquals("Assistant connected. Connection controls", button.get().getContentDescription().toString());
+                return;
+            }
             SystemClock.sleep(100);
         }
         throw new AssertionError("Agent connection state was not displayed");

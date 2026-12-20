@@ -1,5 +1,6 @@
 package chat.dclaze.tether.browser;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
@@ -57,6 +58,7 @@ public final class MainActivity extends Activity {
     private TextView connectionNotice;
     private AlertDialog agentMenu;
     private String connectionNoticeText;
+    private ValueAnimator connectionWidthAnimation;
     private Button homeMenu;
     private TextView homeTitle;
     private boolean homeMode = true;
@@ -209,10 +211,12 @@ public final class MainActivity extends Activity {
         homeJolt = new JoltView(this); homeJolt.setContentDescription("Jolt settings"); homeJolt.setOnClickListener(v -> showJoltSettings());
         hero.addView(homeJolt, new LinearLayout.LayoutParams(dp(132), dp(132)));
         root.addView(hero, new LinearLayout.LayoutParams(-1, dp(132)));
-        connectAgent = new Button(this); connectAgent.setText("Connect assistant"); connectAgent.setTextSize(16); connectAgent.setAllCaps(false);
+        connectAgent = new Button(this); connectAgent.setText("+ Add agent"); connectAgent.setTextSize(16); connectAgent.setAllCaps(false);
         connectAgent.setTextColor(Color.WHITE); connectAgent.setBackground(rounded(Color.rgb(91, 56, 111), 24));
         connectAgent.setOnClickListener(v -> showAgentMenu());
-        LinearLayout.LayoutParams connectLayout = new LinearLayout.LayoutParams(dp(232), dp(48)); connectLayout.gravity = Gravity.CENTER_HORIZONTAL; connectLayout.setMargins(0, dp(4), 0, dp(4));
+        connectAgent.setMinHeight(dp(48));
+        connectAgent.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        LinearLayout.LayoutParams connectLayout = new LinearLayout.LayoutParams(dp(232), -2); connectLayout.gravity = Gravity.CENTER_HORIZONTAL; connectLayout.setMargins(0, dp(4), 0, dp(4));
         root.addView(connectAgent, connectLayout);
         connectionNotice = new TextView(this);
         connectionNotice.setTextSize(14);
@@ -271,8 +275,9 @@ public final class MainActivity extends Activity {
                     } else if ("invite-copied".equals(state)) connectionNoticeText = "Invitation copied. Return here to approve.";
                     else connectionNoticeText = null;
                 }
+                boolean newlyConnected = state.startsWith("connected:") && !agentState.startsWith("connected:");
                 agentState = state;
-                updateAgentConnectionAction();
+                updateAgentConnectionAction(newlyConnected);
                 if ("stopped".equals(state) || "failed".equals(state) || "pairing-waiting".equals(state) || "pairing-paused".equals(state) || "pairing-revoking".equals(state)) {
                     agentSessionEpoch++;
                     clearAgentMessage();
@@ -553,7 +558,7 @@ public final class MainActivity extends Activity {
         address.clearFocus(); homeMode = false; updateMode(); web.loadUrl(url);
     }
 
-    private void updateAgentConnectionAction() {
+    private void updateAgentConnectionAction(boolean newlyConnected) {
         String homeLabel;
         String toolbarLabel;
         switch (agentState) {
@@ -567,13 +572,45 @@ public final class MainActivity extends Activity {
             case "pairing-revoking": homeLabel = "Revocation pending"; toolbarLabel = "Revoking"; break;
             default:
                 boolean connected = agentState.startsWith("connected:");
-                homeLabel = connected ? "Assistant connected" : "Connect assistant";
+                homeLabel = connected ? "✓ Connected" : "+ Add agent";
                 toolbarLabel = connected ? "Connected" : "Assistant";
         }
         connectAgent.setText(homeLabel);
+        boolean connected = agentState.startsWith("connected:");
+        connectAgent.setContentDescription(connected ? "Assistant connected. Connection controls" : homeLabel);
+        animateConnectionWidth(connected, newlyConnected);
         agentStatus.setText(toolbarLabel);
         connectionNotice.setText(connectionNoticeText);
         connectionNotice.setVisibility(homeMode && interactiveSurface == null && connectionNoticeText != null ? View.VISIBLE : View.GONE);
+    }
+
+    private void animateConnectionWidth(boolean connected, boolean newlyConnected) {
+        if (connectionWidthAnimation != null) {
+            connectionWidthAnimation.cancel();
+            connectionWidthAnimation = null;
+        }
+        int expandedWidth = dp(232);
+        int compactWidth = Math.min(expandedWidth, Math.max(dp(112),
+            (int) Math.ceil(connectAgent.getPaint().measureText("✓ Connected")) + dp(40)));
+        if (!connected || !newlyConnected || !homeMode || !foreground || !ValueAnimator.areAnimatorsEnabled()) {
+            setConnectionWidth(connected ? compactWidth : expandedWidth);
+            return;
+        }
+        // The check is shown only when AgentPeer reports an authenticated channel.
+        // Keep the compact control tappable during and after its transition.
+        connectionWidthAnimation = ValueAnimator.ofInt(expandedWidth, compactWidth);
+        connectionWidthAnimation.setDuration(330);
+        connectionWidthAnimation.setInterpolator(new android.view.animation.DecelerateInterpolator());
+        connectionWidthAnimation.addUpdateListener(animation -> setConnectionWidth((Integer) animation.getAnimatedValue()));
+        connectionWidthAnimation.start();
+    }
+
+    private void setConnectionWidth(int width) {
+        android.view.ViewGroup.LayoutParams layout = connectAgent.getLayoutParams();
+        if (layout.width != width) {
+            layout.width = width;
+            connectAgent.setLayoutParams(layout);
+        }
     }
 
     private void dismissAgentMenu() {
