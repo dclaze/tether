@@ -651,7 +651,7 @@ public final class MainActivity extends Activity {
         if (!"stopped".equals(agentState) && !"failed".equals(agentState)) {
             agentMenu = new AlertDialog.Builder(this).setTitle("Assistant connection")
                 .setMessage(agentState.startsWith("connected:")
-                    ? (agentState.endsWith(":session") ? "Session control granted. " : "Agent connected. ")
+                    ? (agentState.endsWith(":session") ? "Session control granted. " : "Ask each time enabled. ")
                         + (agent.hasPairing() ? "Paired until revoked. Leaving Tether pauses page control. Disconnect revokes pairing."
                             : agent.backgroundAllowed() ? "Leaving Tether pauses page control; approved Jolt attention stays connected. Disconnect ends access." : "Leaving Tether or choosing Disconnect ends access.")
                     : agent.hasPairing() ? "Paired with the approved agent. Reconnecting when available. Disconnect revokes pairing."
