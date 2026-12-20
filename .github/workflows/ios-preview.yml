@@ -1,9 +1,10 @@
 name: iOS browser preview
 on:
   push:
-    branches: [main, 'ios/**']
+    branches: [main, 'ios/**', 'shared/**']
     paths:
       - 'ios/**'
+      - 'sharing/**'
       - '.github/workflows/ios-preview.yml'
   pull_request:
     paths:

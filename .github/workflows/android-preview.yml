@@ -1,7 +1,7 @@
 name: Android browser preview
 on:
   push:
-    branches: [main, 'android/**']
+    branches: [main, 'android/**', 'shared/**']
     tags: ['android-preview-*']
     paths-ignore: ['**/*.md']
   workflow_dispatch:
