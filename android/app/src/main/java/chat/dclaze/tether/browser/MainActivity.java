@@ -33,6 +33,7 @@ public final class MainActivity extends Activity {
     private EditText address;
     private ProgressBar progress;
     private boolean awaitingOverlayPermission;
+    private boolean awaitingAppInfo;
     private JoltView joltButton;
     private JoltView homeJolt;
     private LinearLayout hero;
@@ -40,6 +41,10 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        if (state != null) {
+            awaitingOverlayPermission = state.getBoolean("awaitingOverlayPermission");
+            awaitingAppInfo = state.getBoolean("awaitingAppInfo");
+        }
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
         else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
         getWindow().setStatusBarColor(Color.rgb(66, 39, 83));
@@ -163,22 +168,60 @@ public final class MainActivity extends Activity {
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Let Jolt float")
             .setView(content)
             .setNegativeButton("Not now", null)
-            .setPositiveButton("Open permission", (ignored, which) -> {
-                awaitingOverlayPermission = true;
-                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
-            }).show();
+            .setNeutralButton("Permission blocked?", (ignored, which) -> showRestrictedHelp())
+            .setPositiveButton("Open permission", (ignored, which) -> openOverlaySettings())
+            .show();
         if (dialog.getWindow() != null) dialog.getWindow().setBackgroundDrawable(rounded(Color.rgb(248, 238, 252), 22));
+    }
+    private void openOverlaySettings() {
+        awaitingOverlayPermission = true;
+        try { startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))); }
+        catch (android.content.ActivityNotFoundException | SecurityException error) {
+            awaitingOverlayPermission = false;
+            showRestrictedHelp();
+        }
+    }
+    private void showRestrictedHelp() {
+        AlertDialog help = new AlertDialog.Builder(this)
+            .setTitle("Permission blocked?")
+            .setMessage("If Android says tether was denied access, open App info, tap the three-dot menu and choose Allow restricted settings. Return to tether to finish enabling Display over other apps. You stay in control of both choices.")
+            .setNegativeButton("Not now", null)
+            .setPositiveButton("Open App info", (ignored, which) -> {
+                awaitingAppInfo = true;
+                try { startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))); }
+                catch (android.content.ActivityNotFoundException | SecurityException error) {
+                    awaitingAppInfo = false;
+                    Toast.makeText(this, "Open tether in your phone's app settings", Toast.LENGTH_LONG).show();
+                }
+            }).show();
+        if (help.getWindow() != null) help.getWindow().setBackgroundDrawable(rounded(Color.rgb(248, 238, 252), 22));
     }
     @Override protected void onResume() {
         super.onResume();
         if (joltButton != null) joltButton.setAwake(true);
         if (homeJolt != null) homeJolt.setAwake(hero.getVisibility() == View.VISIBLE);
-        if (awaitingOverlayPermission && Settings.canDrawOverlays(this)) { awaitingOverlayPermission = false; startJolt(); }
+        if (awaitingAppInfo) {
+            awaitingAppInfo = false;
+            getWindow().getDecorView().post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (Settings.canDrawOverlays(this)) startJolt(); else openOverlaySettings();
+            });
+        } else if (awaitingOverlayPermission) {
+            awaitingOverlayPermission = false;
+            getWindow().getDecorView().post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (Settings.canDrawOverlays(this)) startJolt(); else showRestrictedHelp();
+            });
+        }
     }
     @Override protected void onPause() { if (joltButton != null) joltButton.setAwake(false); if (homeJolt != null) homeJolt.setAwake(false); super.onPause(); }
     private void startJolt() { startForegroundService(new Intent(this, JoltService.class)); }
     @Override public void onBackPressed() { if (web.canGoBack()) web.goBack(); else super.onBackPressed(); }
-    @Override public void onSaveInstanceState(Bundle state) { super.onSaveInstanceState(state); web.saveState(state); }
+    @Override public void onSaveInstanceState(Bundle state) {
+        state.putBoolean("awaitingOverlayPermission", awaitingOverlayPermission);
+        state.putBoolean("awaitingAppInfo", awaitingAppInfo);
+        super.onSaveInstanceState(state); web.saveState(state);
+    }
     @Override public void onDestroy() { web.destroy(); super.onDestroy(); }
     private GradientDrawable rounded(int color, int radius) { GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(radius)); return d; }
     private int dp(int n) { return (int)(getResources().getDisplayMetrics().density * n + .5f); }

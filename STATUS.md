@@ -1,3 +1,13 @@
+# Overlay restriction recovery — 2026-12-19, in progress
+
+Doug's Pixel screenshot shows tether 0.5.0's system "App was denied access" dialog for Display over other apps. The APK was distributed as a GitHub download; Android's compatibility rules identify local/downloaded installs and explicitly list overlay access as a restricted setting (https://source.android.com/docs/compatibility/15/android-15-cdd). The screenshot is consistent with this gate; the install source and Android version on Doug's phone have not been independently inspected. Google states the user must allow restricted settings from the app's App info menu (https://support.google.com/android/answer/12623953).
+
+The prior app requested overlay permission but offered no recovery when the user returned without it. Branch `android/restricted-settings-recovery` adds a user-controlled App info shortcut, explanatory recovery after an unsuccessful settings attempt, and returns to overlay settings after App info. It does not grant either Android confirmation. The preview version is 0.6.0, package and persistent preview signing key unchanged for an in-place update.
+
+API 35 emulator test: set the restricted app-op to ignored and overlay to denied solely to reproduce the blocked state; Android then displayed the exact "App was denied access" dialog. Returning to the app showed its new help. On the emulator, the tester used the real Settings UI to choose Allow restricted settings, returned to the overlay list, selected tether, enabled the overlay, and saw the Jolt service and Jolt over the home screen. A separate Chrome intent-link test failed to open App info directly; no unverified shortcut is being offered. This is synthetic restriction setup and emulator evidence, not proof that Doug's physical Pixel is fixed. Next: publish and verify the signed APK update, then Doug must complete Android's confirmation on his phone.
+
+---
+
 # Android Jolt preview — latest installable build, 2026-12-19
 
 [Install tether for Android](https://github.com/dclaze/tether/releases/download/android-preview-20261219-7/tether-browser-preview.apk). Tag `android-preview-20261219-7`; Actions run `50552316236`; source merge `89e69a43710533e3f1a562b9badb16411ac9e8e4`; public download and workflow artifact SHA-256 `0c961a46a156874ac1ab3403477e5f452eec41e49c33675fda2e930fd48797c7`. Package `chat.dclaze.tether.browser.jolt2`, version `0.5.0-jolt-preview`, Android 8+ ARM64, signed with dedicated preview certificate SHA-256 `328f581bb525ca9480eefb34e0f56445ffe12ad9964dc2225ddee205aa668826`. The same signing key allows updates within this preview package; it installs alongside older packages.
