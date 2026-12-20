@@ -72,7 +72,7 @@ test('offline revoke atomically leaves a revocation-only credential until HTTP 2
     assert.equal(await pairFileStatus(path), 'revocation-pending');
     await assert.rejects(readPair(path), /revocation pending/);
     if (response === 'offline') throw new Error('network unavailable');
-    return new Response(response === 200 ? '{"ended":true}' : null, { status: response });
+    return new Response([200, 201].includes(response) ? '{"ended":true}' : null, { status: response });
   };
   await assert.rejects(revokeStoredPair(path), /network unavailable/);
   assert.equal(await pairFileStatus(path), 'revocation-pending');
@@ -87,10 +87,13 @@ test('offline revoke atomically leaves a revocation-only credential until HTTP 2
   response = 403;
   await assert.rejects(revokeStoredPair(path), /Pairing request failed/);
   assert.equal(await pairFileStatus(path), 'revocation-pending');
+  response = 201;
+  await assert.rejects(revokeStoredPair(path), /Pairing request failed/);
+  assert.equal(await pairFileStatus(path), 'revocation-pending');
   response = 404;
   await revokeStoredPair(path);
   assert.equal(await pairFileStatus(path), 'missing');
-  assert.equal(requests, 3);
+  assert.equal(requests, 4);
   await storePair(path, record);
   response = 200;
   await revokeStoredPair(path);

@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { createRequire } from 'node:module';
-import { constants } from 'node:fs';
+import { constants, existsSync } from 'node:fs';
 import { mkdtemp, open, readFile, writeFile, rm, unlink } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { openSignal, sealSignal } from './signal-crypto.mjs';
 import { makePairEnrollmentProof, sealPairOffer } from './pair-crypto.mjs';
 import { readEnrollmentSeed } from './enrollment-key.mjs';
-import { markRevocationPending, pairRequest, readPair, removePair, revokeStoredPair, storePair, validatePairCreation, verifyPairDirectory } from './pair-store.mjs';
+import { markRevocationPending, pairFileStatus, pairRequest, readPair, removePair, revokeStoredPair, storePair, validatePairCreation, verifyPairDirectory } from './pair-store.mjs';
 
 import { pairLeaseMilliseconds, pairTransportAuthorized, reconnectDelay, roomPollInterval } from './reconnect-policy.mjs';
 
@@ -23,7 +23,10 @@ const root = dirname(fileURLToPath(import.meta.url));
 const abort = new AbortController();
 let browser, server, temporary, page, stopped = false, eventCounter = 0;
 let lines, ownedRoom, pair, pairFile, pairApproved = false, lastPairCheck = 0, readyToSend = false;
-const transportAuthorized = () => pairTransportAuthorized({ ready: readyToSend, approved: pairApproved, checkedAt: lastPairCheck });
+const transportAuthorized = () => pairTransportAuthorized({
+  ready: readyToSend && (!pairApproved || (existsSync(pairFile) && !existsSync(pairFile + '.revoking'))),
+  approved: pairApproved, checkedAt: lastPairCheck
+});
 const sleep = ms => delay(ms, undefined, { signal: abort.signal }).catch(() => {});
 
 async function deleteRoom() {
@@ -127,6 +130,10 @@ async function createPair(invitation, peerToken) {
 async function checkPair() {
   if (!pair) return 'ended';
   try {
+    if (await pairFileStatus(pairFile) !== 'present') {
+      pair = null;
+      return 'ended';
+    }
     const state = await pairRequest(pair, '/state', 'GET', undefined, abort.signal);
     if (state === null) {
       await removePair(pairFile).catch(() => {});

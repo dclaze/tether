@@ -112,6 +112,10 @@ async function reduceTombstone(path) {
     handle = undefined;
     await rename(temporary, path);
     await syncDirectory(path);
+  } catch {
+    // The original path was already atomically tombstoned and directory-synced.
+    // Even if storage cannot strip its key now, send the revoke with the reduced
+    // in-memory record instead of postponing confirmation solely for that rewrite.
   } finally {
     await handle?.close().catch(() => {});
     await unlink(temporary).catch(() => {});
@@ -152,7 +156,7 @@ export async function pairRequest(record, suffix = '', method = 'GET', body, sig
     ...(body ? { body: JSON.stringify(body) } : {})
   });
   if (response.status === 404 || (response.status === 403 && method === 'GET')) return null;
-  if (!response.ok) throw new Error('Pairing request failed');
+  if (!response.ok || (method === 'DELETE' && response.status !== 200)) throw new Error('Pairing request failed');
   const raw = await response.text();
   if (raw.length > 20000) throw new Error('Pairing response too large');
   return JSON.parse(raw);
