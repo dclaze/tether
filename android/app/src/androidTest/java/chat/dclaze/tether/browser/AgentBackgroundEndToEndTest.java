@@ -64,7 +64,7 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
             ClipboardManager clipboard = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
             instrumentation.runOnMainSync(() -> {
                 clipboard.clearPrimaryClip();
-                Button button = findButton(activity.getWindow().getDecorView(), "Connect agent");
+                Button button = findButton(activity.getWindow().getDecorView(), "+ Add agent");
                 assertNotNull(button);
                 button.performClick();
             });
@@ -79,7 +79,7 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
                 waitFor(() -> context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE)
                     .getBoolean("agentBackgroundAttention", false), "Owner enabled background attention through UI");
                 instrumentation.runOnMainSync(() -> {
-                    Button button = findButton(activity.getWindow().getDecorView(), "Connect agent");
+                    Button button = findButton(activity.getWindow().getDecorView(), "Invitation ready");
                     assertNotNull(button);
                     button.performClick();
                 });

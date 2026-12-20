@@ -359,6 +359,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
             clip.getDescription().setExtras(extras);
             ClipboardManager clipboard = (ClipboardManager) attachedActivity.getSystemService(Context.CLIPBOARD_SERVICE);
             clipboard.setPrimaryClip(clip);
+            if (!viewerMode) publishState("invite-copied");
             return true;
         } catch (Exception unavailable) { return false; }
     }
@@ -410,6 +411,11 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         foreground = false;
         peer.onBackground();
         if (approved && !peer.retainsBackground() && pairing == null) stop();
+    }
+
+    void reviewPendingConnection() {
+        requireMain();
+        if (foreground && pendingPeer && !approved) peer.reviewPendingConnection();
     }
 
     public void stopByOwner() {
@@ -591,6 +597,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         requireMain();
         if (room == null || !pendingPeer || System.currentTimeMillis() >= expires) { stop(); return; }
         approved = true;
+        if (!viewerMode) publishState("connecting");
         long current = generation;
         String origin = base, id = room, token = hostToken;
         JSONObject initialPair = pairApprovalPending ? pairing : null;

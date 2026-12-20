@@ -193,7 +193,15 @@ public final class AgentPeer {
         } catch (Exception invalid) { return false; }
     }
 
+    void reviewPendingConnection() {
+        requireMainThread();
+        showPendingOffer(generation);
+    }
+
     private void showPendingOffer(long requestGeneration) {
+        // Android may have removed a dialog window before the owner returns.
+        // Keep the verified request reviewable, without granting anything.
+        if (dialog != null && !dialog.isShowing()) dialog = null;
         if (pendingOffer == null || dialog != null || pairingSetup || !active(requestGeneration)) return;
         if (viewerMode) {
             dialog = new AlertDialog.Builder(activity).setTitle("Allow viewer?")
@@ -211,7 +219,6 @@ public final class AgentPeer {
         android.widget.LinearLayout options = new android.widget.LinearLayout(activity);
         options.setOrientation(android.widget.LinearLayout.VERTICAL);
         options.addView(persistent);
-        if (!offered) options.setVisibility(View.GONE);
         if (offered && !listener.durablePairAvailable()) {
             persistent.setEnabled(false);
             android.widget.Button enable = new android.widget.Button(activity);
@@ -225,14 +232,15 @@ public final class AgentPeer {
             });
             options.addView(enable);
         }
-        dialog = new AlertDialog.Builder(activity)
-            .setView(options)
-            .setTitle("Connect agent?")
-            .setMessage("Grant session: view and control visible Tether and Jolt; consequential actions still ask.\n\nAsk each time: approve every action; leaving disconnects.\n\nBackground Jolt requires Grant session + separate opt-in. Page control pauses. Disconnect ends access." + (stunServer == null ? "" : "\n\nSTUN can see your public IP."))
+        AlertDialog.Builder approval = new AlertDialog.Builder(activity)
+            .setTitle("Approve assistant?")
+            .setMessage("Grant session: view and control visible Tether and Jolt. Some sensitive actions still ask.\n\nAsk each time: approve every action; leaving disconnects.\n\nBackground Jolt requires session grant and opt-in. Page control pauses. Disconnect ends access." + (stunServer == null ? "" : "\n\nSTUN can see your public IP."))
             .setNegativeButton("Deny", (ignored, which) -> stop())
             .setNeutralButton("Ask each time", (ignored, which) -> allowConnection(requestGeneration, false))
             .setPositiveButton("Grant session", (ignored, which) -> allowConnection(requestGeneration, true, offered && persistent.isChecked()))
-            .setOnCancelListener(ignored -> stop()).create();
+            .setOnCancelListener(ignored -> stop());
+        if (offered) approval.setView(options);
+        dialog = approval.create();
         dialog.show();
     }
 

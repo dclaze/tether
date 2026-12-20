@@ -52,7 +52,7 @@ public final class DirectViewerHostEndToEndTest extends ActivityInstrumentationT
             context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit().putBoolean("joltPromptShown",true).putLong("tetherUpdateLastCheck",System.currentTimeMillis()).commit();
             activity = getActivity(); browser = (WebView) field(activity,"web");
             Object direct = field(activity,"directViewer"); assertNotNull(direct);
-            clickButton("Connect agent"); JSONObject agentInvite = copyInvitation("Copy invitation");
+            clickButton("+ Add agent"); JSONObject agentInvite = copyInvitation("Copy invitation");
             Guest agent = join(agentInvite,"tether-proof","Grant session");
             getInstrumentation().runOnMainSync(() -> browser.loadDataWithBaseURL("https://fixture.invalid/", "<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'><style>html,body,button{background:#ffed00;margin:0;width:100%;height:100%;border:0}</style><button onclick='window.taps=(window.taps||0)+1'>Guest fixture</button>","text/html","UTF-8",null));
             waitForText(browser,"Guest fixture");
@@ -122,7 +122,7 @@ public final class DirectViewerHostEndToEndTest extends ActivityInstrumentationT
             Guest guest=join(copyInvitation("Copy viewer link"),"tether-viewer","Allow view-only");
             guest.send(new JSONObject().put("type","viewer_hello").put("name","Background guest"));
             JSONObject state=guest.state(false,false); String participant=state.getString("participantId");
-            clickButton("Connect agent"); Guest agent = join(copyInvitation("Copy invitation"),"tether-proof","Grant session");
+            clickButton("+ Add agent"); Guest agent = join(copyInvitation("Copy invitation"),"tether-proof","Grant session");
             AgentRendezvous assistant = (AgentRendezvous)field(activity,"agent");
             for (int i=0;i<100 && !assistant.backgroundAllowed();i++) SystemClock.sleep(100);
             assertTrue("Assistant background connection authorized",assistant.backgroundAllowed());
@@ -231,7 +231,7 @@ public final class DirectViewerHostEndToEndTest extends ActivityInstrumentationT
             if (LOCAL.equals(BuildConfig.AGENT_SIGNALING_ORIGIN)) trustFixture();
             context.getSharedPreferences(MainActivity.class.getName(),Context.MODE_PRIVATE).edit().putBoolean("joltPromptShown",true).putLong("tetherUpdateLastCheck",System.currentTimeMillis()).commit();
             activity=getActivity(); browser=(WebView)field(activity,"web"); Object direct=field(activity,"directViewer");
-            clickButton("Connect agent"); Guest agent=join(copyInvitation("Copy invitation"),"tether-proof","Grant session");
+            clickButton("+ Add agent"); Guest agent=join(copyInvitation("Copy invitation"),"tether-proof","Grant session");
             getInstrumentation().runOnMainSync(()->browser.loadDataWithBaseURL("https://fixture.invalid/","<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'><style>html,body,button{background:#ffed00;width:100%;height:100%;margin:0;border:0}</style><button onclick='window.taps=(window.taps||0)+1'>Guest fixture</button>","text/html","UTF-8",null));
             waitForText(browser,"Guest fixture"); double[] center=normalized(browser,.5,.4,direct);
             clickButton("Share"); clickDialog("Invite viewer"); JSONObject invitation=copyInvitation("Copy viewer link");
@@ -371,7 +371,7 @@ public final class DirectViewerHostEndToEndTest extends ActivityInstrumentationT
     private void waitForText(WebView view,String text)throws Exception{for(int i=0;i<80&&!js(view,"document.body?.innerText").contains(text);i++)SystemClock.sleep(100);assertTrue(js(view,"document.body?.innerText").contains(text));}
     private String js(WebView view,String script)throws Exception{AtomicReference<String> result=new AtomicReference<>();CountDownLatch done=new CountDownLatch(1);getInstrumentation().runOnMainSync(()->view.evaluateJavascript(script,v->{result.set(v);done.countDown();}));assertTrue(done.await(3,TimeUnit.SECONDS));return result.get();}
     private void clickButton(String text)throws Exception{getInstrumentation().runOnMainSync(()->{Button b=findButton(activity.getWindow().getDecorView(),text);assertNotNull(text,b);assertTrue(b.performClick());});}
-    private static Button findButton(View view,String text){if(view instanceof Button&&text.equalsIgnoreCase(((Button)view).getText().toString()))return(Button)view;if(view instanceof ViewGroup){ViewGroup group=(ViewGroup)view;for(int i=0;i<group.getChildCount();i++){Button found=findButton(group.getChildAt(i),text);if(found!=null)return found;}}return null;}
+    private static Button findButton(View view,String text){if(view instanceof Button&&(text.equalsIgnoreCase(((Button)view).getText().toString())||text.contentEquals(view.getContentDescription()==null?"":view.getContentDescription())))return(Button)view;if(view instanceof ViewGroup){ViewGroup group=(ViewGroup)view;for(int i=0;i<group.getChildCount();i++){Button found=findButton(group.getChildAt(i),text);if(found!=null)return found;}}return null;}
     private void clickDialog(String text)throws Exception{for(int i=0;i<1000;i++){AccessibilityNodeInfo root=getInstrumentation().getUiAutomation().getRootInActiveWindow();if(root!=null)for(AccessibilityNodeInfo node:root.findAccessibilityNodeInfosByText(text)){if(node.getText()!=null&&text.equalsIgnoreCase(node.getText().toString())){Rect bounds=new Rect();node.getBoundsInScreen(bounds);if(!bounds.isEmpty()){long t=SystemClock.uptimeMillis();MotionEvent d=MotionEvent.obtain(t,t,MotionEvent.ACTION_DOWN,bounds.centerX(),bounds.centerY(),0),u=MotionEvent.obtain(t,t+35,MotionEvent.ACTION_UP,bounds.centerX(),bounds.centerY(),0);d.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);u.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);getInstrumentation().getUiAutomation().injectInputEvent(d,true);SystemClock.sleep(35);getInstrumentation().getUiAutomation().injectInputEvent(u,true);d.recycle();u.recycle();return;}}}SystemClock.sleep(100);}throw new AssertionError("Couldn't click "+text);}
     private static Object field(Object instance,String name)throws Exception{java.lang.reflect.Field field=instance.getClass().getDeclaredField(name);field.setAccessible(true);return field.get(instance);}
     private static JSONObject request(String base,String method,String path,String token,JSONObject body)throws Exception{HttpURLConnection c=(HttpURLConnection)new URL(base+path).openConnection();c.setRequestMethod(method);c.setConnectTimeout(8000);c.setReadTimeout(8000);if(token!=null)c.setRequestProperty("Authorization","Bearer "+token);try{if(body!=null){c.setDoOutput(true);c.setRequestProperty("Content-Type","application/json");try(java.io.OutputStream output=c.getOutputStream()){output.write(body.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));}}try(InputStream input=c.getInputStream()){return new JSONObject(new String(input.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));}}finally{c.disconnect();}}
