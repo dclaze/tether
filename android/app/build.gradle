@@ -1,14 +1,19 @@
 plugins { id 'com.android.application' }
 
+dependencies { implementation 'androidx.webkit:webkit:1.12.1' }
+
 android {
+    useLibrary 'android.test.runner'
+    useLibrary 'android.test.base'
     namespace 'chat.dclaze.tether.browser'
     compileSdk 36
     defaultConfig {
         applicationId 'chat.dclaze.tether.browser.jolt2'
         minSdk 26
         targetSdk 35
-        versionCode 6
-        versionName '0.6.0-jolt-sound-preview'
+        testInstrumentationRunner 'android.test.InstrumentationTestRunner'
+        versionCode 7
+        versionName '0.7.0-jolt-signal-preview'
         ndk { abiFilters 'arm64-v8a' }
     }
     signingConfigs {

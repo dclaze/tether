@@ -20,6 +20,7 @@ import android.os.IBinder;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.ResultReceiver;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.Gravity;
@@ -93,9 +94,11 @@ public final class JoltService extends Service implements SensorEventListener {
 
     @Override public int onStartCommand(Intent intent, int flags, int id) {
         if (intent != null && STOP.equals(intent.getAction())) { stopSelf(); return START_NOT_STICKY; }
-        if (intent != null && SIGNAL.equals(intent.getAction()) && jolt != null) {
-            jolt.react();
-            sound.play(JoltSound.Cue.ATTENTION, intent.getBooleanExtra("soundEnabled", false));
+        if (intent != null && SIGNAL.equals(intent.getAction())) {
+            boolean played = jolt != null && sound.play(JoltSound.Cue.ATTENTION, intent.getBooleanExtra("soundEnabled", false));
+            if (played) jolt.react();
+            ResultReceiver reply = intent.getParcelableExtra("signalReply");
+            if (reply != null) reply.send(played ? 1 : 0, null);
         }
         return START_STICKY;
     }

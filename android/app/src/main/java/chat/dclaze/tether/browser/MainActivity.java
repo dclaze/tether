@@ -1,6 +1,7 @@
 package chat.dclaze.tether.browser;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Color;
@@ -10,6 +11,9 @@ import android.view.Gravity;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.ResultReceiver;
 import android.provider.Settings;
 import android.view.KeyEvent;
 import android.view.View;
@@ -27,6 +31,11 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.Toast;
 import android.widget.TextView;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+import java.util.Collections;
+import java.util.UUID;
+import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
     private WebView web;
@@ -39,6 +48,8 @@ public final class MainActivity extends Activity {
     private LinearLayout soundControls;
     private JoltSound joltSound;
     private Button homeAction;
+    private boolean foreground;
+    private static final String RADIO_ORIGIN = "https://radio-club-study-2026.dclaze.chatgpt.site";
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -127,6 +138,7 @@ public final class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setSupportMultipleWindows(false);
+        installSignalBridge();
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 String scheme = request.getUrl().getScheme();
@@ -181,11 +193,12 @@ public final class MainActivity extends Activity {
         LinearLayout content = new LinearLayout(this); content.setOrientation(LinearLayout.VERTICAL); content.setGravity(Gravity.CENTER); content.setPadding(dp(24), dp(6), dp(24), dp(8));
         JoltView preview = new JoltView(this); preview.setContentDescription("Jolt preview");
         content.addView(preview, new LinearLayout.LayoutParams(dp(112), dp(112)));
-        TextView description = new TextView(this); description.setText("Let Jolt stay with you over other apps. Android will ask you to allow this in Settings; you can turn it off anytime.");
+        TextView description = new TextView(this); description.setText("Let Jolt stay with you over other apps. Android will ask you to allow this. If Android blocks this preview, open App settings and choose Allow restricted settings from its menu first.");
         description.setTextColor(Color.rgb(66, 39, 83)); description.setTextSize(16); description.setGravity(Gravity.CENTER); description.setPadding(0, dp(8), 0, 0); content.addView(description);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Let Jolt float")
             .setView(content)
             .setNegativeButton("Not now", null)
+            .setNeutralButton("App settings", (ignored, which) -> startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))))
             .setPositiveButton("Open permission", (ignored, which) -> {
                 awaitingOverlayPermission = true;
                 startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
@@ -194,12 +207,48 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onResume() {
         super.onResume();
+        foreground = true;
         if (joltButton != null) joltButton.setAwake(true);
         if (homeJolt != null) homeJolt.setAwake(hero.getVisibility() == View.VISIBLE);
         if (awaitingOverlayPermission && Settings.canDrawOverlays(this)) { awaitingOverlayPermission = false; startJolt(); }
     }
-    @Override protected void onPause() { if (joltButton != null) joltButton.setAwake(false); if (homeJolt != null) homeJolt.setAwake(false); super.onPause(); }
+    @Override protected void onPause() { foreground = false; if (joltButton != null) joltButton.setAwake(false); if (homeJolt != null) homeJolt.setAwake(false); super.onPause(); }
     private void startJolt() { startForegroundService(new Intent(this, JoltService.class)); }
+    private boolean joltRunning() {
+        ActivityManager manager = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+        for (ActivityManager.RunningServiceInfo info : manager.getRunningServices(Integer.MAX_VALUE))
+            if (JoltService.class.getName().equals(info.service.getClassName()) && getPackageName().equals(info.service.getPackageName())) return true;
+        return false;
+    }
+    private void installSignalBridge() {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return;
+        WebViewCompat.addWebMessageListener(web, "joltNative", Collections.singleton(RADIO_ORIGIN), (view, message, origin, mainFrame, reply) -> {
+            String id;
+            try {
+                JSONObject request = new JSONObject(message.getData());
+                id = request.getString("id");
+                if (!"signal".equals(request.getString("op")) || request.length() != 2 || !UUID.fromString(id).toString().equals(id)) return;
+            } catch (Exception invalid) { return; }
+            final String requestId = id;
+            java.util.function.Consumer<Boolean> respond = ok -> {
+                try { reply.postMessage(new JSONObject().put("id", requestId).put("ok", ok).toString()); } catch (Exception ignored) {}
+            };
+            if (!mainFrame || !RADIO_ORIGIN.equals(origin.toString()) || !foreground || !getPreferences(MODE_PRIVATE).getBoolean("joltSoundEnabled", true)) {
+                respond.accept(false); return;
+            }
+            if (Settings.canDrawOverlays(this) && joltRunning()) {
+                ResultReceiver receiver = new ResultReceiver(new Handler(Looper.getMainLooper())) {
+                    @Override protected void onReceiveResult(int resultCode, Bundle data) { respond.accept(resultCode == 1); }
+                };
+                try { startForegroundService(new Intent(this, JoltService.class).setAction(JoltService.SIGNAL).putExtra("soundEnabled", true).putExtra("signalReply", receiver)); }
+                catch (RuntimeException unavailable) { respond.accept(false); }
+            } else {
+                boolean played = joltSound.play(JoltSound.Cue.ATTENTION, true);
+                if (played) joltButton.react();
+                respond.accept(played);
+            }
+        });
+    }
     @Override public void onBackPressed() { if (web.canGoBack()) web.goBack(); else super.onBackPressed(); }
     @Override public void onSaveInstanceState(Bundle state) { super.onSaveInstanceState(state); web.saveState(state); }
     @Override public void onDestroy() { joltSound.close(); web.destroy(); super.onDestroy(); }
