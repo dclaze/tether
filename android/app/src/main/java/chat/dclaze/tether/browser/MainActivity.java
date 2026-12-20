@@ -52,11 +52,9 @@ public final class MainActivity extends Activity {
     private JoltView joltButton;
     private JoltView homeJolt;
     private LinearLayout hero;
-    private LinearLayout soundControls;
     private JoltSound joltSound;
-    private Button homeAction;
     private Button connectAgent;
-    private Button browseWeb;
+    private Button homeMenu;
     private TextView homeTitle;
     private boolean homeMode = true;
     private Button agentStatus;
@@ -66,7 +64,6 @@ public final class MainActivity extends Activity {
     private AgentRendezvous.Listener agentListener;
     private String agentState = "stopped";
     private long agentSessionEpoch;
-    private Button checkUpdates;
     private boolean foreground;
     private boolean joltActive;
     private final BroadcastReceiver joltState = new BroadcastReceiver() {
@@ -176,6 +173,14 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams shareSize = new LinearLayout.LayoutParams(dp(112), dp(40));
         shareSize.setMargins(dp(8), dp(3), 0, dp(3));
         sharingBar.addView(shareButton, shareSize);
+        homeMenu = new Button(this);
+        homeMenu.setText("More"); homeMenu.setAllCaps(false);
+        homeMenu.setTextColor(Color.rgb(66, 39, 83));
+        homeMenu.setBackground(rounded(Color.rgb(249, 241, 252), 18));
+        homeMenu.setOnClickListener(view -> showHomeMenu());
+        LinearLayout.LayoutParams menuSize = new LinearLayout.LayoutParams(dp(68), dp(40));
+        menuSize.setMargins(dp(8), dp(3), 0, dp(3));
+        sharingBar.addView(homeMenu, menuSize);
         root.addView(sharingBar);
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100); progress.setProgressTintList(ColorStateList.valueOf(Color.rgb(167, 104, 190))); progress.setVisibility(View.GONE);
@@ -188,51 +193,14 @@ public final class MainActivity extends Activity {
         homeTitle.setGravity(Gravity.CENTER);
         root.addView(homeTitle, new LinearLayout.LayoutParams(-1, dp(48)));
         hero = new LinearLayout(this); hero.setGravity(Gravity.CENTER);
-        homeJolt = new JoltView(this); homeJolt.setContentDescription("Show floating Jolt"); homeJolt.setOnClickListener(v -> requestJolt());
+        homeJolt = new JoltView(this); homeJolt.setContentDescription("Jolt settings"); homeJolt.setOnClickListener(v -> showJoltSettings());
         hero.addView(homeJolt, new LinearLayout.LayoutParams(dp(132), dp(132)));
         root.addView(hero, new LinearLayout.LayoutParams(-1, dp(132)));
-        soundControls = new LinearLayout(this); soundControls.setGravity(Gravity.CENTER);
-        Button soundToggle = new Button(this);
-        soundToggle.setText(getPreferences(MODE_PRIVATE).getBoolean("joltSoundEnabled", true) ? "Jolt sounds on" : "Jolt sounds off");
-        soundToggle.setAllCaps(false);
-        soundToggle.setOnClickListener(v -> {
-            boolean enabled = !getPreferences(MODE_PRIVATE).getBoolean("joltSoundEnabled", true);
-            getPreferences(MODE_PRIVATE).edit().putBoolean("joltSoundEnabled", enabled).apply();
-            soundToggle.setText(enabled ? "Jolt sounds on" : "Jolt sounds off");
-        });
-        Button soundPreview = new Button(this); soundPreview.setText("Try beep"); soundPreview.setAllCaps(false);
-        soundPreview.setOnClickListener(v -> {
-            homeJolt.react();
-            boolean enabled = getPreferences(MODE_PRIVATE).getBoolean("joltSoundEnabled", true);
-            if (enabled && Settings.canDrawOverlays(this)) {
-                startForegroundService(new Intent(this, JoltService.class).setAction(JoltService.SIGNAL).putExtra("soundEnabled", true));
-            } else if (!joltSound.play(JoltSound.Cue.ATTENTION, enabled)) {
-                Toast.makeText(this, "Sound is off, muted, or was just played", Toast.LENGTH_SHORT).show();
-            }
-        });
-        soundControls.addView(soundToggle); soundControls.addView(soundPreview); root.addView(soundControls);
         connectAgent = new Button(this); connectAgent.setText("Connect agent"); connectAgent.setTextSize(16); connectAgent.setAllCaps(false);
         connectAgent.setTextColor(Color.WHITE); connectAgent.setBackground(rounded(Color.rgb(91, 56, 111), 24));
         connectAgent.setOnClickListener(v -> showAgentMenu());
         LinearLayout.LayoutParams connectLayout = new LinearLayout.LayoutParams(dp(190), dp(48)); connectLayout.gravity = Gravity.CENTER_HORIZONTAL; connectLayout.setMargins(0, dp(4), 0, dp(4));
         root.addView(connectAgent, connectLayout);
-        homeAction = new Button(this); homeAction.setText("Make Jolt float"); homeAction.setTextSize(16); homeAction.setAllCaps(false);
-        homeAction.setTextColor(Color.rgb(82, 48, 97)); homeAction.setBackground(rounded(Color.rgb(222, 197, 235), 24)); homeAction.setOnClickListener(v -> requestJolt());
-        LinearLayout.LayoutParams homeActionLayout = new LinearLayout.LayoutParams(dp(190), dp(48)); homeActionLayout.gravity = Gravity.CENTER_HORIZONTAL; homeActionLayout.setMargins(0, dp(4), 0, dp(4));
-        root.addView(homeAction, homeActionLayout);
-        browseWeb = new Button(this);
-        browseWeb.setText("Browse web"); browseWeb.setAllCaps(false);
-        browseWeb.setTextSize(16); browseWeb.setTextColor(Color.rgb(82, 48, 97));
-        browseWeb.setBackground(rounded(Color.rgb(249, 241, 252), 24));
-        browseWeb.setOnClickListener(v -> openBrowser());
-        LinearLayout.LayoutParams browseLayout = new LinearLayout.LayoutParams(dp(190), dp(48));
-        browseLayout.gravity = Gravity.CENTER_HORIZONTAL;
-        browseLayout.setMargins(0, dp(4), 0, dp(4));
-        root.addView(browseWeb, browseLayout);
-        checkUpdates = new Button(this); checkUpdates.setText("Check for updates"); checkUpdates.setAllCaps(false);
-        checkUpdates.setOnClickListener(view -> TetherUpdates.check(this));
-        LinearLayout.LayoutParams updateLayout = new LinearLayout.LayoutParams(dp(190), dp(48)); updateLayout.gravity = Gravity.CENTER_HORIZONTAL;
-        root.addView(checkUpdates, updateLayout);
         web = new WebView(this);
         web.setBackgroundColor(Color.rgb(239, 224, 247));
         WebSettings settings = web.getSettings();
@@ -276,7 +244,9 @@ public final class MainActivity extends Activity {
         agentListener = new AgentRendezvous.Listener() {
             @Override public void onState(String state) {
                 agentState = state;
-                agentStatus.setText(state.endsWith(":session") ? "Agent full" : state.startsWith("connected:") ? "Agent on" : "Agent");
+                String label = state.endsWith(":session") ? "Agent full" : state.startsWith("connected:") ? "Agent on" : "Agent";
+                agentStatus.setText(label);
+                connectAgent.setText(("stopped".equals(state) || "failed".equals(state)) ? "Connect agent" : label);
                 if ("stopped".equals(state) || "failed".equals(state)) {
                     agentSessionEpoch++;
                     clearAgentMessage();
@@ -384,6 +354,42 @@ public final class MainActivity extends Activity {
             }).show();
     }
 
+    private void showHomeMenu() {
+        new AlertDialog.Builder(this).setTitle("Tether")
+            .setItems(new String[]{"Browse web", "Jolt settings", "Check for updates"}, (dialog, which) -> {
+                if (which == 0) openBrowser();
+                else if (which == 1) showJoltSettings();
+                else TetherUpdates.check(this);
+            }).show();
+    }
+
+    private void showJoltSettings() {
+        boolean soundEnabled = getPreferences(MODE_PRIVATE).getBoolean("joltSoundEnabled", true);
+        boolean backgroundEnabled = getPreferences(MODE_PRIVATE).getBoolean("agentBackgroundAttention", false);
+        String floatingAction = joltActive ? "Dismiss floating Jolt" : "Make Jolt float";
+        new AlertDialog.Builder(this).setTitle("Jolt settings")
+            .setItems(new String[]{
+                floatingAction,
+                soundEnabled ? "Jolt sounds on" : "Jolt sounds off",
+                "Try beep",
+                backgroundEnabled ? "Background Jolt attention on" : "Background Jolt attention off"
+            }, (dialog, which) -> {
+                if (which == 0) requestJolt();
+                else if (which == 1) {
+                    getPreferences(MODE_PRIVATE).edit().putBoolean("joltSoundEnabled", !soundEnabled).apply();
+                    showJoltSettings();
+                } else if (which == 2) {
+                    homeJolt.react();
+                    if (soundEnabled && Settings.canDrawOverlays(this)) {
+                        startForegroundService(new Intent(this, JoltService.class).setAction(JoltService.SIGNAL).putExtra("soundEnabled", true));
+                    } else if (!joltSound.play(JoltSound.Cue.ATTENTION, soundEnabled)) {
+                        Toast.makeText(this, "Sound is off, muted, or was just played", Toast.LENGTH_SHORT).show();
+                    }
+                    showJoltSettings();
+                } else agentJoltSettings();
+            }).setPositiveButton("Done", null).show();
+    }
+
     private void agentJoltSettings() {
         boolean enabled = getPreferences(MODE_PRIVATE).getBoolean("agentBackgroundAttention", false);
         new AlertDialog.Builder(this).setTitle("Background Jolt attention")
@@ -488,12 +494,10 @@ public final class MainActivity extends Activity {
         address.setVisibility(presentation || visible ? View.GONE : View.VISIBLE);
         browserToolbar.setGravity(presentation ? Gravity.END | Gravity.CENTER_VERTICAL : Gravity.CENTER_VERTICAL);
         homeTitle.setVisibility(visibility);
-        browseWeb.setVisibility(visibility);
+        homeMenu.setVisibility(visibility);
+        agentStatus.setVisibility(visible ? View.GONE : View.VISIBLE);
         hero.setVisibility(visibility);
         connectAgent.setVisibility(visibility);
-        checkUpdates.setVisibility(visibility);
-        homeAction.setVisibility(visible && !Settings.canDrawOverlays(this) ? View.VISIBLE : View.GONE);
-        soundControls.setVisibility(visibility);
         homeJolt.setAwake(visible);
     }
     private boolean sendGuestChoice(String participantId, String name, String option) {
@@ -627,12 +631,11 @@ public final class MainActivity extends Activity {
         }
     }
     @Override protected void onPause() { foreground = false; if (agent != null) agent.detach(this); if (sharing != null) sharing.stop(); if (directViewer != null) directViewer.onBackground(); if (joltButton != null) joltButton.setAwake(false); if (homeJolt != null) homeJolt.setAwake(false); super.onPause(); }
-    private void startJolt() { startForegroundService(new Intent(this, JoltService.class)); if (homeAction != null) homeAction.setVisibility(View.GONE); }
+    private void startJolt() { startForegroundService(new Intent(this, JoltService.class)); }
     private void setJoltActive(boolean active) {
         joltActive = active;
-        if (homeAction != null) homeAction.setText(active ? "Jolt is on" : "Make Jolt float");
         if (joltButton != null) joltButton.setContentDescription(active ? "Jolt is on; open controls" : "Show floating Jolt");
-        if (homeJolt != null) homeJolt.setContentDescription(active ? "Jolt is on; open controls" : "Show floating Jolt");
+        if (homeJolt != null) homeJolt.setContentDescription("Jolt settings");
     }
     private void refreshJoltState() {
         if (!Settings.canDrawOverlays(this) || !joltRunning()) { setJoltActive(false); return; }
