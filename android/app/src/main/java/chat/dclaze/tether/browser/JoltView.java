@@ -38,6 +38,7 @@ final class JoltView extends View {
     private long animateUntil = started + 2500;
     private boolean awake = true;
     private boolean motionAllowed;
+    private boolean floatingContrast;
     private Runnable visibilityChanged;
     private float tiltX, tiltY;
     private final Runnable tick = this::invalidate;
@@ -76,6 +77,7 @@ final class JoltView extends View {
         animateUntil = SystemClock.uptimeMillis() + 900;
         removeCallbacks(tick); post(tick);
     }
+    void setFloatingContrast(boolean enabled) { floatingContrast = enabled; invalidate(); }
     boolean acceptsMotion() { return motionAllowed; }
     void setVisibilityChanged(Runnable callback) { visibilityChanged = callback; }
     void refreshMotionPreference() {
@@ -114,7 +116,13 @@ final class JoltView extends View {
             body.quadTo(x, y, mx, my);
         }
         body.close();
-        paint.setStyle(Paint.Style.FILL);
+        if (floatingContrast) {
+            // One thin translucent rim helps the overlay separate from dark backgrounds.
+            paint.setShader(null); paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(.018f);
+            paint.setStrokeJoin(Paint.Join.ROUND); paint.setColor(Color.argb(185, 240, 218, 252));
+            canvas.drawPath(body, paint);
+        }
+        paint.setColor(Color.WHITE); paint.setStyle(Paint.Style.FILL);
         if (Build.VERSION.SDK_INT >= 33 && clayMaterial != null) {
             ProceduralMaterial.update(clayMaterial, elapsed / 1000f, energy);
             paint.setShader(clayMaterial);

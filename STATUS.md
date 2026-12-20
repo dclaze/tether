@@ -1,3 +1,11 @@
+# Jolt dark-background contrast and connection status — 2026-12-19
+
+Doug asked for slightly better contrast against dark backgrounds and asked whether this chat is attached to his browser, with a truthful visible indication of an assistant's connection/activity. Branch `android/jolt-dark-contrast` adds a single thin translucent lavender rim to the floating overlay only; it uses a native path stroke and no bitmap or continuous glow. Before/after dark-launcher captures were reviewed on an API 35 emulator, the Android build and four Rust tests passed, and the existing sound-bridge instrumentation test passed. The package and signing key are retained; version is 0.9.0.
+
+No active connection to Doug's browser has been confirmed. The Radio Club read-site-control tool returned unavailable/rejected, the prior approval expired, no pairing process was found, and no physical phone is attached by ADB. Existing pairing is scoped to the Radio Club page and does not establish control of arbitrary browser tabs or independently attest an exact harness. Doug was asked which page is open. A connection/activity indicator remains outstanding and must reflect verified live connection/action state, not a simulated or self-asserted Codex identity. Do not claim attachment from an emulator or an approval URL alone. Radio Club site integration remains with its existing owner.
+
+---
+
 # Pixel overlay recovery — preview 10, 2026-12-19
 
 [Update tether for Android](https://github.com/dclaze/tether/releases/download/android-preview-20261219-10/tether-browser-preview.apk). Preview version `0.8.0-jolt-recovery-preview` keeps package `chat.dclaze.tether.browser.jolt2`, preserves preview 9's sound and site bridge, and uses the same preview signing certificate. Tag `android-preview-20261219-10` was built by successful Actions run `50564850009` from `bf5a084ea12836baf81e653a8235701129f3c226`; anonymous download and CI artifact have SHA-256 `317715aa3960693d0f705c39b4de6b51ac65ff8b238373356e0b3c86493535c8`. The exact download installed over preview 9 on the API 35 emulator.

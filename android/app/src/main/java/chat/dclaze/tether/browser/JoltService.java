@@ -72,6 +72,7 @@ public final class JoltService extends Service implements SensorEventListener {
         sensors = (SensorManager)getSystemService(SENSOR_SERVICE);
         accelerometer = sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
         jolt = new JoltView(this);
+        jolt.setFloatingContrast(true);
         jolt.setVisibilityChanged(this::refreshAwake);
         int size = dp(96);
         layout = new WindowManager.LayoutParams(size, size, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
