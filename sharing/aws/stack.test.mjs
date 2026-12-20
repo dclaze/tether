@@ -26,7 +26,7 @@ test('CDK isolates signaling, limits throughput, schedules cleanup and scopes Gi
   ]) } });
   const policies = JSON.stringify(identity.findResources('AWS::IAM::Policy'));
   identity.resourceCountIs('AWS::ApiGatewayV2::Api', 1);
-  assert.match(policies, /TetherSignaling\/\*/);
+  assert.match(policies, /"Effect":"Deny","Resource":"\*"/);
   assert.doesNotMatch(policies, /cdk-hnb659fds|cdk-tethersig|AdministratorAccess/);
   template.resourceCountIs('AWS::IAM::Role', 0);
   template.resourceCountIs('AWS::IAM::Policy', 0);
