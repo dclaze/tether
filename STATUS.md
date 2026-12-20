@@ -1,3 +1,13 @@
+# Overlay restriction recovery — 2026-12-19, in progress
+
+Doug's Pixel screenshot shows tether 0.5.0's system "App was denied access" dialog for Display over other apps. The APK was distributed as a GitHub download; Android's compatibility rules identify local/downloaded installs and explicitly list overlay access as a restricted setting (https://source.android.com/docs/compatibility/15/android-15-cdd). The screenshot is consistent with this gate; the install source and Android version on Doug's phone have not been independently inspected. Google states the user must allow restricted settings from the app's App info menu (https://support.google.com/android/answer/12623953).
+
+The prior app requested overlay permission but offered no recovery when the user returned without it. Branch `android/restricted-settings-recovery` adds a user-controlled App info shortcut, explanatory recovery after an unsuccessful settings attempt, and returns to overlay settings after App info. It does not grant either Android confirmation. The integrated preview version is 0.8.0, package and persistent preview signing key unchanged for an in-place update.
+
+API 35 emulator test: set the restricted app-op to ignored and overlay to denied solely to reproduce the blocked state; Android then displayed the exact "App was denied access" dialog. Returning to the app showed its new help. On the emulator, the tester used the real Settings UI to choose Allow restricted settings, returned to the overlay list, selected tether, enabled the overlay, and saw the Jolt service and Jolt over the home screen. A separate Chrome intent-link test failed to open App info directly; no unverified shortcut is being offered. This is synthetic restriction setup and emulator evidence, not proof that Doug's physical Pixel is fixed. Next: publish and verify the signed APK update, then Doug must complete Android's confirmation on his phone.
+
+---
+
 # Jolt sound preview — 2026-12-19
 
 IN PROGRESS. This isolated branch adds a short local attention beep, a persistent mute control, and an internal non-exported Jolt service signal action. The Android debug APK builds; API 35 emulator interaction with synthetic overlay permission reached the service and created a notification audio track. The mute control persisted after app restart. Audible physical-device output and remote agent delivery are not verified. The Android app has no agent connection, so the internal action is not accessible to an assistant yet. Owner: Tether sound signals session; next: validate and deliver a preview build, then connect the existing internal action only through a consented agent transport that honors the mute preference. No microphone is used.
