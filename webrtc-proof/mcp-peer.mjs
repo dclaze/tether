@@ -1,8 +1,10 @@
 import { spawn } from 'node:child_process';
-import { readFile, unlink } from 'node:fs/promises';
+import { lstat, readFile, unlink } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
+import { readEnrollmentSeed } from './enrollment-key.mjs';
+import { verifyPairDirectory, revokeStoredPair } from './pair-store.mjs';
 
 const joinScript = fileURLToPath(new URL('./agent-join.mjs', import.meta.url));
 
@@ -18,6 +20,8 @@ export class AgentPeerBridge {
     this.events = [];
     this.lastRequest = 0;
     this.processing = Promise.resolve();
+    this.persistent = false;
+    this.revocation = null;
   }
 
   status() { return { state: this.state, path: this.path }; }
@@ -30,7 +34,28 @@ export class AgentPeerBridge {
     return this.status();
   }
 
-  async createLink({ stun } = {}) {
+  async createPersistentLink({ pairFile, stun } = {}) {
+    await verifyPairDirectory(pairFile);
+    try { await lstat(pairFile); throw new Error('Pairing credential already exists; resume it'); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (!process.env.TETHER_PAIR_ENROLLMENT_ID || !process.env.TETHER_PAIR_ENROLLMENT_KEY_FILE) throw new Error('Persistent pairing enrollment required');
+    await readEnrollmentSeed(process.env.TETHER_PAIR_ENROLLMENT_KEY_FILE);
+    return this.createLink({ stun, pairFile });
+  }
+
+  resumePersistent({ pairFile, stun } = {}) {
+    if (this.child) throw new Error('Already connecting or connected');
+    if (stun && !/^stun:[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/.test(stun)) throw new Error('Invalid STUN server');
+    this.launch([joinScript, '--resume-persistent', pairFile, ...(stun ? [`--stun=${stun}`] : [])], true);
+    return this.status();
+  }
+
+  revokePersistent({ pairFile }) {
+    if (this.child) throw new Error('Already connecting or connected');
+    return revokeStoredPair(pairFile);
+  }
+
+  async createLink({ stun, pairFile } = {}) {
     if (this.child) throw new Error('Already connecting or connected');
     if (stun && !/^stun:[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/.test(stun)) throw new Error('Invalid STUN server');
     return new Promise((resolve, reject) => {
@@ -38,12 +63,17 @@ export class AgentPeerBridge {
         if (this.child) this.fail(this.child);
       }, 45000);
       this.linkPending = { resolve, reject, timer };
-      try { this.launch([joinScript, '--create-link', ...(stun ? [`--stun=${stun}`] : [])]); }
+      try {
+        const mode = pairFile ? ['--create-persistent-link', pairFile] : ['--create-link'];
+        this.launch([joinScript, ...mode, ...(stun ? [`--stun=${stun}`] : [])], Boolean(pairFile));
+      }
       catch (error) { clearTimeout(timer); this.linkPending = null; reject(error); }
     });
   }
 
-  launch(args) {
+  launch(args, persistent = false) {
+    this.persistent = persistent;
+    this.revocation = null;
     const child = this.start(process.execPath, args, { stdio: ['pipe', 'pipe', 'ignore'], env: process.env });
     this.child = child;
     this.state = 'joining';
@@ -54,13 +84,14 @@ export class AgentPeerBridge {
       this.processing = this.processing.then(() => this.receive(line, child)).catch(() => this.fail(child));
     });
     child.on('error', () => this.fail(child));
-    child.on('close', () => { lines.close(); this.fail(child); });
+    child.on('close', () => { lines.close(); void this.processing.finally(() => this.fail(child)); });
     child.stdin.on('error', () => this.fail(child));
   }
 
   async receive(line, child) {
     if (this.child !== child || line.length > 4096) return;
     const event = JSON.parse(line);
+    if (event.type === 'revocation' && this.persistent) { this.revocation = event.confirmed === true; return; }
     if (this.state === 'closing' && event.type !== 'closed' && event.type !== 'failed') return;
     if (event.type === 'invitation' && this.linkPending) {
       const url = new URL(event.link);
@@ -70,6 +101,11 @@ export class AgentPeerBridge {
       clearTimeout(pending.timer);
       this.state = 'awaiting-owner-approval';
       pending.resolve({ state: this.state, link: event.link, expiresAt: event.expiresAt });
+    } else if (event.type === 'reconnecting' && this.persistent) {
+      this.state = 'reconnecting'; this.path = null;
+      this.rejectPending('Connection ended; action outcome may be unknown');
+    } else if (event.type === 'action-error' && this.persistent) {
+      this.rejectPending('Connection ended; action outcome may be unknown');
     } else if (event.type === 'joining' || event.type === 'awaiting-owner-approval' || event.type === 'answer-sent') {
       if (this.state !== 'connected') this.state = event.type;
     } else if (event.type === 'open') {
@@ -107,12 +143,15 @@ export class AgentPeerBridge {
       this.linkPending.reject(new Error('Connection ended before an invitation was created'));
       this.linkPending = null;
     }
-    if (this.pending) {
-      clearTimeout(this.pending.timer);
-      this.pending.reject(new Error('Connection ended; action outcome may be unknown'));
-      this.pending = null;
-    }
+    this.rejectPending('Connection ended; action outcome may be unknown');
     if (child.exitCode === null) child.kill();
+  }
+
+  rejectPending(message) {
+    if (!this.pending) return;
+    clearTimeout(this.pending.timer);
+    this.pending.reject(new Error(message));
+    this.pending = null;
   }
 
   async request(type, fields = {}) {
@@ -137,20 +176,21 @@ export class AgentPeerBridge {
 
   takeEvents() { return this.events.splice(0); }
 
-  async close() {
+  async close({ revoke = false } = {}) {
     const child = this.child;
     if (!child) return;
     this.state = 'closing';
-    if (this.pending) {
-      clearTimeout(this.pending.timer);
-      this.pending.reject(new Error('Connection ended; action outcome may be unknown'));
-      this.pending = null;
+    this.rejectPending('Connection ended; action outcome may be unknown');
+    const persistentRevoke = this.persistent && revoke;
+    child.stdin.write(JSON.stringify({ type: persistentRevoke ? 'revoke' : 'stop' }) + '\n');
+    if (child.exitCode === null) {
+      await new Promise(resolve => {
+        const timeout = setTimeout(() => { child.kill('SIGKILL'); this.fail(child); resolve(); }, persistentRevoke ? 20000 : 5000);
+        child.once('close', () => { clearTimeout(timeout); resolve(); });
+      });
     }
-    child.stdin.write('{"type":"stop"}\n');
-    if (child.exitCode !== null) return;
-    await new Promise(resolve => {
-      const timeout = setTimeout(() => { child.kill('SIGKILL'); this.fail(child); resolve(); }, 5000);
-      child.once('close', () => { clearTimeout(timeout); resolve(); });
-    });
+    // Wait for the last stdout event to be parsed before interpreting revocation.
+    await this.processing;
+    if (persistentRevoke && this.revocation !== true) throw new Error('Persistent revocation could not be confirmed; retry with the stored credential');
   }
 }

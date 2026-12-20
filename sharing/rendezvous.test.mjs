@@ -6,18 +6,23 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import worker, { createRendezvous } from './rendezvous.mjs';
 import { createSignalKey, sealSignal, openSignal } from './rendezvous-crypto.mjs';
+import { sealPairOffer, openPairOffer, makePairEnrollmentProof, derivePairEnrollmentPublicKey } from '../webrtc-proof/pair-crypto.mjs';
 
-function fixture() {
+const enrollmentId = '0-test-machine';
+const enrollmentKey = createSignalKey();
+
+function fixture(start = 1_800_000_000_000, maxRooms = 2, configured = true) {
   const db = new DatabaseSync(':memory:');
   db.exec(readFileSync(new URL('rendezvous-schema.sql', import.meta.url), 'utf8'));
+  if (configured) db.prepare('INSERT INTO rendezvous_enrollments (slot, id, public_key) VALUES (?, ?, ?)').run(0, enrollmentId, derivePairEnrollmentPublicKey(enrollmentKey));
   const binding = { prepare(sql) {
     const statement = db.prepare(sql);
     return { first: async () => statement.get(), bind: (...values) => ({ first: async () => statement.get(...values),
       run: async () => ({ meta: { changes: Number(statement.run(...values).changes) } }) }) };
   } };
-  let now = 1_800_000_000_000;
+  let now = start;
   db.prepare('INSERT INTO rendezvous_maintenance (id, completed_at) VALUES (?, ?)').run('cleanup', now);
-  const handle = createRendezvous({ db: binding, rateKey: 'r'.repeat(43), clock: () => now, maxRooms: 2 });
+  const handle = createRendezvous({ db: binding, rateKey: 'r'.repeat(43), clock: () => now, maxRooms });
   const send = async (path, method = 'GET', token, data, ip = '203.0.113.1') => {
     const result = await handle(new Request('https://signal.test' + path, { method, headers: {
       'CF-Connecting-IP': ip, ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -141,4 +146,87 @@ test('scheduled cleanup physically deletes expired rooms and rate buckets only',
   assert.deepEqual(db.prepare('SELECT id FROM rendezvous_rooms').all().map(row => row.id), ['active']);
   assert.deepEqual(db.prepare('SELECT bucket FROM rendezvous_rates').all().map(row => row.bucket), ['active']);
   assert.ok(db.prepare("SELECT completed_at FROM rendezvous_maintenance WHERE id = 'cleanup'").get().completed_at >= now);
+});
+
+test('persistent owner approval survives room expiry and handler restart, binds new offers and revokes both roles', async t => {
+  const start = Date.now() - 120_001;
+  const f = fixture(start);
+  t.after(() => f.db.close());
+  const room = (await f.send('/v1/rooms', 'POST', null, {})).body;
+  const { peerToken } = (await f.send(`/v1/rooms/${room.id}/join`, 'POST', room.inviteToken, {})).body;
+  const enrollmentBody = { roomId: room.id, enrollmentId, proof: await makePairEnrollmentProof(enrollmentKey, enrollmentId, room.id, peerToken) };
+  assert.equal((await f.send('/v1/pairs', 'POST', room.hostToken, enrollmentBody, '203.0.113.5')).status, 403);
+  const invalidProof = await makePairEnrollmentProof(createSignalKey(), enrollmentId, room.id, peerToken);
+  assert.equal((await f.send('/v1/pairs', 'POST', peerToken, { ...enrollmentBody, proof: invalidProof }, '203.0.113.5')).status, 403);
+  const created = await f.send('/v1/pairs', 'POST', peerToken, enrollmentBody);
+  assert.equal(created.status, 201);
+  assert.equal((await f.send('/v1/pairs', 'POST', peerToken, enrollmentBody, '203.0.113.5')).status, 409);
+  const { pairId, phoneToken, machineToken } = created.body;
+  const path = `/v1/pairs/${pairId}`;
+  assert.equal((await f.send(path + '/state')).status, 401);
+  assert.equal((await f.send(path + '/state', 'GET', peerToken)).status, 403);
+  assert.deepEqual((await f.send(path + '/state', 'GET', machineToken)).body, { approved: false, offer: null });
+  assert.equal((await f.send(path + '/approve', 'POST', machineToken, {})).status, 403);
+  assert.equal((await f.send(path + '/offer', 'POST', machineToken, {})).status, 403);
+  assert.equal((await f.send(path + '/approve', 'POST', phoneToken, {})).status, 200);
+
+  const initial = f.db.prepare('SELECT * FROM rendezvous_pairs').get();
+  assert.equal(initial.expires_at, null);
+  assert.ok(!initial.state.includes(phoneToken) && !initial.state.includes(machineToken));
+  f.advance(120_001);
+  f.db.prepare('UPDATE rendezvous_maintenance SET completed_at = ? WHERE id = ?').run(start + 120_001, 'cleanup');
+  assert.equal((await f.send(`/v1/rooms/${room.id}/state`, 'GET', room.hostToken)).status, 404);
+  const next = (await f.send('/v1/rooms', 'POST', null, {})).body;
+  await f.send(`/v1/rooms/${next.id}/join`, 'POST', next.inviteToken, {});
+  const pairKey = createSignalKey();
+  const payload = { role: 'agent-host', origin: 'https://signal.test', id: next.id, expiresAt: next.expiresAt, hostToken: next.hostToken, key: createSignalKey() };
+  const offer = await sealPairOffer(pairKey, pairId, payload);
+  assert.deepEqual(await openPairOffer(pairKey, pairId, offer), payload);
+  await assert.rejects(openPairOffer(pairKey, createSignalKey().slice(0, 22), offer));
+  await assert.rejects(openPairOffer(pairKey, pairId, { ...offer, expiresAt: offer.expiresAt + 1 }));
+  assert.equal((await f.send(path + '/offer', 'POST', phoneToken, offer)).status, 403);
+  assert.equal((await f.send(path + '/offer', 'POST', machineToken, offer)).status, 200);
+  assert.deepEqual((await f.send(path + '/state', 'GET', phoneToken)).body, { approved: true, offer });
+  const stored = f.db.prepare('SELECT * FROM rendezvous_pairs').get();
+  for (const secret of [pairKey, next.hostToken, payload.key]) assert.ok(!stored.state.includes(secret));
+  // Reconstruct the handler to simulate a service restart, preserving only the database.
+  const restarted = createRendezvous({ db: { prepare(sql) {
+    const statement = f.db.prepare(sql);
+    return { bind: (...values) => ({ first: async () => statement.get(...values),
+      run: async () => ({ meta: { changes: Number(statement.run(...values).changes) } }) }) };
+  } }, rateKey: 'r'.repeat(43), clock: () => start + 120_001 });
+  const response = await restarted(new Request('https://signal.test' + path + '/state', { headers: { 'CF-Connecting-IP': '203.0.113.2', Authorization: `Bearer ${phoneToken}` } }));
+  assert.deepEqual(await response.json(), { approved: true, offer });
+  f.advance(120_001);
+  assert.deepEqual((await f.send(path + '/state', 'GET', machineToken)).body, { approved: true, offer: null });
+  assert.equal((await f.send(path, 'DELETE', phoneToken)).status, 200);
+  assert.equal((await f.send(path + '/state', 'GET', machineToken)).status, 404);
+  assert.equal((await f.send(path + '/approve', 'POST', phoneToken, {})).status, 404);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS count FROM rendezvous_pairs').get().count, 0);
+});
+
+test('persistent enrollment is disabled by default and designated machine capacity is four durable slots', async t => {
+  const disabled = fixture(Date.now(), 8, false);
+  const f = fixture(Date.now(), 8);
+  t.after(() => { f.db.close(); disabled.db.close(); });
+  async function newPair(fixture, ip) {
+    const room = (await fixture.send('/v1/rooms', 'POST', null, {}, ip)).body;
+    const { peerToken } = (await fixture.send(`/v1/rooms/${room.id}/join`, 'POST', room.inviteToken, {}, ip)).body;
+    const proof = await makePairEnrollmentProof(enrollmentKey, enrollmentId, room.id, peerToken);
+    return fixture.send('/v1/pairs', 'POST', peerToken, { roomId: room.id, enrollmentId, proof }, ip);
+  }
+  assert.equal((await newPair(disabled, '203.0.113.10')).status, 403);
+  assert.equal((await disabled.send('/v1/rooms', 'POST', null, {})).status, 201);
+  const approved = [];
+  for (let index = 0; index < 4; index++) {
+    const result = await newPair(f, `203.0.113.${10 + index}`);
+    assert.equal(result.status, 201);
+    const { pairId, phoneToken } = result.body;
+    assert.match(pairId[0], /^[A-D]$/);
+    approved.push(result.body);
+    assert.equal((await f.send(`/v1/pairs/${pairId}/approve`, 'POST', phoneToken, {})).status, 200);
+  }
+  assert.equal((await newPair(f, '203.0.113.20')).status, 503);
+  await f.send(`/v1/pairs/${approved[0].pairId}`, 'DELETE', approved[0].phoneToken);
+  assert.equal((await newPair(f, '203.0.113.21')).status, 201);
 });

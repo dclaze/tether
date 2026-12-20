@@ -75,3 +75,61 @@ test('API Gateway adapter trusts gateway source and runs scheduled cleanup', { s
   assert.ok(items.some(item => item.pk.S.startsWith('room#')));
   assert.equal((await handler({ ...event, requestContext: { domainName: 'api.example.test', http: { method: 'POST' } } })).statusCode, 400);
 });
+
+test('DynamoDB Local persists only authorized pair grants and revokes them atomically', { skip: !endpoint, timeout: 30_000 }, async t => {
+  const address = new URL(endpoint);
+  if (address.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(address.hostname)) throw new Error('Local DynamoDB endpoint required');
+  const client = new dynamo.DynamoDBClient({ endpoint, region: 'us-east-1', credentials: { accessKeyId: 'local', secretAccessKey: 'local' } });
+  const table = `tether-test-${crypto.randomUUID()}`;
+  await client.send(new dynamo.CreateTableCommand({ TableName: table, BillingMode: 'PAY_PER_REQUEST',
+    AttributeDefinitions: [{ AttributeName: 'pk', AttributeType: 'S' }], KeySchema: [{ AttributeName: 'pk', KeyType: 'HASH' }] }));
+  t.after(async () => { await client.send(new dynamo.DeleteTableCommand({ TableName: table })); client.destroy(); });
+  let now = Date.now() - 120_001;
+  const DB = createDynamoD1({ client, commands: dynamo, table, clock: () => now });
+  await DB.prepare("INSERT INTO rendezvous_maintenance (id, completed_at) VALUES ('cleanup', ?)").bind(now).run();
+  const enrollmentId = '1-synthetic-machine';
+  const enrollmentKey = createSignalKey();
+  const { makePairEnrollmentProof, derivePairEnrollmentPublicKey, sealPairOffer } = await import('../../webrtc-proof/pair-crypto.mjs');
+  const { enrollMachine, removeEnrollment } = await import('./enrollment-admin.mjs');
+  const manifest = { enrollmentId, publicKey: derivePairEnrollmentPublicKey(enrollmentKey) };
+  await enrollMachine(client, table, manifest);
+  await assert.rejects(enrollMachine(client, table, { ...manifest, enrollmentId: '1-other-machine' }));
+  await assert.rejects(enrollMachine(client, table, { ...manifest, privateKey: enrollmentKey }));
+  const handle = createRendezvous({ db: DB, rateKey: 'r'.repeat(43), clock: () => now });
+  const send = async (path, method = 'GET', token, body, ip = '203.0.113.3') => {
+    const response = await handle(new Request(`https://signal.test${path}`, { method, headers: { 'CF-Connecting-IP': ip,
+      ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}) }));
+    return { status: response.status, body: await response.json() };
+  };
+  const room = (await send('/v1/rooms', 'POST', null, {})).body;
+  const { peerToken } = (await send(`/v1/rooms/${room.id}/join`, 'POST', room.inviteToken, {})).body;
+  const body = { roomId: room.id, enrollmentId, proof: await makePairEnrollmentProof(enrollmentKey, enrollmentId, room.id, peerToken) };
+  const creates = await Promise.all([send('/v1/pairs', 'POST', peerToken, body), send('/v1/pairs', 'POST', peerToken, body)]);
+  assert.deepEqual(creates.map(value => value.status).sort(), [201, 409]);
+  const { pairId, phoneToken, machineToken } = creates.find(value => value.status === 201).body;
+  assert.match(pairId[0], /^[E-H]$/);
+  const pair = `/v1/pairs/${pairId}`;
+  assert.equal((await send(pair + '/approve', 'POST', machineToken, {})).status, 403);
+  assert.equal((await send(pair + '/approve', 'POST', phoneToken, {})).status, 200);
+  const readPair = async () => (await client.send(new dynamo.GetItemCommand({ TableName: table,
+    Key: { pk: { S: `pair#${pairId[0]}` } }, ConsistentRead: true }))).Item;
+  const persisted = await readPair();
+  assert.equal(persisted.ttl, undefined);
+  assert.equal(persisted.expires_at, undefined);
+  now += 120_001;
+  await DB.prepare('DELETE FROM rendezvous_pairs WHERE expires_at <= ?').bind(now).run();
+  assert.ok(await readPair());
+  await DB.prepare("INSERT INTO rendezvous_maintenance (id, completed_at) VALUES ('cleanup', ?)").bind(now).run();
+  const next = (await send('/v1/rooms', 'POST', null, {})).body;
+  await send(`/v1/rooms/${next.id}/join`, 'POST', next.inviteToken, {});
+  const envelope = await sealPairOffer(createSignalKey(), pairId, { role: 'agent-host', origin: 'https://signal.test',
+    id: next.id, expiresAt: next.expiresAt, hostToken: next.hostToken, key: createSignalKey() });
+  assert.equal((await send(pair + '/offer', 'POST', machineToken, envelope)).status, 200);
+  assert.deepEqual((await send(pair + '/state', 'GET', phoneToken)).body, { approved: true, offer: envelope });
+  assert.equal((await send(pair, 'DELETE', phoneToken)).status, 200);
+  assert.equal((await readPair()), undefined);
+  assert.equal((await send(pair + '/state', 'GET', machineToken)).status, 404);
+  await removeEnrollment(client, table, enrollmentId);
+  assert.equal((await send('/v1/pairs', 'POST', peerToken, body, '203.0.113.4')).status, 403);
+});

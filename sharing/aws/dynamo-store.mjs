@@ -78,6 +78,40 @@ export function createDynamoD1({ client, commands, table, clock = Date.now }) {
     } catch (error) { if (conditional(error)) return 0; throw error; }
   }
 
+  async function createPair(slot, id, expires, state, now) {
+    try {
+      await send('PutItemCommand', { Item: { pk: attr(`pair#${slot}`), id: attr(id), version: num(0),
+        expires_at: num(expires), state: attr(state), ttl: ttl(expires) },
+      ConditionExpression: 'attribute_not_exists(pk) OR expires_at <= :now',
+      ExpressionAttributeValues: { ':now': num(now) } });
+      return 1;
+    } catch (error) { if (conditional(error)) return 0; throw error; }
+  }
+
+  async function updatePair(state, expires, slot, id, version, now) {
+    try {
+      await send('UpdateItemCommand', { Key: { pk: attr(`pair#${slot}`) },
+        UpdateExpression: 'SET #state = :state, #version = :next' +
+          (expires === null ? ' REMOVE expires_at, #ttl' : ', expires_at = :expires, #ttl = :ttl'),
+        ConditionExpression: 'id = :id AND #version = :version AND (attribute_not_exists(expires_at) OR expires_at > :now)',
+        ExpressionAttributeNames: { '#state': 'state', '#version': 'version', '#ttl': 'ttl' },
+        ExpressionAttributeValues: { ':state': attr(state), ':next': num(version + 1), ':id': attr(id),
+          ':version': num(version), ':now': num(now),
+          ...(expires === null ? {} : { ':expires': num(expires), ':ttl': ttl(expires) }) } });
+      return 1;
+    } catch (error) { if (conditional(error)) return 0; throw error; }
+  }
+
+  async function deletePair(slot, id, version) {
+    try {
+      await send('DeleteItemCommand', { Key: { pk: attr(`pair#${slot}`) },
+        ConditionExpression: 'id = :id AND #version = :version',
+        ExpressionAttributeNames: { '#version': 'version' },
+        ExpressionAttributeValues: { ':id': attr(id), ':version': num(version) } });
+      return 1;
+    } catch (error) { if (conditional(error)) return 0; throw error; }
+  }
+
   async function cleanup(prefixes, now) {
     let next;
     do {
@@ -105,6 +139,15 @@ export function createDynamoD1({ client, commands, table, clock = Date.now }) {
           return item ? { completed_at: number(item.completed_at) } : null;
         }
         if (query.startsWith('INSERT INTO rendezvous_rates')) return rate(values[0], values[1], values[3]);
+        if (query.startsWith('SELECT id, public_key FROM rendezvous_enrollments')) {
+          const item = await get(`enrollment#${values[0]}`);
+          return item ? { id: string(item.id), public_key: string(item.public_key) } : null;
+        }
+        if (query.startsWith('SELECT version, expires_at, state FROM rendezvous_pairs')) {
+          const item = await get(`pair#${values[0]}`);
+          if (!item || string(item.id) !== values[1]) return null;
+          return { version: number(item.version), expires_at: item.expires_at ? number(item.expires_at) : null, state: string(item.state) };
+        }
         if (query.startsWith('SELECT version, expires_at, state FROM rendezvous_rooms')) {
           const item = await locate(values[0]);
           return item ? { version: number(item.version), expires_at: number(item.expires_at), state: string(item.state) } : null;
@@ -116,6 +159,10 @@ export function createDynamoD1({ client, commands, table, clock = Date.now }) {
         if (query.startsWith('INSERT INTO rendezvous_rooms')) changes = await createRoom(...values);
         else if (query.startsWith('UPDATE rendezvous_rooms')) changes = await updateRoom(...values);
         else if (query.startsWith('DELETE FROM rendezvous_rooms WHERE id =')) changes = await deleteRoom(...values);
+        else if (query.startsWith('INSERT INTO rendezvous_pairs')) changes = await createPair(...values);
+        else if (query.startsWith('UPDATE rendezvous_pairs')) changes = await updatePair(...values);
+        else if (query.startsWith('DELETE FROM rendezvous_pairs WHERE slot =')) changes = await deletePair(...values);
+        else if (query.startsWith('DELETE FROM rendezvous_pairs WHERE expires_at')) changes = await cleanup(['pair#'], values[0]);
         else if (query.startsWith('DELETE FROM rendezvous_rooms WHERE expires_at')) changes = await cleanup(['room#', 'route#'], values[0]);
         else if (query.startsWith('DELETE FROM rendezvous_rates WHERE expires_at')) changes = await cleanup(['rate#'], values[0]);
         else if (query.startsWith('INSERT INTO rendezvous_maintenance')) {
