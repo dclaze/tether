@@ -1,0 +1,144 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { Readable } from 'node:stream';
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
+import worker, { createRendezvous } from './rendezvous.mjs';
+import { createSignalKey, sealSignal, openSignal } from './rendezvous-crypto.mjs';
+
+function fixture() {
+  const db = new DatabaseSync(':memory:');
+  db.exec(readFileSync(new URL('rendezvous-schema.sql', import.meta.url), 'utf8'));
+  const binding = { prepare(sql) {
+    const statement = db.prepare(sql);
+    return { first: async () => statement.get(), bind: (...values) => ({ first: async () => statement.get(...values),
+      run: async () => ({ meta: { changes: Number(statement.run(...values).changes) } }) }) };
+  } };
+  let now = 1_800_000_000_000;
+  db.prepare('INSERT INTO rendezvous_maintenance (id, completed_at) VALUES (?, ?)').run('cleanup', now);
+  const handle = createRendezvous({ db: binding, rateKey: 'r'.repeat(43), clock: () => now, maxRooms: 2 });
+  const send = async (path, method = 'GET', token, data, ip = '203.0.113.1') => {
+    const result = await handle(new Request('https://signal.test' + path, { method, headers: {
+      'CF-Connecting-IP': ip, ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(data !== undefined ? { 'Content-Type': 'application/json' } : {})
+    }, ...(data !== undefined ? { body: JSON.stringify(data) } : {}) }));
+    return { status: result.status, body: await result.json() };
+  };
+  return { db, send, handle, advance: millis => { now += millis; } };
+}
+
+test('one-use join, explicit approval and encrypted peer negotiation', async t => {
+  const f = fixture();
+  t.after(() => f.db.close());
+  const created = await f.send('/v1/rooms', 'POST', null, {});
+  assert.equal(created.status, 201);
+  const { id, hostToken, inviteToken, expiresAt } = created.body;
+  const path = `/v1/rooms/${id}`;
+  const joined = await Promise.all([f.send(path + '/join', 'POST', inviteToken, {}), f.send(path + '/join', 'POST', inviteToken, {})]);
+  assert.deepEqual(joined.map(entry => entry.status).sort(), [201, 403]);
+  const peerToken = joined.find(entry => entry.status === 201).body.peerToken;
+  const secret = createSignalKey();
+  const envelope = { version: 1, type: 'offer', session: id, expires: expiresAt, sdp: 'synthetic SDP with private candidate' };
+  const offer = await sealSignal(secret, envelope);
+  assert.equal((await f.send(path + '/messages', 'POST', hostToken, offer)).status, 403);
+  assert.equal((await f.send(path + '/approve', 'POST', peerToken, {})).status, 403);
+  assert.equal((await f.send(path + '/state', 'GET', peerToken)).body.approved, false);
+  assert.equal((await f.send(path + '/approve', 'POST', hostToken, {})).status, 200);
+  assert.equal((await f.send(path + '/messages', 'POST', hostToken, offer)).status, 201);
+  const state = await f.send(path + '/state?after=0', 'GET', peerToken);
+  assert.equal(state.body.messages.length, 1);
+  assert.deepEqual(await openSignal(secret, { session: id, expires: expiresAt, ...state.body.messages[0] }), envelope);
+  assert.ok(!JSON.stringify(f.db.prepare('SELECT * FROM rendezvous_rooms').all()).includes('synthetic SDP'));
+  assert.ok(!JSON.stringify(f.db.prepare('SELECT * FROM rendezvous_rooms').all()).includes(secret));
+  const tampered = { session: id, expires: expiresAt + 1, ...state.body.messages[0] };
+  await assert.rejects(openSignal(secret, tampered));
+  const ciphertext = state.body.messages[0].ciphertext;
+  const altered = { session: id, expires: expiresAt, ...state.body.messages[0], ciphertext: (ciphertext[0] === 'A' ? 'B' : 'A') + ciphertext.slice(1) };
+  await assert.rejects(openSignal(secret, altered));
+  assert.equal((await f.send(path + '/messages', 'POST', hostToken, offer)).status, 409);
+  const answer = await sealSignal(secret, { version: 1, type: 'answer', session: id, expires: expiresAt, sdp: 'synthetic answer' });
+  assert.equal((await f.send(path + '/messages', 'POST', peerToken, answer)).status, 201);
+  const hostState = await f.send(path + '/state?after=0', 'GET', hostToken);
+  assert.equal((await openSignal(secret, { session: id, expires: expiresAt, ...hostState.body.messages[0] })).sdp, 'synthetic answer');
+  for (let attempt = 0; attempt < 3; attempt++) assert.equal((await f.send(path + '/state?after=0', 'GET', peerToken)).status, 200);
+  assert.equal((await f.send(path + '/state?after=0', 'GET', peerToken)).status, 429);
+  assert.deepEqual((await f.send(path + '/state?after=1', 'GET', peerToken)).body.messages, []);
+  assert.equal((await f.send(path, 'DELETE', peerToken)).status, 403);
+  assert.equal((await f.send(path, 'DELETE', hostToken)).status, 200);
+  assert.equal((await f.send(path + '/state', 'GET', peerToken)).status, 404);
+});
+
+test('expiry, room capacity, request validation and per-IP rate limiting', async t => {
+  const f = fixture();
+  t.after(() => f.db.close());
+  const one = await f.send('/v1/rooms', 'POST', null, {});
+  const two = await f.send('/v1/rooms', 'POST', null, {});
+  assert.equal(one.status, 201);
+  assert.equal(two.status, 201);
+  assert.equal((await f.send('/v1/rooms', 'POST', null, {})).status, 503);
+  assert.equal((await f.send(`/v1/rooms/${one.body.id}/join`, 'POST', 'x'.repeat(43), {})).status, 403);
+  const rates = await Promise.all(Array.from({ length: 8 }, () => f.send('/v1/rooms', 'POST', null, {}, '203.0.113.9')));
+  assert.ok(rates.some(entry => entry.status === 429));
+  f.advance(120_001);
+  assert.equal((await f.send(`/v1/rooms/${one.body.id}/state`, 'GET', one.body.hostToken)).status, 404);
+  assert.equal((await f.send('/v1/rooms', 'POST', null, {})).status, 503);
+  f.db.prepare('UPDATE rendezvous_maintenance SET completed_at = ? WHERE id = ?').run(1_800_000_120_001, 'cleanup');
+  assert.equal((await f.send('/v1/rooms', 'POST', null, {})).status, 201);
+});
+
+test('HTTP signaling refuses unauthenticated traffic and never returns plaintext SDP', async t => {
+  const f = fixture();
+  t.after(() => f.db.close());
+  const server = createServer(async (incoming, outgoing) => {
+    const body = ['GET', 'HEAD'].includes(incoming.method) ? undefined : Readable.toWeb(incoming);
+    const request = new Request(`http://127.0.0.1:${server.address().port}${incoming.url}`, {
+      method: incoming.method, headers: incoming.headers, body, duplex: 'half'
+    });
+    const result = await f.handle(request);
+    outgoing.writeHead(result.status, Object.fromEntries(result.headers));
+    outgoing.end(Buffer.from(await result.arrayBuffer()));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const send = async (path, method, token, data) => {
+    const response = await fetch(origin + path, { method, headers: { 'CF-Connecting-IP': '203.0.113.2',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(data ? { 'Content-Type': 'application/json' } : {}) },
+    ...(data ? { body: JSON.stringify(data) } : {}) });
+    return { status: response.status, body: await response.json() };
+  };
+  const room = (await send('/v1/rooms', 'POST', null, {})).body;
+  const base = `/v1/rooms/${room.id}`;
+  assert.equal((await send(base + '/state', 'GET')).status, 401);
+  const peer = (await send(base + '/join', 'POST', room.inviteToken, {})).body;
+  assert.equal((await send(base + '/approve', 'POST', room.hostToken, {})).status, 200);
+  const secret = createSignalKey();
+  const envelope = { version: 1, type: 'offer', session: room.id, expires: room.expiresAt, sdp: 'private synthetic SDP' };
+  assert.equal((await send(base + '/messages', 'POST', room.hostToken, await sealSignal(secret, envelope))).status, 201);
+  const state = await send(base + '/state?after=0', 'GET', peer.peerToken);
+  assert.ok(!JSON.stringify(state).includes(envelope.sdp));
+  assert.deepEqual(await openSignal(secret, { session: room.id, expires: room.expiresAt, ...state.body.messages[0] }), envelope);
+  assert.equal((await send(base, 'DELETE', room.hostToken)).status, 200);
+});
+
+test('scheduled cleanup physically deletes expired rooms and rate buckets only', async t => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(readFileSync(new URL('rendezvous-schema.sql', import.meta.url), 'utf8'));
+  t.after(() => db.close());
+  const now = Date.now();
+  const addRoom = db.prepare('INSERT INTO rendezvous_rooms (id, version, expires_at, state) VALUES (?, 0, ?, ?)');
+  addRoom.run('expired', now - 1000, '{}');
+  addRoom.run('active', now + 60_000, '{}');
+  const addRate = db.prepare('INSERT INTO rendezvous_rates (bucket, expires_at, count) VALUES (?, ?, 1)');
+  addRate.run('expired', now - 1000);
+  addRate.run('active', now + 60_000);
+  const DB = { prepare(sql) {
+    const statement = db.prepare(sql);
+    return { bind: (...values) => ({ run: async () => ({ meta: { changes: Number(statement.run(...values).changes) } }) }) };
+  } };
+  await worker.scheduled(null, { DB });
+  assert.deepEqual(db.prepare('SELECT id FROM rendezvous_rooms').all().map(row => row.id), ['active']);
+  assert.deepEqual(db.prepare('SELECT bucket FROM rendezvous_rates').all().map(row => row.bucket), ['active']);
+  assert.ok(db.prepare("SELECT completed_at FROM rendezvous_maintenance WHERE id = 'cleanup'").get().completed_at >= now);
+});
