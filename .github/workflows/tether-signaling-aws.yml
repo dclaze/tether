@@ -1,0 +1,109 @@
+name: Tether signaling AWS
+on:
+  push:
+    paths:
+      - 'sharing/aws/**'
+      - 'sharing/rendezvous*'
+      - '.github/workflows/tether-signaling-aws.yml'
+  pull_request:
+    paths:
+      - 'sharing/aws/**'
+      - 'sharing/rendezvous*'
+      - '.github/workflows/tether-signaling-aws.yml'
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: Deploy after the production environment and dedicated AWS access stack are configured
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      dynamodb:
+        image: amazon/dynamodb-local:2.6.1
+        ports:
+          - 8000:8000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: sharing/aws/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: sharing/aws
+      - uses: browser-actions/setup-chrome@v2
+        id: chrome
+        with:
+          install-dependencies: true
+      - name: Wait for local DynamoDB
+        run: |
+          for attempt in {1..20}; do
+            if curl -s http://127.0.0.1:8000/ >/dev/null; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Test DynamoDB adapter and CDK
+        run: npm test
+        working-directory: sharing/aws
+        env:
+          TETHER_TEST_DYNAMODB_ENDPOINT: http://127.0.0.1:8000
+      - name: Test signaling and direct WebRTC
+        env:
+          CHROME_BIN: ${{ steps.chrome.outputs.chrome-path }}
+        run: |
+          test -x "$CHROME_BIN"
+          "$CHROME_BIN" --version
+          node --test sharing/rendezvous.test.mjs sharing/rendezvous-browser.test.mjs
+      - name: Synthesize CDK
+        run: npx cdk synth TetherSignaling TetherSignalingGitHubAccess --app 'node app.mjs' --quiet --output "$RUNNER_TEMP/tether-signal-cdk"
+        working-directory: sharing/aws
+  deploy:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.deploy && vars.TETHER_SIGNALING_DEPLOY_ENABLED == 'true'
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: tether-signaling-production
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: tether-signaling-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: sharing/aws/package-lock.json
+      - name: Check deployment configuration
+        env:
+          ROLE_ARN: ${{ vars.TETHER_SIGNALING_GITHUB_ROLE_ARN }}
+          ACCOUNT_ID: ${{ vars.TETHER_SIGNALING_AWS_ACCOUNT_ID }}
+          REGION: ${{ vars.TETHER_SIGNALING_AWS_REGION }}
+          EXECUTION_ROLE: ${{ vars.TETHER_SIGNALING_EXECUTION_ROLE_ARN }}
+          API_ID: ${{ vars.TETHER_SIGNALING_API_ID }}
+        run: test -n "$ROLE_ARN" && test -n "$ACCOUNT_ID" && test -n "$REGION" && test -n "$EXECUTION_ROLE" && test -n "$API_ID"
+      - name: Verify issued GitHub OIDC subject
+        run: node sharing/aws/check-oidc.mjs
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.TETHER_SIGNALING_GITHUB_ROLE_ARN }}
+          aws-region: ${{ vars.TETHER_SIGNALING_AWS_REGION }}
+          allowed-account-ids: ${{ vars.TETHER_SIGNALING_AWS_ACCOUNT_ID }}
+      - run: npm ci --no-audit --no-fund
+        working-directory: sharing/aws
+      - name: Synthesize and deploy CDK signaling stack
+        env:
+          EXECUTION_ROLE: ${{ vars.TETHER_SIGNALING_EXECUTION_ROLE_ARN }}
+          API_ID: ${{ vars.TETHER_SIGNALING_API_ID }}
+        run: |
+          npx cdk synth TetherSignaling --app 'node app.mjs' --quiet --output "$RUNNER_TEMP/tether-signal-cdk"
+          aws cloudformation deploy --template-file "$RUNNER_TEMP/tether-signal-cdk/TetherSignaling.template.json" \
+            --stack-name TetherSignaling --role-arn "$EXECUTION_ROLE" --parameter-overrides ApiId="$API_ID" \
+            --no-fail-on-empty-changeset
+          aws cloudformation describe-stacks --stack-name TetherSignaling --query 'Stacks[0].Outputs[?OutputKey==`ApiOrigin`].OutputValue' --output text
+        working-directory: sharing/aws
