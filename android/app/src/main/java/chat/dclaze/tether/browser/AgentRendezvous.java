@@ -37,6 +37,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         default JSONObject onCanvasState() { return new JSONObject(); }
         default void onBackgroundMessage(String message) { }
         default void onViewerMessage(String packet) { }
+        default void onPairingPermissions() { }
     }
 
     public interface BackgroundLifecycle {
@@ -190,7 +191,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     public void destroyActivity(Activity activity) {
         requireMain();
         if (attachedActivity == activity) detach(activity);
-        if (!peer.retainsBackground() && pairing == null && attachedActivity == null) close();
+        if (!peer.retainsBackground() && pairing == null && !peer.isPairingSetup() && attachedActivity == null) close();
     }
 
     private void publishState(String state) {
@@ -425,6 +426,12 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     }
 
     @Override public boolean durablePairAvailable() { return durablePairOffered() && pairingPermissions(); }
+
+    @Override public void requestPairingPermissions() {
+        if (listener != null) listener.onPairingPermissions(); else peer.finishPairingSetup();
+    }
+
+    void finishPairingSetup() { requireMain(); peer.finishPairingSetup(); }
 
     @Override public boolean onDurableGrant() {
         requireMain();

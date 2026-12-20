@@ -76,7 +76,7 @@ const state = async () => (await call('status')).data?.state;
 try {
   await start();
   await waitFor(() => exists('pairing-ready'));
-  const created = await call('connect_persistent', { pairFile, stun: '' });
+  const created = await call('connect_persistent', { pairFile });
   assert.equal(created.ok, true, 'Machine created persistent link');
   assert.equal(typeof created.data.link, 'string');
   await privateLink(created.data.link);
@@ -84,16 +84,18 @@ try {
   await waitFor(async () => await state() === 'connected');
   await waitFor(() => exists('pairing-background'));
   assert.equal((await call('jolt_message', { text: 'Persistent background attention' })).data?.allowed, true);
-  assert.equal((await call('view_canvas')).ok, false);
+  await new Promise(resolve => setTimeout(resolve, 900));
+  assert.equal((await call('view_canvas')).data?.allowed, false);
 
   // Discard the process and its live WebRTC transport; only the owner-approved credential survives.
   assert.equal((await call('stop')).ok, true);
   socket = undefined;
   await start();
-  assert.equal((await call('resume_persistent', { pairFile, stun: '' })).ok, true);
+  assert.equal((await call('resume_persistent', { pairFile })).ok, true);
   await waitFor(async () => await state() === 'connected', 120_000);
   assert.equal((await call('jolt_message', { text: 'Reconnected background attention' })).data?.allowed, true);
-  assert.equal((await call('view_canvas')).ok, false);
+  await new Promise(resolve => setTimeout(resolve, 900));
+  assert.equal((await call('view_canvas')).data?.allowed, false);
   await touch('pairing-reconnected');
   await waitFor(() => exists('pairing-revoked'));
   await waitFor(async () => await state() === 'closed', 60_000);

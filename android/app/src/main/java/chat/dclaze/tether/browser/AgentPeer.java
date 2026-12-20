@@ -46,6 +46,7 @@ public final class AgentPeer {
         default void onHostApproved() { }
         default boolean durablePairOffered() { return false; }
         default boolean durablePairAvailable() { return false; }
+        default void requestPairingPermissions() { }
         default boolean onDurableGrant() { return false; }
         default boolean prepareBackgroundRestore() { return false; }
         default void backgroundAttention(String type, String message, java.util.function.Consumer<Boolean> reply) { reply.accept(false); }
@@ -77,6 +78,7 @@ public final class AgentPeer {
     private String stunServer;
     private JSONObject pendingOffer;
     private boolean pendingHost;
+    private boolean pairingSetup;
     private String frame;
     private String frameUrl;
     private int frameWidth;
@@ -190,7 +192,7 @@ public final class AgentPeer {
     }
 
     private void showPendingOffer(long requestGeneration) {
-        if (pendingOffer == null || dialog != null || !active(requestGeneration)) return;
+        if (pendingOffer == null || dialog != null || pairingSetup || !active(requestGeneration)) return;
         if (viewerMode) {
             dialog = new AlertDialog.Builder(activity).setTitle("Allow viewer?")
                 .setMessage("A guest claimed your private invitation. Admit them to view the visible Tether app? They can point and request control. You can grant or revoke browser control separately." + (stunServer == null ? "" : "\n\nSTUN can see your public IP."))
@@ -204,13 +206,25 @@ public final class AgentPeer {
         persistent.setText("Keep this pairing until I revoke it");
         persistent.setPadding(24, 8, 24, 8);
         boolean offered = listener.durablePairOffered();
-        if (!offered) persistent.setVisibility(View.GONE);
+        android.widget.LinearLayout options = new android.widget.LinearLayout(activity);
+        options.setOrientation(android.widget.LinearLayout.VERTICAL);
+        options.addView(persistent);
+        if (!offered) options.setVisibility(View.GONE);
         if (offered && !listener.durablePairAvailable()) {
             persistent.setEnabled(false);
-            persistent.setText("Persistent pairing requires Background Jolt attention and Android permissions");
+            android.widget.Button enable = new android.widget.Button(activity);
+            enable.setText("Set up background Jolt");
+            enable.setOnClickListener(view -> {
+                pairingSetup = true;
+                AlertDialog previous = dialog;
+                dialog = null;
+                if (previous != null) previous.dismiss();
+                listener.requestPairingPermissions();
+            });
+            options.addView(enable);
         }
         dialog = new AlertDialog.Builder(activity)
-            .setView(persistent)
+            .setView(options)
             .setTitle("Connect agent?")
             .setMessage("Grant session: view and control visible Tether and Jolt; consequential actions still ask.\n\nAsk each time: approve every action; leaving disconnects.\n\nBackground Jolt requires Grant session + separate opt-in. Page control pauses. Disconnect ends access." + (stunServer == null ? "" : "\n\nSTUN can see your public IP."))
             .setNegativeButton("Deny", (ignored, which) -> stop())
@@ -218,6 +232,14 @@ public final class AgentPeer {
             .setPositiveButton("Grant session", (ignored, which) -> allowConnection(requestGeneration, true, offered && persistent.isChecked()))
             .setOnCancelListener(ignored -> stop()).create();
         dialog.show();
+    }
+
+    boolean isPairingSetup() { return pairingSetup; }
+
+    void finishPairingSetup() {
+        requireMainThread();
+        pairingSetup = false;
+        if (foreground && pendingOffer != null) showPendingOffer(generation);
     }
 
     private void allowConnection(long requestGeneration, boolean grantSession) {
@@ -251,6 +273,7 @@ public final class AgentPeer {
         stunServer = null;
         pendingOffer = null;
         pendingHost = false;
+        pairingSetup = false;
         expires = 0;
         requestIds.clear();
         if (dialog != null) { AlertDialog previous = dialog; dialog = null; previous.dismiss(); }
