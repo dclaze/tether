@@ -81,6 +81,18 @@ export function buildStacks(app) {
   github.addToPolicy(new iam.PolicyStatement({
     effect: iam.Effect.DENY, actions: ['*'], resources: ['*']
   }));
+  const githubV2 = new iam.Role(access, 'GitHubRoleV2', {
+    roleName: 'TetherSignalingGitHubRoleV2',
+    assumedBy: new iam.FederatedPrincipal(provider, { StringEquals: {
+      'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
+      'token.actions.githubusercontent.com:sub': 'repo:dclaze@1400324/tether@1503428688:environment:tether-signaling-production-v2'
+    } }, 'sts:AssumeRoleWithWebIdentity')
+  });
+  const stackArn = `arn:${access.partition}:cloudformation:${access.region}:${access.account}:stack/TetherSignaling/*`;
+  permit(githubV2, ['cloudformation:CreateChangeSet', 'cloudformation:ExecuteChangeSet', 'cloudformation:DeleteChangeSet',
+    'cloudformation:DescribeChangeSet', 'cloudformation:DescribeStacks', 'cloudformation:DescribeStackEvents', 'cloudformation:GetTemplateSummary'], [stackArn]);
+  permit(githubV2, ['iam:PassRole'], [execution.roleArn], { StringEquals: { 'iam:PassedToService': 'cloudformation.amazonaws.com' } });
+  new CfnOutput(access, 'GitHubDeployRoleArnV2', { value: githubV2.roleArn });
   new CfnOutput(access, 'GitHubDeployRoleArn', { value: github.roleArn });
   new CfnOutput(access, 'ExecutionRoleArn', { value: execution.roleArn });
   new CfnOutput(access, 'ApiId', { value: api.ref });
