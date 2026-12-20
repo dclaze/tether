@@ -22,12 +22,13 @@ const { chromium } = require('playwright-core');
 const root = dirname(fileURLToPath(import.meta.url));
 const abort = new AbortController();
 let browser, server, temporary, page, stopped = false, eventCounter = 0;
-let lines, ownedRoom, pair, pairFile, pairApproved = false, lastPairCheck = 0, readyToSend = false;
+let lines, ownedRoom, shutdownPromise, pair, pairFile, pairApproved = false, lastPairCheck = 0, readyToSend = false;
 const transportAuthorized = () => pairTransportAuthorized({
   ready: readyToSend && (!pairApproved || (existsSync(pairFile) && !existsSync(pairFile + '.revoking'))),
   approved: pairApproved, checkedAt: lastPairCheck
 });
 const sleep = ms => delay(ms, undefined, { signal: abort.signal }).catch(() => {});
+const stage = stage => emit({ type: 'stage', stage });
 
 async function deleteRoom() {
   if (!ownedRoom) return;
@@ -37,23 +38,28 @@ async function deleteRoom() {
 }
 
 async function shutdown(revoke = false) {
-  if (stopped) return;
+  if (stopped) return shutdownPromise;
   stopped = true;
   abort.abort();
   readyToSend = false;
-  if (revoke && pair) {
-    try { await markRevocationPending(pairFile); }
-    catch { emit({ type: 'revocation', confirmed: false }); revoke = false; }
-  }
-  if (lines) lines.close();
-  if (browser) await browser.close().catch(() => {});
-  if (revoke) {
-    try { if (pair) await revokeStoredPair(pairFile); pair = null; emit({ type: 'revocation', confirmed: true }); }
-    catch { emit({ type: 'revocation', confirmed: false }); }
-  }
-  await deleteRoom();
-  if (server) await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
-  if (temporary) await rm(temporary, { recursive: true, force: true });
+  shutdownPromise = (async () => {
+    if (revoke && pair) {
+      try { await markRevocationPending(pairFile); }
+      catch { emit({ type: 'revocation', confirmed: false }); revoke = false; }
+    }
+    if (lines) lines.close();
+    // An interrupted startup may leave a still-open pipe in the parent.
+    process.stdin.destroy();
+    if (browser) await browser.close().catch(() => {});
+    if (revoke) {
+      try { if (pair) await revokeStoredPair(pairFile); pair = null; emit({ type: 'revocation', confirmed: true }); }
+      catch { emit({ type: 'revocation', confirmed: false }); }
+    }
+    await deleteRoom();
+    if (server) await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+    if (temporary) await rm(temporary, { recursive: true, force: true });
+  })();
+  return shutdownPromise;
 }
 
 async function readInvite() {
@@ -105,15 +111,18 @@ function configuredOrigin() {
 }
 
 async function createRoom(origin) {
+  stage('creating-room');
   const created = await request({ origin }, 'POST', '', null, {});
   if (!/^[A-Za-z0-9_-]{43}$/.test(created.hostToken)) throw new Error('Invalid room');
   const key = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
   const invitation = parseInvite(JSON.stringify({ origin, id: created.id, inviteToken: created.inviteToken, key, expiresAt: created.expiresAt }));
   ownedRoom = { origin, id: invitation.id, hostToken: created.hostToken };
+  if (stopped) { await deleteRoom(); throw new Error('Agent stopped'); }
   return invitation;
 }
 
 async function createPair(invitation, peerToken) {
+  stage('enrolling-pair');
   const enrollmentId = process.env.TETHER_PAIR_ENROLLMENT_ID;
   const enrollmentKeyFile = process.env.TETHER_PAIR_ENROLLMENT_KEY_FILE;
   if (!enrollmentId || !enrollmentKeyFile) throw new Error('Persistent pairing enrollment required');
@@ -121,9 +130,11 @@ async function createPair(invitation, peerToken) {
   const created = validatePairCreation(await request(invitation, 'POST', '', peerToken, { roomId: invitation.id, enrollmentId, proof }, 'pairs'), invitation.expiresAt);
   const pairKey = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
   const record = { origin: invitation.origin, pairId: created.pairId, machineToken: created.machineToken, pairKey };
+  stage('storing-pair');
   try { await storePair(pairFile, record); }
   catch (error) { await pairRequest(record, '', 'DELETE').catch(() => {}); throw error; }
   pair = record;
+  if (stopped) { await revokeStoredPair(pairFile).catch(() => {}); throw new Error('Agent stopped'); }
   return { pairId: created.pairId, phoneToken: created.phoneToken, pairKey };
 }
 
@@ -151,7 +162,9 @@ async function checkPair() {
 
 async function runRoom(invitation, stun, mode, failures = 0) {
   let opened = null, lost = false;
+  stage('opening-local-page');
   const currentPage = await browser.newPage();
+  if (stopped) { await currentPage.close().catch(() => {}); throw new Error('Agent stopped'); }
   page = currentPage;
   await page.exposeFunction('proofEvents', async event => {
     if (page !== currentPage || stopped) return;
@@ -172,6 +185,8 @@ async function runRoom(invitation, stun, mode, failures = 0) {
   });
   page.once('close', () => { lost = true; readyToSend = false; });
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  abort.signal.throwIfAborted();
+  stage('joining-room');
   const joined = await request(invitation, 'POST', `/${invitation.id}/join`, invitation.inviteToken, {});
   if (!/^[A-Za-z0-9_-]{43}$/.test(joined.peerToken)) throw new Error('Invalid join');
   invitation.inviteToken = null;
@@ -187,6 +202,7 @@ async function runRoom(invitation, stun, mode, failures = 0) {
       emit({ type: 'invitation', link: `${invitation.origin}/connect#invite=${fragment}`, expiresAt: invitation.expiresAt });
     }
   }
+  stage('awaiting-owner-approval');
   emit({ type: 'awaiting-owner-approval' });
   let received;
   while (!stopped && !lost && Date.now() < invitation.expiresAt && !received) {
@@ -201,6 +217,7 @@ async function runRoom(invitation, stun, mode, failures = 0) {
     await sleep(mode === 'resume' ? roomPollInterval(failures) : 2000);
   }
   if (!received || stopped) throw new Error('Invitation expired');
+  stage('negotiating-webrtc');
   const answer = await page.evaluate(({ offer, stunUrl }) => window.proof.answerOffer(offer, stunUrl), { offer: received, stunUrl: stun || null });
   await request(invitation, 'POST', `/${invitation.id}/messages`, joined.peerToken, await sealSignal(invitation.key, answer));
   invitation.key = null;
@@ -243,7 +260,10 @@ async function runRoom(invitation, stun, mode, failures = 0) {
 
 async function ensureBrowser() {
   if (browser?.isConnected()) return;
-  browser = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}) });
+  stage('starting-browser');
+  const candidate = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}) });
+  if (stopped) { await candidate.close().catch(() => {}); throw new Error('Agent stopped'); }
+  browser = candidate;
 }
 
 async function resumeLoop(stun) {
@@ -292,7 +312,9 @@ async function main() {
     } catch { outgoing.writeHead(500).end(); }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  abort.signal.throwIfAborted();
   await ensureBrowser();
+  abort.signal.throwIfAborted();
   lines = createInterface({ input: process.stdin });
   lines.on('line', async line => {
     try {

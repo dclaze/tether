@@ -7,9 +7,12 @@ import { readEnrollmentSeed } from './enrollment-key.mjs';
 import { markRevocationPending, pairFileStatus, readPair, revokeStoredPair, verifyPairDirectory } from './pair-store.mjs';
 
 const joinScript = fileURLToPath(new URL('./agent-join.mjs', import.meta.url));
+const safeStages = new Set(['starting-helper', 'starting-browser', 'creating-room', 'opening-local-page',
+  'joining-room', 'enrolling-pair', 'storing-pair', 'awaiting-owner-approval', 'negotiating-webrtc']);
 
 export class AgentPeerBridge {
-  constructor({ start = spawn, responseTimeout = 60000, recoveryBase = 1000, revocationBase = 15000, revokePair = revokeStoredPair } = {}) {
+  constructor({ start = spawn, responseTimeout = 60000, recoveryBase = 1000, revocationBase = 15000,
+    revokePair = revokeStoredPair, invitationTimeout = 45000, terminationGrace = 5000 } = {}) {
     this.start = start;
     this.responseTimeout = responseTimeout;
     this.state = 'closed';
@@ -33,12 +36,23 @@ export class AgentPeerBridge {
     this.revokePair = revokePair;
     this.suspended = false;
     this.closedChildren = new WeakSet();
+    this.terminatingChild = null;
+    this.invitationTimeout = invitationTimeout;
+    this.terminationGrace = terminationGrace;
+    this.stage = null;
+    this.lastFailureStage = null;
   }
 
-  status() { return { state: this.state, path: this.path }; }
+  status() {
+    return {
+      state: this.state, path: this.path,
+      ...(this.stage && ['joining', 'awaiting-owner-approval', 'answer-sent', 'reconnecting'].includes(this.state) ? { stage: this.stage } : {}),
+      ...(this.lastFailureStage && this.state !== 'connected' ? { lastFailureStage: this.lastFailureStage } : {})
+    };
+  }
 
   ensureAvailable() {
-    if (this.child || this.persistentConfig || this.recoveryTimer || this.revocationFile) throw new Error('Already connecting or connected');
+    if (this.child || this.terminatingChild || this.persistentConfig || this.recoveryTimer || this.revocationFile) throw new Error('Already connecting or connected');
     this.suspended = false;
   }
 
@@ -158,8 +172,8 @@ export class AgentPeerBridge {
     if (stun && !/^stun:[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/.test(stun)) throw new Error('Invalid STUN server');
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (this.child) this.fail(this.child);
-      }, 45000);
+        if (this.child) this.fail(this.child, true);
+      }, this.invitationTimeout);
       this.linkPending = { resolve, reject, timer };
       try {
         const mode = pairFile ? ['--create-persistent-link', pairFile] : ['--create-link'];
@@ -176,6 +190,8 @@ export class AgentPeerBridge {
     this.child = child;
     this.state = 'joining';
     this.path = null;
+    this.stage = 'starting-helper';
+    if (!preserveEvents) this.lastFailureStage = null;
     if (!preserveEvents) this.events = [];
     const lines = createInterface({ input: child.stdout });
     lines.on('line', line => {
@@ -189,6 +205,10 @@ export class AgentPeerBridge {
   async receive(line, child) {
     if (this.child !== child || line.length > 4096) return;
     const event = JSON.parse(line);
+    if (event.type === 'stage' && safeStages.has(event.stage)) {
+      this.stage = event.stage;
+      return;
+    }
     if (this.state === 'closing' && event.type !== 'closed' && event.type !== 'failed') return;
     if (event.type === 'invitation' && this.linkPending) {
       const url = new URL(event.link);
@@ -207,6 +227,8 @@ export class AgentPeerBridge {
       if (this.state !== 'connected') this.state = event.type;
     } else if (event.type === 'open') {
       this.state = 'connected';
+      this.stage = null;
+      this.lastFailureStage = null;
       this.recoveryDelay = this.recoveryBase;
       this.path = ['direct', 'relay', 'unknown'].includes(event.path) ? event.path : 'unknown';
     } else if (event.type === 'message' && typeof event.path === 'string') {
@@ -231,16 +253,19 @@ export class AgentPeerBridge {
     }
   }
 
-  fail(child) {
+  fail(child, timedOut = false) {
     if (this.child !== child) return;
     this.child = null;
     this.state = 'closed';
     this.path = null;
     if (this.linkPending) {
       clearTimeout(this.linkPending.timer);
-      this.linkPending.reject(new Error('Connection ended before an invitation was created'));
+      this.lastFailureStage = this.stage || 'starting-helper';
+      const reason = timedOut ? 'invitation timeout' : 'helper ended';
+      this.linkPending.reject(new Error(`Connection ended before an invitation was created (${reason}; stage: ${this.lastFailureStage})`));
       this.linkPending = null;
     }
+    this.stage = null;
     this.rejectPending('Connection ended; action outcome may be unknown');
     const config = this.persistentConfig;
     if (config && !this.suspended) {
@@ -248,7 +273,17 @@ export class AgentPeerBridge {
       if (this.closedChildren.has(child) || child.exitCode !== null || child.signalCode) this.scheduleRecovery(config);
       else child.once('close', () => this.scheduleRecovery(config));
     }
-    if (child.exitCode === null && !child.signalCode) child.kill();
+    if (!this.closedChildren.has(child) && child.exitCode === null && !child.signalCode) {
+      this.terminatingChild = child;
+      const force = setTimeout(() => {
+        if (!this.closedChildren.has(child) && child.exitCode === null && !child.signalCode) child.kill('SIGKILL');
+      }, this.terminationGrace);
+      child.once('close', () => {
+        clearTimeout(force);
+        if (this.terminatingChild === child) this.terminatingChild = null;
+      });
+      child.kill();
+    }
   }
 
   rejectPending(message) {
@@ -281,7 +316,7 @@ export class AgentPeerBridge {
   takeEvents() { return this.events.splice(0); }
 
   async close({ revoke = false } = {}) {
-    const child = this.child;
+    const child = this.child || this.terminatingChild;
     const pairFile = this.persistentConfig?.pairFile || this.revocationFile;
     this.suspended = true;
     this.cancelRecovery();
@@ -299,10 +334,10 @@ export class AgentPeerBridge {
     }
     if (child && child.exitCode === null && !child.signalCode) {
       const closed = new Promise(resolve => {
-        const timeout = setTimeout(() => { child.kill('SIGKILL'); this.fail(child); resolve(); }, 5000);
+        const timeout = setTimeout(() => { child.kill('SIGKILL'); this.fail(child); resolve(); }, this.terminationGrace);
         child.once('close', () => { clearTimeout(timeout); resolve(); });
       });
-      child.stdin.write('{"type":"stop"}\n');
+      if (this.child === child) child.stdin.write('{"type":"stop"}\n');
       await closed;
     }
     await this.processing;

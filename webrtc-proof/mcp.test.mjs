@@ -212,3 +212,56 @@ test('revocation tombstone retries after a new peer instance starts, without lau
   assert.equal(retries, 2);
   assert.equal(launches, 0);
 });
+
+test('timed-out invitation reaps a helper that ignores SIGTERM and clears missing pair state', async context => {
+  const directory = await mkdtemp(join(tmpdir(), 'tether-timeout-recovery-'));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const pairFile = join(directory, 'pair.json');
+  const child = new FakeChild();
+  const signals = [];
+  child.kill = (signal = 'SIGTERM') => {
+    signals.push(signal);
+    if (signal === 'SIGKILL') {
+      child.signalCode = signal;
+      child.emit('close', null, signal);
+    }
+  };
+  const bridge = new AgentPeerBridge({
+    start: () => child, invitationTimeout: 30, terminationGrace: 30, recoveryBase: 10
+  });
+  context.after(() => bridge.close());
+  const invitation = bridge.createLink({ pairFile, stun: '' });
+  child.send({ type: 'stage', stage: 'opening-local-page' });
+  child.send({ type: 'stage', stage: 'untrusted-private-value' });
+  await assert.rejects(invitation, /invitation timeout; stage: opening-local-page/);
+  assert.equal(bridge.status().state, 'reconnecting');
+  assert.throws(() => bridge.connect(), /Already connecting/);
+  await waitFor(() => bridge.status().state === 'closed');
+  assert.deepEqual(signals, ['SIGTERM', 'SIGKILL']);
+  assert.equal(bridge.status().lastFailureStage, 'opening-local-page');
+});
+
+test('real unresponsive helper is reaped before the next connection can start', { timeout: 5000 }, async context => {
+  const { spawn } = await import('node:child_process');
+  const directory = await mkdtemp(join(tmpdir(), 'tether-real-timeout-'));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  let helper;
+  let exited;
+  const bridge = new AgentPeerBridge({
+    invitationTimeout: 500, terminationGrace: 50, recoveryBase: 10,
+    start: (executable, _args, options) => {
+      helper = spawn(executable, ['-e', `
+        process.on('SIGTERM', () => {});
+        process.stdin.resume();
+        process.stdout.write(JSON.stringify({type:'stage',stage:'opening-local-page'})+'\\n');
+      `], options);
+      exited = once(helper, 'close');
+      return helper;
+    }
+  });
+  context.after(() => { if (helper?.exitCode === null && !helper.signalCode) helper.kill('SIGKILL'); });
+  await assert.rejects(bridge.createLink({ pairFile: join(directory, 'pair.json'), stun: '' }), /invitation timeout; stage: opening-local-page/);
+  assert.deepEqual(await exited, [null, 'SIGKILL']);
+  await waitFor(() => bridge.status().state === 'closed');
+  await bridge.close();
+});
