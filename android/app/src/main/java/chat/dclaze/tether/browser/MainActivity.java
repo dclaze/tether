@@ -56,6 +56,9 @@ public final class MainActivity extends Activity {
     private JoltSound joltSound;
     private Button homeAction;
     private Button connectAgent;
+    private Button browseWeb;
+    private TextView homeTitle;
+    private boolean homeMode = true;
     private Button agentStatus;
     private TextView agentMessage;
     private LinearLayout agentMessageRow;
@@ -177,10 +180,17 @@ public final class MainActivity extends Activity {
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100); progress.setProgressTintList(ColorStateList.valueOf(Color.rgb(167, 104, 190))); progress.setVisibility(View.GONE);
         root.addView(progress, new LinearLayout.LayoutParams(-1, dp(3)));
-        hero = new LinearLayout(this); hero.setGravity(Gravity.CENTER); hero.setPadding(0, dp(20), 0, 0);
+        homeTitle = new TextView(this);
+        homeTitle.setText("tether");
+        homeTitle.setTextSize(34);
+        homeTitle.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        homeTitle.setTextColor(Color.rgb(60, 35, 72));
+        homeTitle.setGravity(Gravity.CENTER);
+        root.addView(homeTitle, new LinearLayout.LayoutParams(-1, dp(48)));
+        hero = new LinearLayout(this); hero.setGravity(Gravity.CENTER);
         homeJolt = new JoltView(this); homeJolt.setContentDescription("Show floating Jolt"); homeJolt.setOnClickListener(v -> requestJolt());
-        hero.addView(homeJolt, new LinearLayout.LayoutParams(dp(164), dp(164)));
-        root.addView(hero, new LinearLayout.LayoutParams(-1, dp(184)));
+        hero.addView(homeJolt, new LinearLayout.LayoutParams(dp(132), dp(132)));
+        root.addView(hero, new LinearLayout.LayoutParams(-1, dp(132)));
         soundControls = new LinearLayout(this); soundControls.setGravity(Gravity.CENTER);
         Button soundToggle = new Button(this);
         soundToggle.setText(getPreferences(MODE_PRIVATE).getBoolean("joltSoundEnabled", true) ? "Jolt sounds on" : "Jolt sounds off");
@@ -210,6 +220,15 @@ public final class MainActivity extends Activity {
         homeAction.setTextColor(Color.rgb(82, 48, 97)); homeAction.setBackground(rounded(Color.rgb(222, 197, 235), 24)); homeAction.setOnClickListener(v -> requestJolt());
         LinearLayout.LayoutParams homeActionLayout = new LinearLayout.LayoutParams(dp(190), dp(48)); homeActionLayout.gravity = Gravity.CENTER_HORIZONTAL; homeActionLayout.setMargins(0, dp(4), 0, dp(4));
         root.addView(homeAction, homeActionLayout);
+        browseWeb = new Button(this);
+        browseWeb.setText("Browse web"); browseWeb.setAllCaps(false);
+        browseWeb.setTextSize(16); browseWeb.setTextColor(Color.rgb(82, 48, 97));
+        browseWeb.setBackground(rounded(Color.rgb(249, 241, 252), 24));
+        browseWeb.setOnClickListener(v -> openBrowser());
+        LinearLayout.LayoutParams browseLayout = new LinearLayout.LayoutParams(dp(190), dp(48));
+        browseLayout.gravity = Gravity.CENTER_HORIZONTAL;
+        browseLayout.setMargins(0, dp(4), 0, dp(4));
+        root.addView(browseWeb, browseLayout);
         checkUpdates = new Button(this); checkUpdates.setText("Check for updates"); checkUpdates.setAllCaps(false);
         checkUpdates.setOnClickListener(view -> TetherUpdates.check(this));
         LinearLayout.LayoutParams updateLayout = new LinearLayout.LayoutParams(dp(190), dp(48)); updateLayout.gravity = Gravity.CENTER_HORIZONTAL;
@@ -237,9 +256,9 @@ public final class MainActivity extends Activity {
             @Override public void onPageFinished(WebView view, String url) {
                 if (sharing != null) sharing.pageChanged();
                 if (directViewer != null) directViewer.pageChanged();
-                boolean isHome = url != null && url.startsWith("https://tether.invalid/");
-                setHomeControlsVisible(isHome && interactiveSurface == null);
-                if (url != null && !isHome) address.setText(url);
+                homeMode = "https://tether.invalid/".equals(url);
+                updateMode();
+                if (url != null) address.setText(url.startsWith("https://tether.invalid/") ? "" : url);
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
@@ -312,6 +331,10 @@ public final class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(joltState, stateFilter, getPackageName() + ".INTERNAL_STATE", null, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(joltState, stateFilter, getPackageName() + ".INTERNAL_STATE", null);
         if (state == null || web.restoreState(state) == null) showHome();
+        else {
+            homeMode = state.getBoolean("homeMode", true);
+            updateMode();
+        }
         if (state == null) root.post(() -> TetherUpdates.checkQuietly(this));
         if (state == null && !Settings.canDrawOverlays(this) && !getPreferences(MODE_PRIVATE).getBoolean("joltPromptShown", false)) {
             getPreferences(MODE_PRIVATE).edit().putBoolean("joltPromptShown", true).apply();
@@ -387,11 +410,18 @@ public final class MainActivity extends Activity {
     }
 
     private void showHome() {
-        setHomeControlsVisible(interactiveSurface == null); address.setText("");
-        String html = "<!doctype html><html><meta name='viewport' content='width=device-width, initial-scale=1'>"
-            + "<style>*{box-sizing:border-box}body{font:16px system-ui;margin:0;background:#efe0f7;color:#3c2548}main{max-width:34em;margin:auto;padding:12px 28px;text-align:center}h1{font-size:52px;line-height:1;letter-spacing:-.08em;margin:8px 0 12px}p{line-height:1.5;color:#684f76;margin:8px 0}.tag{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#8a5c9e;font-weight:700}.pill{color:#684f76;text-decoration:none;display:inline-block;border:1px solid #c7a8d3;border-radius:100px;padding:9px 16px;margin-top:14px;background:#f8effb}</style>"
-            + "<main><span class='tag'>Your browser companion</span><h1>tether</h1><p>Where do you want to go?</p></main></html>";
-        web.loadDataWithBaseURL("https://tether.invalid/", html, "text/html", "UTF-8", null);
+        homeMode = true;
+        updateMode();
+        address.setText("");
+        web.loadDataWithBaseURL("https://tether.invalid/", "<html><body style='background:#efe0f7'></body></html>", "text/html", "UTF-8", "https://tether.invalid/");
+    }
+
+    private void openBrowser() {
+        homeMode = false;
+        updateMode();
+        address.setText("");
+        web.loadDataWithBaseURL("https://tether.invalid/browser", "<html><body style='background:#efe0f7'></body></html>", "text/html", "UTF-8", "https://tether.invalid/browser");
+        address.requestFocus();
     }
 
     private void navigate() {
@@ -404,7 +434,7 @@ public final class MainActivity extends Activity {
         else url = "https://" + input;
         closeInteractiveContent();
         ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(address.getWindowToken(), 0);
-        address.clearFocus(); setHomeControlsVisible(false); web.loadUrl(url);
+        address.clearFocus(); homeMode = false; updateMode(); web.loadUrl(url);
     }
 
     private void showAgentMenu() {
@@ -442,10 +472,22 @@ public final class MainActivity extends Activity {
             Toast.makeText(this, "Agent connection is unavailable", Toast.LENGTH_SHORT).show();
     }
 
-    private void goBack() { if (interactiveSurface != null) closeInteractiveContent(); else if (web.canGoBack()) web.goBack(); else showHome(); }
+    private void goBack() {
+        if (interactiveSurface != null) closeInteractiveContent();
+        else if (!homeMode && web.canGoBack()) web.goBack();
+        else showHome();
+    }
 
-    private void setHomeControlsVisible(boolean visible) {
+    private void updateMode() {
+        boolean presentation = interactiveSurface != null;
+        boolean visible = homeMode && !presentation;
         int visibility = visible ? View.VISIBLE : View.GONE;
+        browserToolbar.setVisibility(visible ? View.GONE : View.VISIBLE);
+        browserBack.setVisibility(presentation ? View.GONE : View.VISIBLE);
+        address.setVisibility(presentation || visible ? View.GONE : View.VISIBLE);
+        browserToolbar.setGravity(presentation ? Gravity.END | Gravity.CENTER_VERTICAL : Gravity.CENTER_VERTICAL);
+        homeTitle.setVisibility(visibility);
+        browseWeb.setVisibility(visibility);
         hero.setVisibility(visibility);
         connectAgent.setVisibility(visibility);
         checkUpdates.setVisibility(visibility);
@@ -486,10 +528,7 @@ public final class MainActivity extends Activity {
             interactiveSurface.addView(close);
             interactiveSurface.addView(interactiveRenderer.getView(), new LinearLayout.LayoutParams(-1, 0, 1));
             browserSurface.addView(interactiveSurface, new FrameLayout.LayoutParams(-1, -1));
-            setHomeControlsVisible(false);
-            browserBack.setVisibility(View.GONE);
-            address.setVisibility(View.GONE);
-            browserToolbar.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            updateMode();
             currentDecisionOptions = decisionChoices;
             currentDecisionEpoch = agentSessionEpoch;
             interactiveRenderer.render(source, false);
@@ -513,11 +552,7 @@ public final class MainActivity extends Activity {
         if (interactiveSurface != null) { browserSurface.removeView(interactiveSurface); interactiveSurface = null; }
         if (hadInteractiveContent && !isFinishing() && !isDestroyed()) {
             if (directViewer != null) directViewer.pageChanged();
-            browserBack.setVisibility(View.VISIBLE);
-            address.setVisibility(View.VISIBLE);
-            browserToolbar.setGravity(Gravity.CENTER_VERTICAL);
-            String url = web.getUrl();
-            setHomeControlsVisible(url != null && url.startsWith("https://tether.invalid/"));
+            updateMode();
         }
     }
     private void requestJolt() {
@@ -641,8 +676,9 @@ public final class MainActivity extends Activity {
             }
         });
     }
-    @Override public void onBackPressed() { if (interactiveSurface != null) closeInteractiveContent(); else if (web.canGoBack()) web.goBack(); else super.onBackPressed(); }
+    @Override public void onBackPressed() { if (interactiveSurface != null) closeInteractiveContent(); else if (!homeMode) goBack(); else super.onBackPressed(); }
     @Override public void onSaveInstanceState(Bundle state) {
+        state.putBoolean("homeMode", homeMode);
         state.putBoolean("awaitingOverlayPermission", awaitingOverlayPermission);
         state.putBoolean("awaitingAppInfo", awaitingAppInfo);
         super.onSaveInstanceState(state); web.saveState(state);
