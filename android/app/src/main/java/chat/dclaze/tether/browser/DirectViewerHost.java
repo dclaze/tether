@@ -32,7 +32,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Supplier;
 
-/** Independent, foreground-only WebRTC viewers. No guest message enters the agent command handler. */
+/** Independent WebRTC viewers with opt-in paused background retention. No guest message enters the agent command handler. */
 final class DirectViewerHost {
     private static final int MAX_VIEWERS = 3;
     private static final int MAX_JPEG = 40_000;
@@ -50,13 +50,14 @@ final class DirectViewerHost {
     private final SharedBrowsing legacy;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService encoding = Executors.newSingleThreadExecutor();
-    private final Map<String, Viewer> viewers = new LinkedHashMap<>();
+    private final Session session;
+    private final Map<String, Viewer> viewers;
     private final Runnable tick = this::capture;
-    private Viewer pending;
+    private Boolean permissionResult;
     private boolean foreground, closed, capturing, paused = true, controlAvailable;
     private WebView announcedTarget;
     private boolean announcedDecision;
-    private long sequence, pageEpoch, frameEpoch = -1;
+    private long pageEpoch, frameEpoch = -1;
     private Bitmap browserFrame;
     private Rect frameCanvas, frameBrowser;
     private String frameUrl;
@@ -65,13 +66,93 @@ final class DirectViewerHost {
     DirectViewerHost(Activity activity, View canvas, WebView browser, Supplier<WebView> visibleControl, Supplier<java.util.Set<String>> decisionOptions, ChoiceListener choiceListener,
                      Button share, LinearLayout avatars, SharedBrowsing.PointerOverlay overlay, SharedBrowsing legacy) {
         this.activity = activity; this.canvas = canvas; this.browser = browser; this.visibleControl = visibleControl; this.decisionOptions = decisionOptions; this.choiceListener = choiceListener;
+        Session existing = ViewerSessionService.currentSession();
+        session = existing == null ? new Session() : existing; viewers = session.viewers;
         this.share = share; this.avatars = avatars; this.overlay = overlay; this.legacy = legacy;
         share.setOnClickListener(v -> menu());
         browser.setOnTouchListener((v, event) -> { if (event.getActionMasked() == MotionEvent.ACTION_DOWN) { legacy.pageChanged(); pageChanged(); } return false; });
         browser.setOnScrollChangeListener((v, x, y, oldX, oldY) -> { legacy.pageChanged(); pageChanged(); });
     }
 
-    private final class Viewer implements AgentRendezvous.Listener {
+    static final class Session {
+        final Map<String, Viewer> viewers = new LinkedHashMap<>();
+        final Handler main = new Handler(Looper.getMainLooper());
+        Viewer pending;
+        DirectViewerHost ui;
+        boolean retained;
+        long sequence;
+
+        boolean isPaused() { return ui == null || !ui.foreground || ui.paused; }
+        void attach(DirectViewerHost host) {
+            ui = host;
+            if (retained && !ViewerSessionService.notificationsAllowed(host.activity)) stopAll();
+            for (Viewer v : new ArrayList<>(viewers.values())) {
+                v.connection.setViewerRetention(retained);
+                v.connection.attachViewerUi(host.activity, host.browser);
+            }
+            host.updateAvatars(); host.broadcastState(); host.scheduleCapture();
+            ViewerSessionService.refresh(this);
+        }
+        void detach(DirectViewerHost host) {
+            if (ui != host) return;
+            for (Viewer v : viewers.values()) { v.pointer = null; v.sentFrame = -1; }
+            host.broadcastState();
+            ui = null;
+            for (Viewer v : new ArrayList<>(viewers.values())) {
+                if (!retained && v.connected) remove(v);
+                else v.connection.detachViewerUi(host.activity);
+            }
+            ViewerSessionService.refresh(this);
+        }
+        void remove(Viewer viewer) {
+            if (viewers.remove(viewer.id) == null) return;
+            if (pending == viewer) pending = null;
+            viewer.allowed = false; viewer.ready = false;
+            viewer.connection.close();
+            if (ui != null) {
+                ui.updateAvatars(); ui.broadcastState();
+                if (ui.readyCount() == 0) { ui.main.removeCallbacks(ui.tick); ui.pageChanged(); }
+            } else broadcastPaused();
+            if (viewers.isEmpty()) {
+                retained = false;
+                ViewerSessionService.release(this);
+            }
+        }
+        void stopAll() {
+            for (Viewer viewer : new ArrayList<>(viewers.values())) remove(viewer);
+            retained = false;
+            ViewerSessionService.release(this);
+        }
+        JSONArray participants() {
+            JSONArray people = new JSONArray();
+            for (Viewer viewer : viewers.values()) if (viewer.ready) {
+                try { people.put(new JSONObject().put("id",viewer.id).put("name",viewer.name).put("color",viewer.color)
+                    .put("allowed",viewer.allowed).put("requested",viewer.requested).put("pointer",viewer.pointer == null ? JSONObject.NULL : viewer.pointer)); }
+                catch (Exception ignored) { }
+            }
+            return people;
+        }
+        void broadcastPaused() {
+            JSONArray people = participants();
+            for (Viewer v : viewers.values()) if (v.ready) sendState(v, people, true, false, "none", false);
+        }
+        void sendState(Viewer v, JSONArray people, boolean paused, boolean control, String surface, boolean decision) {
+            try { v.send(new JSONObject().put("type","viewer_state").put("participantId",v.id).put("allowed",v.allowed)
+                .put("requested",v.requested).put("participants",people).put("paused",paused).put("browserControlAvailable",control)
+                .put("controlSurface",surface).put("decisionChoiceAvailable",decision)); }
+            catch (Exception ignored) { }
+        }
+        void receive(Viewer viewer, String raw) {
+            if (ui != null && ui.foreground) ui.receive(viewer, raw);
+            else {
+                try { if ("leave".equals(new JSONObject(raw).optString("type"))) remove(viewer); }
+                catch (Exception ignored) { }
+            }
+        }
+    }
+
+    private static final class Viewer implements AgentRendezvous.Listener {
+        final Session session;
         final String id = randomId();
         final String color;
         final AgentRendezvous connection;
@@ -79,24 +160,29 @@ final class DirectViewerHost {
         boolean connected, ready, allowed, requested;
         JSONObject pointer;
         long lastPointer, sentFrame = -1;
-        Viewer(String color) {
-            this.color = color;
+        Viewer(Session session, Activity activity, WebView browser, String color) {
+            this.session = session; this.color = color;
             connection = AgentRendezvous.viewer(activity, browser, this);
+            connection.setViewerRetention(session.retained);
         }
         @Override public void onState(String state) {
-            if (!viewers.containsKey(id)) return;
+            if (!session.viewers.containsKey(id)) return;
+            DirectViewerHost ui = session.ui;
             if (state.startsWith("connected:")) {
-                connected = true; if (pending == this) pending = null;
-                updateAvatars(); scheduleCapture();
-                main.postDelayed(() -> { if (viewers.containsKey(id) && !ready) remove(this); }, 20_000);
+                connected = true; if (session.pending == this) session.pending = null;
+                if (ui != null) { ui.updateAvatars(); ui.scheduleCapture(); }
+                session.main.postDelayed(() -> { if (session.viewers.containsKey(id) && !ready) session.remove(this); }, 20_000);
             } else if ("stopped".equals(state) || "failed".equals(state)) {
-                remove(this);
-                if ("failed".equals(state) && foreground) toast("Viewer connection unavailable");
-            } else updateAvatars();
+                session.remove(this);
+                if ("failed".equals(state) && ui != null && ui.foreground) ui.toast("Viewer connection unavailable");
+            } else if (ui != null) ui.updateAvatars();
         }
-        @Override public void onInviteReady() { if (foreground && pending == this) inviteDialog(this); }
+        @Override public void onInviteReady() {
+            DirectViewerHost ui = session.ui;
+            if (ui != null && ui.foreground && session.pending == this) ui.inviteDialog(this);
+        }
         @Override public boolean onOpenUi(String ignored) { return false; }
-        @Override public void onViewerMessage(String packet) { receive(this, packet); }
+        @Override public void onViewerMessage(String packet) { session.receive(this, packet); }
         boolean send(JSONObject value) { return connected && connection.sendViewerPacket(value.toString()); }
     }
 
@@ -106,11 +192,12 @@ final class DirectViewerHost {
     }
 
     private void menu() {
-        if (pending != null) { inviteDialog(pending); return; }
+        if (session.pending != null) { inviteDialog(session.pending); return; }
         if (viewers.isEmpty()) {
             new AlertDialog.Builder(activity).setTitle("Share Tether")
-                .setMessage("Invite someone to see the visible Tether app over an encrypted peer connection. They start view-only and may point or request browser control. Open private content only if you intend to share it. Viewing stops when Tether leaves the foreground.")
-                .setNegativeButton("Cancel", null).setPositiveButton("Invite viewer", (dialog, which) -> invite()).show();
+                .setMessage("Invite someone to see the visible Tether app over an encrypted peer connection. They start view-only and may point or request browser control. Open private content only if you intend to share it. Keep connected pauses sharing and blocks input when Tether leaves the foreground; otherwise active viewers disconnect.")
+                .setNegativeButton("Cancel", null).setNeutralButton("Invite viewer", (dialog, which) -> invite())
+                .setPositiveButton("Keep connected", (dialog, which) -> requestRetention()).show();
         } else {
             new AlertDialog.Builder(activity).setTitle("Live viewers")
                 .setItems(new String[]{"Invite another viewer", "Manage viewers", "Stop sharing"}, (dialog, which) -> {
@@ -120,56 +207,67 @@ final class DirectViewerHost {
     }
 
     private void invite() {
-        if (!foreground || closed || pending != null || viewers.size() >= MAX_VIEWERS) { toast("Up to three viewers can share at once"); return; }
+        if (!foreground || closed || session.pending != null || viewers.size() >= MAX_VIEWERS) { toast("Up to three viewers can share at once"); return; }
         String color = COLORS[0];
         for (String choice : COLORS) if (viewers.values().stream().noneMatch(viewer -> viewer.color.equals(choice))) { color = choice; break; }
-        Viewer viewer = new Viewer(color);
-        viewers.put(viewer.id, viewer); pending = viewer;
+        Viewer viewer = new Viewer(session, activity, browser, color);
+        viewers.put(viewer.id, viewer); session.pending = viewer;
         viewer.connection.onForeground();
         if (!viewer.connection.start(BuildConfig.AGENT_SIGNALING_ORIGIN, BuildConfig.AGENT_STUN_SERVER.isEmpty() ? null : BuildConfig.AGENT_STUN_SERVER)) { remove(viewer); toast("Viewer invitation unavailable"); }
         updateAvatars();
     }
 
     private void inviteDialog(Viewer viewer) {
-        if (!foreground || pending != viewer || !viewers.containsKey(viewer.id)) return;
+        if (!foreground || session.pending != viewer || !viewers.containsKey(viewer.id)) return;
         String invitation = viewer.connection.viewerLink();
         if (invitation == null) { toast("Waiting for viewer invitation or approval"); return; }
         new AlertDialog.Builder(activity).setTitle("Viewer invitation")
-            .setMessage("Copy the private HTTPS viewer link and send it to your guest in a trusted conversation. Return to Tether to admit them. The link expires in two minutes. Leaving Tether ends already active viewers.")
+            .setMessage("Copy the private HTTPS viewer link and send it to your guest in a trusted conversation. Return to Tether to admit them. The link expires in two minutes. " + (session.retained ? "Leaving Tether pauses admitted viewers." : "Leaving Tether ends already active viewers."))
             .setNegativeButton("Cancel invitation", (dialog, which) -> remove(viewer))
             .setPositiveButton("Copy viewer link", (dialog, which) -> toast(viewer.connection.copyInvite() ? "Private viewer link copied" : "Invitation unavailable")).show();
     }
 
+    private void requestRetention() {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            activity.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            activity.requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 491);
+        } else notificationsResult(ViewerSessionService.notificationsAllowed(activity));
+    }
+    void notificationsResult(boolean approved) {
+        if (!foreground) { permissionResult = approved; return; }
+        if (approved && ViewerSessionService.acquire(activity, session)) session.retained = true;
+        else toast("Viewer connection will end when Tether is away");
+        invite();
+    }
     void onForeground() {
         foreground = true;
-        for (Viewer viewer : new ArrayList<>(viewers.values())) viewer.connection.onForeground();
-        scheduleCapture();
+        session.attach(this);
+        if (permissionResult != null) {
+            boolean approved = permissionResult; permissionResult = null;
+            notificationsResult(approved);
+        }
     }
     void onBackground() {
-        foreground = false; main.removeCallbacks(tick); paused = true; pageChanged();
-        for (Viewer viewer : new ArrayList<>(viewers.values())) {
-            if (viewer.connected) remove(viewer); else viewer.connection.onBackground();
-        }
+        foreground = false; main.removeCallbacks(tick); paused = true; controlAvailable = false; pageChanged();
+        announcedTarget = null; announcedDecision = false;
+        session.detach(this);
         updateAvatars();
     }
     void stop() {
-        main.removeCallbacks(tick);
-        for (Viewer viewer : new ArrayList<>(viewers.values())) remove(viewer);
-        pageChanged(); updateAvatars();
+        main.removeCallbacks(tick); session.stopAll(); pageChanged(); updateAvatars();
     }
-    void close() { closed = true; stop(); encoding.shutdown(); }
+    void close() {
+        closed = true;
+        if (foreground) onBackground();
+        if (!session.retained) stop();
+        encoding.shutdown();
+    }
     void pageChanged() {
         pageEpoch++; frameEpoch = -1;
         if (browserFrame != null) { browserFrame.recycle(); browserFrame = null; }
-        frameTarget = null;
+        frameTarget = null; frameCanvas = frameBrowser = null; frameUrl = null;
     }
-    private void remove(Viewer viewer) {
-        if (viewers.remove(viewer.id) == null) return;
-        if (pending == viewer) pending = null;
-        viewer.allowed = false; viewer.ready = false;
-        viewer.connection.close(); updateAvatars(); broadcastState();
-        if (readyCount() == 0) { main.removeCallbacks(tick); pageChanged(); }
-    }
+    private void remove(Viewer viewer) { session.remove(viewer); }
     private int readyCount() { int count = 0; for (Viewer viewer : viewers.values()) if (viewer.ready) count++; return count; }
 
     private void receive(Viewer viewer, String raw) {
@@ -204,22 +302,14 @@ final class DirectViewerHost {
         } catch (Exception invalid) { /* An invalid guest packet grants no authority. */ }
     }
 
-    private JSONArray participants() {
-        JSONArray people = new JSONArray();
-        for (Viewer viewer : viewers.values()) if (viewer.ready) {
-            try { people.put(new JSONObject().put("id",viewer.id).put("name",viewer.name).put("color",viewer.color)
-                .put("allowed",viewer.allowed).put("requested",viewer.requested).put("pointer",viewer.pointer == null ? JSONObject.NULL : viewer.pointer)); }
-            catch (Exception ignored) { }
-        }
-        return people;
-    }
     private void broadcastState() {
-        JSONArray people = participants(); overlay.setPeople(people);
+        JSONArray people = session.participants(); overlay.setPeople(people);
         for (Viewer viewer : viewers.values()) if (viewer.ready) {
-            try { viewer.send(new JSONObject().put("type","viewer_state").put("participantId",viewer.id).put("allowed",viewer.allowed)
-                .put("requested",viewer.requested).put("participants",people).put("paused",paused).put("browserControlAvailable",controlAvailable).put("controlSurface",!controlAvailable ? "none" : visibleControl.get() == browser ? "browser" : "openui").put("decisionChoiceAvailable",controlAvailable && decisionOptions.get() != null)); }
-            catch (Exception ignored) { }
+            session.sendState(viewer, people, paused, controlAvailable,
+                !controlAvailable ? "none" : visibleControl.get() == browser ? "browser" : "openui",
+                controlAvailable && decisionOptions.get() != null);
         }
+        ViewerSessionService.refresh(session);
     }
     private void updateAvatars() {
         avatars.removeAllViews(); avatars.setVisibility(readyCount() == 0 ? View.GONE : View.VISIBLE);
@@ -230,7 +320,7 @@ final class DirectViewerHost {
             avatar.setBackground(circle); LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(30),dp(30)); params.setMargins(dp(3),0,0,0); avatars.addView(avatar,params);
             avatar.setOnClickListener(v -> controlDialog(viewer));
         }
-        share.setText(readyCount() > 0 ? "Viewers " + readyCount() : pending != null ? "Inviting…" : "Share");
+        share.setText(readyCount() > 0 ? "Viewers " + readyCount() : session.pending != null ? "Inviting…" : "Share");
     }
     private void viewerList() {
         ArrayList<Viewer> ready = new ArrayList<>(); for (Viewer viewer : viewers.values()) if (viewer.ready) ready.add(viewer);
@@ -269,22 +359,22 @@ final class DirectViewerHost {
         if (!canCapture) { pageChanged(); scheduleCapture(); return; }
         capturing = true;
         Rect region = boundsInWindow(canvas), webRegion = canControl ? boundsInWindow(target) : null;
-        long epoch = pageEpoch; String url = canControl ? target.getUrl() : null;
+        long epoch = pageEpoch; int targetIdentity = System.identityHashCode(target); String url = canControl ? target.getUrl() : null;
         Bitmap webSnapshot = contentSnapshot(target);
         float scale = Math.min(1f,700f/Math.max(region.width(),region.height()));
         Bitmap captured = Bitmap.createBitmap(Math.max(1,Math.round(region.width()*scale)),Math.max(1,Math.round(region.height()*scale)),Bitmap.Config.ARGB_8888);
         try {
             PixelCopy.request(activity.getWindow(), region, captured, result -> {
-                if (closed || !foreground || result != PixelCopy.SUCCESS) { captured.recycle(); if (webSnapshot != null) webSnapshot.recycle(); capturing = false; scheduleCapture(); return; }
+                if (closed || !foreground || epoch != pageEpoch || result != PixelCopy.SUCCESS) { captured.recycle(); if (webSnapshot != null) webSnapshot.recycle(); capturing = false; scheduleCapture(); return; }
                 encoding.execute(() -> {
                     byte[] jpeg = encode(captured);
                     int width = captured.getWidth(), height = captured.getHeight(); captured.recycle();
                     main.post(() -> {
                         capturing = false;
-                        if (closed || !foreground || readyCount() == 0 || jpeg == null) { if (webSnapshot != null) webSnapshot.recycle(); scheduleCapture(); return; }
+                        if (closed || !foreground || epoch != pageEpoch || readyCount() == 0 || jpeg == null || !activity.hasWindowFocus() || targetIdentity != System.identityHashCode(controlTarget())) { if (webSnapshot != null) webSnapshot.recycle(); scheduleCapture(); return; }
                         if (browserFrame != null) browserFrame.recycle(); browserFrame = webSnapshot;
-                        frameEpoch = epoch; frameCanvas = region; frameBrowser = webRegion; frameUrl = url; frameTarget = target;
-                        long seq = ++sequence;
+                        frameEpoch = epoch; frameCanvas = region; frameBrowser = webRegion; frameUrl = url; frameTarget = controlTarget();
+                        long seq = ++session.sequence;
                         try {
                             JSONObject frame = new JSONObject().put("type","frame").put("sequence",seq).put("width",width).put("height",height).put("image","data:image/jpeg;base64,"+Base64.encodeToString(jpeg,Base64.NO_WRAP));
                             for (Viewer viewer : viewers.values()) if (viewer.ready && viewer.send(frame)) viewer.sentFrame = seq;
@@ -305,7 +395,7 @@ final class DirectViewerHost {
     private boolean authorized(Viewer viewer, JSONObject packet) {
         return foreground && activity.hasWindowFocus() && viewer.ready && viewer.allowed && viewers.containsKey(viewer.id)
             && controlTarget() == frameTarget && frameTarget != null && browserFrame != null && frameBrowser != null && frameCanvas != null && frameEpoch == pageEpoch
-            && packet.optLong("frameSequence",-1) == sequence && viewer.sentFrame == sequence
+            && packet.optLong("frameSequence",-1) == session.sequence && viewer.sentFrame == session.sequence
             && frameCanvas.equals(boundsInWindow(canvas)) && frameBrowser.equals(boundsInWindow(frameTarget)) && java.util.Objects.equals(frameUrl,frameTarget.getUrl());
     }
     private boolean unchanged() {

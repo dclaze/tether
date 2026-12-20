@@ -380,6 +380,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == 491 && directViewer != null) directViewer.notificationsResult(results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
         if (requestCode == 490 && results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             getPreferences(MODE_PRIVATE).edit().putBoolean("agentRestoreJolt", true).putBoolean("agentBackgroundAttention", true).apply();
             Toast.makeText(this, "Background Jolt attention starts with your next approved connection.", Toast.LENGTH_LONG).show();
