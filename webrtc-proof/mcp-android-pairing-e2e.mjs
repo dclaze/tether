@@ -3,7 +3,7 @@ import { spawn, execFile } from 'node:child_process';
 import { mkdtemp, chmod, rm } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 const exec = promisify(execFile);
 const adb = process.env.ADB || `${process.env.HOME}/Library/Android/sdk/platform-tools/adb`;
@@ -16,14 +16,32 @@ const env = {
   TETHER_SIGNALING_ORIGIN: 'https://localhost:28765/teststage',
   NODE_EXTRA_CA_CERTS: certificate,
   NODE_OPTIONS: '--dns-result-order=ipv4first',
-  TETHER_PAIR_ENROLLMENT_ID: 'mini',
-  TETHER_PAIR_ENROLLMENT_KEY: 'A'.repeat(43),
+  TETHER_PAIR_ENROLLMENT_ID: '0-mini',
   CHROMIUM_PATH: process.env.CHROMIUM_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
 };
 const directory = await mkdtemp('/tmp/tether-pair-test-');
 await chmod(directory, 0o700);
 const pairFile = join(directory, 'pair.json');
-let socket;
+const seedFile = join(directory, 'enrollment.key');
+const serviceName = 'pairing-' + process.pid;
+env.TETHER_PAIR_ENROLLMENT_KEY_FILE = seedFile;
+let socket, fixture;
+
+async function startFixture() {
+  const generated = await exec(process.execPath, [join(dirname(machine), 'enrollment-key.mjs'), 'generate', '0-mini', seedFile], { env });
+  fixture = spawn(process.execPath, [join(dirname(machine), 'android-fixture/rendezvous-server.mjs')], {
+    env: { ...env, TETHER_FIXTURE_PAIR_ENROLLMENT: generated.stdout.trim() }, stdio: ['ignore', 'pipe', 'pipe']
+  });
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('TLS pairing fixture did not start')), 10_000);
+    fixture.stderr.resume();
+    fixture.stdout.on('data', chunk => {
+      if (chunk.toString().includes('fixture ready')) { clearTimeout(timer); resolve(); }
+    });
+    fixture.once('error', error => { clearTimeout(timer); reject(error); });
+    fixture.once('exit', () => { clearTimeout(timer); reject(new Error('TLS pairing fixture exited')); });
+  });
+}
 
 async function waitFor(check, timeout = 60_000) {
   const deadline = Date.now() + timeout;
@@ -42,7 +60,7 @@ async function exists(name) {
 const touch = name => exec(adb, ['-s', serial, 'shell', 'run-as', app, 'touch', `files/${name}`]);
 
 async function start() {
-  const result = JSON.parse((await exec(process.execPath, [machine, 'start'], { env, timeout: 20_000 })).stdout);
+  const result = JSON.parse((await exec(process.execPath, [machine, 'start', serviceName], { env, timeout: 20_000 })).stdout);
   assert.equal(result.ok, true, 'Machine service starts');
   socket = result.socketPath;
 }
@@ -74,6 +92,7 @@ async function privateLink(link) {
 const state = async () => (await call('status')).data?.state;
 
 try {
+  await startFixture();
   await start();
   await waitFor(() => exists('pairing-ready'));
   const created = await call('connect_persistent', { pairFile });
@@ -83,6 +102,8 @@ try {
   await waitFor(() => exists('pairing-connected'));
   await waitFor(async () => await state() === 'connected');
   await waitFor(() => exists('pairing-background'));
+  assert.equal((await call('show_jolt')).data?.allowed, true);
+  await new Promise(resolve => setTimeout(resolve, 900));
   assert.equal((await call('jolt_message', { text: 'Persistent background attention' })).data?.allowed, true);
   await new Promise(resolve => setTimeout(resolve, 900));
   assert.equal((await call('view_canvas')).data?.allowed, false);
@@ -103,5 +124,6 @@ try {
   process.stdout.write('Android durable pairing: explicit grant, offscreen scope, process restart, reconnect, and owner revoke passed.\n');
 } finally {
   if (socket) await call('stop').catch(() => {});
+  if (fixture) fixture.kill('SIGTERM');
   await rm(directory, { recursive: true, force: true });
 }

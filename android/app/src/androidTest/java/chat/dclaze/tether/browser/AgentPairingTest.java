@@ -65,7 +65,7 @@ public final class AgentPairingTest extends ActivityInstrumentationTestCase2<Mai
             assertNull("Pairing is not saved before consent", store.read());
             click("Set up background Jolt");
             click("Allow restore");
-            assertTrue(context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).getBoolean("agentBackgroundAttention", false));
+            waitFor(() -> context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).getBoolean("agentBackgroundAttention", false), "Background attention opt-in completed", 30_000);
             click("Keep this pairing until I revoke it");
             click("Grant session");
             waitFor(() -> state(activity).startsWith("connected:"), "Persistent grant connects", 60_000);
