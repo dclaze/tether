@@ -10,7 +10,7 @@ export async function readHarnessProfile(env = process.env) {
   let avatar;
   if (env.TETHER_HARNESS_AVATAR_FILE) {
     try {
-      const file = await open(env.TETHER_HARNESS_AVATAR_FILE, constants.O_RDONLY | constants.O_NOFOLLOW);
+      const file = await open(env.TETHER_HARNESS_AVATAR_FILE, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       try {
         const stat = await file.stat();
         if (stat.isFile() && stat.size > 0 && stat.size <= maxAvatarBytes) {

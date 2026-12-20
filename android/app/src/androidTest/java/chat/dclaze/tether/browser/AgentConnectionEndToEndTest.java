@@ -434,10 +434,27 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
     }
 
     private void captureHarness(MainActivity activity, String name) throws Exception {
-        android.graphics.Bitmap screenshot = getInstrumentation().getUiAutomation().takeScreenshot();
-        assertNotNull(screenshot);
+        View decor = activity.getWindow().getDecorView();
+        if (name.equals("harness-consent")) {
+            Field agentField = MainActivity.class.getDeclaredField("agent");
+            agentField.setAccessible(true);
+            Field peerField = AgentRendezvous.class.getDeclaredField("peer");
+            peerField.setAccessible(true);
+            Field dialogField = AgentPeer.class.getDeclaredField("dialog");
+            dialogField.setAccessible(true);
+            android.app.AlertDialog pending = (android.app.AlertDialog) dialogField.get(peerField.get(agentField.get(activity)));
+            assertNotNull(pending);
+            decor = pending.getWindow().getDecorView();
+        }
+        View shown = decor;
+        AtomicReference<android.graphics.Bitmap> image = new AtomicReference<>();
+        getInstrumentation().runOnMainSync(() -> {
+            android.graphics.Bitmap rendered = android.graphics.Bitmap.createBitmap(shown.getWidth(), shown.getHeight(), android.graphics.Bitmap.Config.ARGB_8888);
+            shown.draw(new android.graphics.Canvas(rendered));
+            image.set(rendered);
+        });
         try (java.io.FileOutputStream file = activity.openFileOutput(name + ".png", 0)) {
-            screenshot.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, file);
+            image.get().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, file);
         }
     }
 
