@@ -4,6 +4,9 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.IntentFilter;
 import android.graphics.Color;
 import android.content.res.ColorStateList;
 import android.graphics.drawable.GradientDrawable;
@@ -50,6 +53,12 @@ public final class MainActivity extends Activity {
     private JoltSound joltSound;
     private Button homeAction;
     private boolean foreground;
+    private boolean joltActive;
+    private final BroadcastReceiver joltState = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (JoltService.STATE_CHANGED.equals(intent.getAction())) setJoltActive(intent.getBooleanExtra("active", false));
+        }
+    };
     private static final String RADIO_ORIGIN = "https://radio-club-study-2026.dclaze.chatgpt.site";
 
     @Override public void onCreate(Bundle state) {
@@ -135,6 +144,10 @@ public final class MainActivity extends Activity {
         homeAction.setTextColor(Color.rgb(82, 48, 97)); homeAction.setBackground(rounded(Color.rgb(222, 197, 235), 24)); homeAction.setOnClickListener(v -> requestJolt());
         LinearLayout.LayoutParams homeActionLayout = new LinearLayout.LayoutParams(dp(190), dp(48)); homeActionLayout.gravity = Gravity.CENTER_HORIZONTAL; homeActionLayout.setMargins(0, dp(4), 0, dp(4));
         root.addView(homeAction, homeActionLayout);
+        TextView controlStatus = new TextView(this);
+        controlStatus.setText("Browser control isn't connected yet");
+        controlStatus.setTextColor(Color.rgb(104, 79, 118)); controlStatus.setTextSize(13); controlStatus.setGravity(Gravity.CENTER);
+        root.addView(controlStatus);
         web = new WebView(this);
         web.setBackgroundColor(Color.rgb(239, 224, 247));
         WebSettings settings = web.getSettings();
@@ -153,7 +166,7 @@ public final class MainActivity extends Activity {
             }
             @Override public void onPageFinished(WebView view, String url) {
                 boolean isHome = url != null && url.startsWith("https://tether.invalid/");
-                hero.setVisibility(isHome ? View.VISIBLE : View.GONE); homeAction.setVisibility(isHome ? View.VISIBLE : View.GONE); soundControls.setVisibility(isHome ? View.VISIBLE : View.GONE); homeJolt.setAwake(isHome);
+                hero.setVisibility(isHome ? View.VISIBLE : View.GONE); homeAction.setVisibility(isHome ? View.VISIBLE : View.GONE); soundControls.setVisibility(isHome ? View.VISIBLE : View.GONE); controlStatus.setVisibility(isHome ? View.VISIBLE : View.GONE); homeJolt.setAwake(isHome);
                 if (url != null && !isHome) address.setText(url);
             }
         });
@@ -165,6 +178,9 @@ public final class MainActivity extends Activity {
         });
         root.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
+        IntentFilter stateFilter = new IntentFilter(JoltService.STATE_CHANGED);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(joltState, stateFilter, "chat.dclaze.tether.browser.INTERNAL_STATE", null, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(joltState, stateFilter, "chat.dclaze.tether.browser.INTERNAL_STATE", null);
         if (state == null || web.restoreState(state) == null) showHome();
         if (state == null && !Settings.canDrawOverlays(this) && !getPreferences(MODE_PRIVATE).getBoolean("joltPromptShown", false)) {
             getPreferences(MODE_PRIVATE).edit().putBoolean("joltPromptShown", true).apply();
@@ -194,6 +210,14 @@ public final class MainActivity extends Activity {
 
     private void goBack() { if (web.canGoBack()) web.goBack(); else showHome(); }
     private void requestJolt() {
+        if (joltActive) {
+            new AlertDialog.Builder(this).setTitle("Jolt is on")
+                .setMessage("Jolt can float over your apps. Android may hide overlays on protected screens.")
+                .setNegativeButton("Keep floating", null)
+                .setPositiveButton("Dismiss Jolt", (ignored, which) -> stopService(new Intent(this, JoltService.class)))
+                .show();
+            return;
+        }
         if (Settings.canDrawOverlays(this)) { startJolt(); return; }
         LinearLayout content = new LinearLayout(this); content.setOrientation(LinearLayout.VERTICAL); content.setGravity(Gravity.CENTER); content.setPadding(dp(24), dp(6), dp(24), dp(8));
         JoltView preview = new JoltView(this); preview.setContentDescription("Jolt preview");
@@ -234,6 +258,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         foreground = true;
+        refreshJoltState();
         if (joltButton != null) joltButton.setAwake(true);
         if (homeJolt != null) homeJolt.setAwake(hero.getVisibility() == View.VISIBLE);
         if (awaitingAppInfo) {
@@ -252,6 +277,20 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onPause() { foreground = false; if (joltButton != null) joltButton.setAwake(false); if (homeJolt != null) homeJolt.setAwake(false); super.onPause(); }
     private void startJolt() { startForegroundService(new Intent(this, JoltService.class)); }
+    private void setJoltActive(boolean active) {
+        joltActive = active;
+        if (homeAction != null) homeAction.setText(active ? "Jolt is on" : "Make Jolt float");
+        if (joltButton != null) joltButton.setContentDescription(active ? "Jolt is on; open controls" : "Show floating Jolt");
+        if (homeJolt != null) homeJolt.setContentDescription(active ? "Jolt is on; open controls" : "Show floating Jolt");
+    }
+    private void refreshJoltState() {
+        if (!Settings.canDrawOverlays(this) || !joltRunning()) { setJoltActive(false); return; }
+        ResultReceiver receiver = new ResultReceiver(new Handler(Looper.getMainLooper())) {
+            @Override protected void onReceiveResult(int resultCode, Bundle data) { setJoltActive(resultCode == 1); }
+        };
+        try { startService(new Intent(this, JoltService.class).setAction(JoltService.QUERY_STATE).putExtra("stateReply", receiver)); }
+        catch (RuntimeException unavailable) { setJoltActive(false); }
+    }
     private boolean joltRunning() {
         ActivityManager manager = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
         for (ActivityManager.RunningServiceInfo info : manager.getRunningServices(Integer.MAX_VALUE))
@@ -293,7 +332,7 @@ public final class MainActivity extends Activity {
         state.putBoolean("awaitingAppInfo", awaitingAppInfo);
         super.onSaveInstanceState(state); web.saveState(state);
     }
-    @Override public void onDestroy() { joltSound.close(); web.destroy(); super.onDestroy(); }
+    @Override public void onDestroy() { unregisterReceiver(joltState); joltSound.close(); web.destroy(); super.onDestroy(); }
     private GradientDrawable rounded(int color, int radius) { GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(radius)); return d; }
     private int dp(int n) { return (int)(getResources().getDisplayMetrics().density * n + .5f); }
 }

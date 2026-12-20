@@ -31,6 +31,8 @@ import android.view.View;
 /** User-enabled floating companion. The Android system owns overlay permission. */
 public final class JoltService extends Service implements SensorEventListener {
     private static final String STOP = "chat.dclaze.tether.browser.STOP_JOLT";
+    static final String QUERY_STATE = "chat.dclaze.tether.browser.QUERY_JOLT_STATE";
+    static final String STATE_CHANGED = "chat.dclaze.tether.browser.JOLT_STATE_CHANGED";
     static final String SIGNAL = "chat.dclaze.tether.browser.SIGNAL_JOLT";
     private WindowManager window;
     private WindowManager.LayoutParams layout;
@@ -85,6 +87,7 @@ public final class JoltService extends Service implements SensorEventListener {
         jolt.setOnLongClickListener(view -> { stopSelf(); return true; });
         jolt.setOnTouchListener((view, event) -> handleTouch(event));
         window.addView(jolt, layout);
+        announceState(true);
         IntentFilter filter = new IntentFilter(); filter.addAction(Intent.ACTION_SCREEN_ON); filter.addAction(Intent.ACTION_SCREEN_OFF);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(screen, filter, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(screen, filter);
@@ -95,6 +98,10 @@ public final class JoltService extends Service implements SensorEventListener {
 
     @Override public int onStartCommand(Intent intent, int flags, int id) {
         if (intent != null && STOP.equals(intent.getAction())) { stopSelf(); return START_NOT_STICKY; }
+        if (intent != null && QUERY_STATE.equals(intent.getAction())) {
+            ResultReceiver reply = intent.getParcelableExtra("stateReply");
+            if (reply != null) reply.send(jolt != null && jolt.isAttachedToWindow() && Settings.canDrawOverlays(this) ? 1 : 0, null);
+        }
         if (intent != null && SIGNAL.equals(intent.getAction())) {
             boolean played = jolt != null && sound.play(JoltSound.Cue.ATTENTION, intent.getBooleanExtra("soundEnabled", false));
             if (played) jolt.react();
@@ -147,12 +154,17 @@ public final class JoltService extends Service implements SensorEventListener {
 
     private void openBrowser() { startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)); }
 
+    private void announceState(boolean active) {
+        sendBroadcast(new Intent(STATE_CHANGED).setPackage(getPackageName()).putExtra("active", active));
+    }
+
     @Override public void onDestroy() {
         if (sound != null) sound.close();
         if (sensors != null) sensors.unregisterListener(this);
         if (registered) unregisterReceiver(screen);
         getContentResolver().unregisterContentObserver(motionSettings);
         if (window != null && jolt != null && jolt.isAttachedToWindow()) window.removeView(jolt);
+        announceState(false);
         super.onDestroy();
     }
     @Override public IBinder onBind(Intent intent) { return null; }

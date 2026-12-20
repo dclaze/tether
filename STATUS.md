@@ -1,3 +1,11 @@
+# Jolt state-aware home — 2026-12-19, preview in progress
+
+Doug reports Jolt is already floating and asked the page and app to be state aware. The old home always offered “Make Jolt float” regardless of actual overlay state. Branch `android/jolt-aware-home` uses an app-private, signature-protected state broadcast and a separate-process service query to reflect whether the overlay window is attached; the home button changes to “Jolt is on” and opens a dismiss control. Android may hide overlays on protected screens, so attachment is not a claim that pixels are visible everywhere. Home also says that browser control is not connected. The earlier subtle dark-background rim is included. API 35 emulator tests exercised starting and stopping the actual overlay, including a new cross-process instrumentation test; the existing site sound-bridge test also passed. The app is version 0.10.0; publishing and exact released-APK verification remain.
+
+Doug clarified the target is control of the entire tether browser, not the site SDK. This preview is still a WebView browser shell with no general remote-agent transport, no confirmed current attachment, and no Codex identity attestation. Implement consented whole-browser control, live connection/activity indicators and cross-harness interoperability before claiming that capability. Physical-phone state and installation are not observed here. The separate Chromium fork session remains owned elsewhere; do not silently take it over.
+
+---
+
 # Jolt dark-background contrast and connection status — 2026-12-19
 
 Doug asked for slightly better contrast against dark backgrounds and asked whether this chat is attached to his browser, with a truthful visible indication of an assistant's connection/activity. Branch `android/jolt-dark-contrast` adds a single thin translucent lavender rim to the floating overlay only; it uses a native path stroke and no bitmap or continuous glow. Before/after dark-launcher captures were reviewed on an API 35 emulator, the Android build and four Rust tests passed, and the existing sound-bridge instrumentation test passed. The package and signing key are retained; version is 0.9.0.
