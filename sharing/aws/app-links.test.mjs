@@ -125,3 +125,28 @@ test('fallback renders locally with strict CSP, scrubs fragments and makes no ne
       await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
     }
   });
+
+test('public agent guide is static, private-capability-free and usable by MCP clients', async () => {
+  const response = await handler(event('GET', '/AGENTS.md'));
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.headers['Content-Type'], 'text/markdown; charset=utf-8');
+  assert.equal(response.headers['Cache-Control'], 'no-store');
+  assert.equal(response.headers['Referrer-Policy'], 'no-referrer');
+  assert.equal(response.headers['X-Content-Type-Options'], 'nosniff');
+  assert.match(response.headers['Content-Security-Policy'], /default-src 'none'/);
+  assert.match(response.body, /webrtc-proof\/mcp\.mjs/);
+  assert.match(response.body, /tether_connect_link/);
+  assert.match(response.body, /explicit phone\s+approval/);
+  assert.match(response.body, /guest choice cannot grant agent control/);
+  assert.match(response.body, /DURABLE-AGENT\.md/);
+  assert.doesNotMatch(response.body, /#invite=|\?token=|\.execute-api\.|\/Users\//);
+  const head = await handler(event('HEAD', '/AGENTS.md'));
+  assert.deepEqual(head, { ...response, body: '' });
+  const query = await handler(event('GET', '/AGENTS.md', 'private=synthetic'));
+  assert.equal(query.statusCode, 400);
+  assert.equal(query.body, '');
+  const post = await handler(event('POST', '/AGENTS.md'));
+  assert.equal(post.statusCode, 405);
+  assert.equal(post.headers.Allow, 'GET, HEAD');
+  assert.equal(post.body, '');
+});
