@@ -232,6 +232,8 @@ export class AgentPeerBridge {
     } else if (event.type === 'reconnecting' && this.persistent) {
       this.state = 'reconnecting'; this.path = null;
       this.rejectPending('Connection ended; action outcome may be unknown');
+    } else if (event.type === 'attempt-failed' && this.persistent) {
+      this.recordFailure(false, event);
     } else if (event.type === 'action-error' && this.persistent) {
       this.rejectPending('Connection ended; action outcome may be unknown');
     } else if (event.type === 'joining' || event.type === 'awaiting-owner-approval' || event.type === 'answer-sent') {
@@ -264,19 +266,23 @@ export class AgentPeerBridge {
     }
   }
 
+  recordFailure(timedOut, failure) {
+    if (this.state === 'closing' || this.state === 'connected' || !this.stage) return;
+    if (!timedOut && !failure && this.lastFailureStage === this.stage) return;
+    this.lastFailureStage = this.stage;
+    this.lastFailureReason = timedOut ? 'invitation-timeout' : 'helper-failed';
+    this.lastFailureHttpStatus = null;
+    if (failure?.reason === 'invitation-expired') this.lastFailureReason = 'invitation-expired';
+    if (failure?.reason === 'signaling-http' && Number.isInteger(failure.httpStatus)
+      && failure.httpStatus >= 400 && failure.httpStatus <= 599) {
+      this.lastFailureReason = 'signaling-http';
+      this.lastFailureHttpStatus = failure.httpStatus;
+    }
+  }
+
   fail(child, timedOut = false, failure = null) {
     if (this.child !== child) return;
-    if (this.state !== 'closing' && this.state !== 'connected' && this.stage) {
-      this.lastFailureStage = this.stage;
-      this.lastFailureReason = timedOut ? 'invitation-timeout' : 'helper-failed';
-      this.lastFailureHttpStatus = null;
-      if (failure?.reason === 'invitation-expired') this.lastFailureReason = 'invitation-expired';
-      if (failure?.reason === 'signaling-http' && Number.isInteger(failure.httpStatus)
-        && failure.httpStatus >= 400 && failure.httpStatus <= 599) {
-        this.lastFailureReason = 'signaling-http';
-        this.lastFailureHttpStatus = failure.httpStatus;
-      }
-    }
+    this.recordFailure(timedOut, failure);
     this.child = null;
     this.state = 'closed';
     this.path = null;

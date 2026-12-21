@@ -32,6 +32,16 @@ const transportAuthorized = () => pairTransportAuthorized({
 const sleep = ms => delay(ms, undefined, { signal: abort.signal }).catch(() => {});
 const stage = stage => emit({ type: 'stage', stage });
 
+function reportFailure(type, error) {
+  if (stopped) return;
+  const httpStatus = error?.status;
+  if (Number.isInteger(httpStatus) && httpStatus >= 400 && httpStatus <= 599) {
+    emit({ type, reason: 'signaling-http', httpStatus });
+  } else {
+    emit({ type, reason: error?.invitationExpired === true ? 'invitation-expired' : 'helper-failed' });
+  }
+}
+
 async function deleteRoom() {
   if (!ownedRoom) return;
   const { origin, id, hostToken } = ownedRoom;
@@ -282,7 +292,10 @@ async function resumeLoop(stun) {
       try {
         await ensureBrowser();
         connected = await runRoom(await createRoom(pair.origin), stun, 'resume', failures) === true;
-      } catch { /* Fresh room is bounded; never replay an action. */ }
+      } catch (error) {
+        // Fresh room is bounded; never replay an action.
+        reportFailure('attempt-failed', error);
+      }
       if (page) { await page.close().catch(() => {}); page = null; }
       await deleteRoom();
     }
@@ -341,6 +354,7 @@ async function main() {
     try { await runRoom(await createRoom(configuredOrigin()), stun, createPersistent ? 'create-persistent' : 'create'); }
     catch (error) {
       if (!createPersistent || !pair) throw error;
+      reportFailure('attempt-failed', error);
     }
     if (!createPersistent) return;
   } else if (!resume) {
@@ -356,13 +370,6 @@ async function main() {
 
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => void shutdown());
 main().catch(async error => {
-  if (!stopped) {
-    const httpStatus = error?.status;
-    if (Number.isInteger(httpStatus) && httpStatus >= 400 && httpStatus <= 599) {
-      emit({ type: 'failed', reason: 'signaling-http', httpStatus });
-    } else {
-      emit({ type: 'failed', reason: error?.invitationExpired === true ? 'invitation-expired' : 'helper-failed' });
-    }
-  }
+  reportFailure('failed', error);
   await shutdown();
 });

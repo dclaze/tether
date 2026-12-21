@@ -187,6 +187,25 @@ test('closure diagnostics reject arbitrary helper values and reset when a new co
   assert.equal(bridge.status().lastFailureHttpStatus, undefined);
 });
 
+test('persistent invitation closure preserves the initial attempt failure through recovery', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'tether-failure-recovery-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const child = new FakeChild();
+  const bridge = new AgentPeerBridge({ start: () => child, recoveryBase: 10 });
+  t.after(() => bridge.close());
+  const invitation = bridge.createLink({ pairFile: join(directory, 'pair.json') });
+  child.send({ type: 'invitation', link: 'https://fixture.invalid/connect#invite=AAAA', expiresAt: Date.now() + 10000 });
+  await invitation;
+  child.send({ type: 'stage', stage: 'awaiting-owner-approval' });
+  child.send({ type: 'attempt-failed', reason: 'invitation-expired' });
+  child.send({ type: 'reconnecting' });
+  await waitFor(() => bridge.status().state === 'reconnecting');
+  child.send({ type: 'closed' });
+  await waitFor(() => bridge.status().state === 'closed');
+  assert.equal(bridge.status().lastFailureStage, 'awaiting-owner-approval');
+  assert.equal(bridge.status().lastFailureReason, 'invitation-expired');
+});
+
 test('persistent helper death resumes the same credential without replaying a pending action', async context => {
   const { randomBytes } = await import('node:crypto');
   const { storePair, pairFileStatus } = await import('./pair-store.mjs');
