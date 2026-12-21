@@ -330,7 +330,7 @@ public final class MainActivity extends Activity {
                 agentState = state;
                 updateAgentConnectionAction(newlyConnected);
                 updateHarnessConnection();
-                if ("stopped".equals(state) || "failed".equals(state) || "pairing-waiting".equals(state) || "pairing-paused".equals(state) || "pairing-revoking".equals(state)) {
+                if ("stopped".equals(state) || "invite-expired".equals(state) || "failed".equals(state) || "pairing-waiting".equals(state) || "pairing-paused".equals(state) || "pairing-revoking".equals(state)) {
                     agentSessionEpoch++;
                     clearAgentMessage();
                     closeInteractiveContent();
@@ -721,7 +721,7 @@ public final class MainActivity extends Activity {
                 .setPositiveButton("Connect once", (dialog, which) -> startAgentInvitation()).show();
             return;
         }
-        if (!"stopped".equals(agentState) && !"failed".equals(agentState)) {
+        if (!"stopped".equals(agentState) && !"invite-expired".equals(agentState) && !"failed".equals(agentState)) {
             agentMenu = new AlertDialog.Builder(this).setTitle("Assistant connection")
                 .setMessage(agentState.startsWith("connected:")
                     ? (agentState.endsWith(":session") ? "Session control granted. " : "Ask each time enabled. ")

@@ -163,14 +163,19 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             generationField.setAccessible(true);
             java.lang.reflect.Method poll = AgentRendezvous.class.getDeclaredMethod("poll", long.class);
             poll.setAccessible(true);
-            // Deterministically exercise the local room deadline without a two-minute test sleep.
+            // Deterministically exercise the local room deadline while the Activity is detached.
             // The broker is still an actual isolated fixture and the expiry clock is synthetic.
+            instrumentation.getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME);
+            instrumentation.waitForIdleSync();
+            SystemClock.sleep(600);
             instrumentation.runOnMainSync(() -> {
                 try {
                     expiryField.setLong(connection, System.currentTimeMillis() - 1);
                     poll.invoke(connection, generationField.getLong(connection));
                 } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
             });
+            app.startActivity(new android.content.Intent(app, MainActivity.class)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP));
             awaitVisible("Invitation expired. Add agent to try again.");
             awaitVisible("+ Add agent");
             capture("expired");

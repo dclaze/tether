@@ -318,7 +318,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
      * approval or data channel is created until the normal owner approval dialog. */
     boolean adoptAgentLink(String link) {
         requireMain();
-        if (viewerMode || closed || !foreground || base != null || pairing != null || !("stopped".equals(currentState) || "pairing-revoking".equals(currentState))) return false;
+        if (viewerMode || closed || !foreground || base != null || pairing != null || !("stopped".equals(currentState) || "invite-expired".equals(currentState) || "pairing-revoking".equals(currentState))) return false;
         final String origin, id, token, signalKey;
         final long deadline;
         try {
@@ -447,6 +447,10 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     }
 
     public void stop() {
+        stopWithState("stopped");
+    }
+
+    private void stopWithState(String terminalState) {
         requireMain();
         JSONObject revoked = pairing;
         if (!viewerMode && revoked != null) AgentSelfUpdate.cancelOnRevocation(context);
@@ -463,7 +467,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         if (hasPendingRevocation()) {
             publishState("pairing-revoking");
             background.retryRevocation(context);
-        } else publishState("stopped");
+        } else publishState(terminalState);
     }
 
     void suspendService() {
@@ -498,8 +502,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
 
     private void transportFailed() {
         if (pairing == null || pairApprovalPending) {
-            if (unapprovedInviteExpired()) publishState("invite-expired");
-            stop();
+            stopWithState(unapprovedInviteExpired() ? "invite-expired" : "stopped");
             return;
         }
         resetTransport();
