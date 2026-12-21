@@ -166,7 +166,8 @@ async function run() {
   await device('install', '-r', apk);
   await device('shell', 'pm', 'clear', app);
   await device('shell', 'am', 'start', '-n', display);
-  await tap('Later');
+  // An already-granted overlay permission suppresses the first-use prompt.
+  if (await visible('Later', 3500).catch(() => null)) await tap('Later');
   await visible('+ Add agent');
   await evidence('01-home');
   env = { ...process.env, TETHER_SIGNALING_ORIGIN: origin, CHROMIUM_PATH: process.env.CHROMIUM_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' };
