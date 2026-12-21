@@ -1,5 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.tether.test.clipboard">
     <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="35" />
+    <instrumentation android:name=".WindowProbe" android:targetPackage="org.tether.test.clipboard" />
     <application android:label="Tether test receiver" android:debuggable="true" android:allowBackup="false">
         <activity android:name=".ClipboardReceiver" android:exported="true" />
     </application>

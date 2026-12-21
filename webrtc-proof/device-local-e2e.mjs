@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { createConnection } from 'node:net';
 import { promisify } from 'node:util';
+import { join } from 'node:path';
+import { callTether, serviceAvailable, serviceDirectory } from './durable-client.mjs';
 import { fileURLToPath } from 'node:url';
 const exec = promisify(execFile);
 const adb = process.env.ADB || `${process.env.HOME}/Library/Android/sdk/platform-tools/adb`;
@@ -12,6 +14,7 @@ const path = name => fileURLToPath(new URL(name, import.meta.url));
 const children = new Set();
 let reversed = false;
 let installed = false;
+let pairingService;
 let stage = 'preflight';
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 const env = { ...process.env, ADB: adb, ANDROID_SERIAL: serial };
@@ -86,6 +89,7 @@ async function run() {
   await device('shell', 'pm', 'clear', app);
   const pairedPhone = instrument('AgentPairingTest#testPersistentPairing');
   const pairedMachine = child(process.execPath, [path('./mcp-android-pairing-e2e.mjs')]);
+  pairingService = `pairing-${pairedMachine.proc.pid}`;
   await Promise.all([passed(pairedPhone, 1), pairedMachine.done.then(result => assert.equal(result.code, 0, 'Durable SDK failed'))]);
   console.log('PASS persistent grant, Jolt and helper recovery, service restart, offline revoke retry and confirmation');
 }
@@ -100,6 +104,23 @@ catch { console.error(`FAIL during ${stage}`); process.exitCode = 1; }
 finally {
   clearTimeout(timeout);
   for (const proc of children) proc.kill();
-  if (installed) await device('shell', 'pm', 'clear', app).catch(() => {});
-  if (reversed) await device('reverse', '--remove', 'tcp:28765').catch(() => {});
+  async function cleanup(label, action) {
+    try { await action(); }
+    catch { console.error(`FAIL: local ${label} cleanup unconfirmed`); process.exitCode = 1; }
+  }
+  if (pairingService) await cleanup('machine', async () => {
+    const socket = join(serviceDirectory(pairingService), 'agent.sock');
+    if (await serviceAvailable(socket)) assert.equal((await callTether(pairingService, { type: 'stop' })).ok, true);
+    for (let attempt = 0; attempt < 25 && await serviceAvailable(socket); attempt++) await sleep(200);
+    assert.equal(await serviceAvailable(socket), false);
+  });
+  if (installed) await cleanup('emulator', async () => {
+    assert.equal((await device('shell', 'pm', 'clear', app)).trim(), 'Success');
+    assert.equal((await device('shell', 'pidof', app).catch(() => '')).trim(), '');
+  });
+  if (reversed) await cleanup('reverse tunnel', async () => {
+    await device('reverse', '--remove', 'tcp:28765');
+    assert.ok(!(await device('reverse', '--list')).includes('tcp:28765'));
+  });
+  if (!process.exitCode) console.log('PASS local machine, emulator and reverse tunnel cleanup');
 }

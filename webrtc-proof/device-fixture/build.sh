@@ -7,8 +7,8 @@ work=$1
 build_tools=${ANDROID_BUILD_TOOLS:-$ANDROID_HOME/build-tools/35.0.0}
 android_jar=${ANDROID_JAR:-$ANDROID_HOME/platforms/android-36/android.jar}
 mkdir -p "$work/classes" "$work/dex"
-"$JAVA_HOME/bin/javac" --release 8 -classpath "$android_jar" -d "$work/classes" "$fixture/ClipboardReceiver.java"
-"$build_tools/d8" --lib "$android_jar" --min-api 33 --output "$work/dex" "$work/classes/org/tether/test/clipboard/ClipboardReceiver.class"
+"$JAVA_HOME/bin/javac" --release 8 -classpath "$android_jar" -d "$work/classes" "$fixture/ClipboardReceiver.java" "$fixture/WindowProbe.java"
+"$build_tools/d8" --lib "$android_jar" --min-api 33 --output "$work/dex" "$work/classes/org/tether/test/clipboard/ClipboardReceiver.class" "$work/classes/org/tether/test/clipboard/WindowProbe.class"
 "$build_tools/aapt2" link -I "$android_jar" --manifest "$fixture/AndroidManifest.xml" -o "$work/unsigned.apk"
 (cd "$work/dex" && zip -q "$work/unsigned.apk" classes.dex)
 "$build_tools/zipalign" -f 4 "$work/unsigned.apk" "$work/aligned.apk"

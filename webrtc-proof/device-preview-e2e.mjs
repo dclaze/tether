@@ -5,8 +5,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { readPair, pairFileStatus } from './pair-store.mjs';
-import { callTether, startTether } from './durable-client.mjs';
+import { readPair, pairFileStatus, markRevocationPending, pairRequest, revokeStoredPair } from './pair-store.mjs';
+import { callTether, startTether, serviceAvailable, serviceDirectory } from './durable-client.mjs';
 
 const exec = promisify(execFile);
 const serial = process.env.ANDROID_SERIAL;
@@ -27,6 +27,8 @@ const uiPath = `/data/local/tmp/tether-${process.pid}.xml`;
 let stage = 'preflight';
 let started = false;
 let deviceTouched = false;
+let initialReverse;
+let serviceAttempted = false;
 let pairFile;
 let pair;
 let env;
@@ -146,6 +148,7 @@ function copiedInvitation(raw) {
 async function run() {
   assert.match(serial || '', /^emulator-\d+$/, 'Explicit isolated emulator serial required');
   assert.equal(await device('shell', 'getprop', 'ro.kernel.qemu').then(s => s.trim()), '1', 'Refusing non-emulator device');
+  initialReverse = await device('reverse', '--list');
   assert.ok(apk && /^[a-f0-9]{64}$/.test(expectedHash || ''), 'Exact APK path and SHA-256 required');
   assert.equal(createHash('sha256').update(await readFile(apk)).digest('hex'), expectedHash, 'APK checksum mismatch');
   assert.match(expectedSigner || '', /^[a-f0-9]{64}$/, 'Exact signer SHA-256 required');
@@ -176,6 +179,7 @@ async function run() {
     env.TETHER_PAIR_ENROLLMENT_ID = enrollment;
     env.TETHER_PAIR_ENROLLMENT_KEY_FILE = seed;
   }
+  serviceAttempted = true;
   const result = await startTether(service, { env });
   assert.equal(result.ok, true, 'Isolated named service failed to start');
   started = true;
@@ -244,7 +248,13 @@ async function run() {
   try { allowed = (await call('jolt_message', { text: 'Forbidden after revoke' })).allowed; } catch {}
   assert.notEqual(allowed, true, 'Access remained after disconnect');
   console.log('PASS emulator owner disconnect and machine access denied');
-  if (enrollment) await persistent();
+  if (enrollment) {
+    // Start a fresh named service process for the second distinct approval.
+    await stopMachine();
+    assert.equal((await startTether(service, { env })).ok, true);
+    started = true;
+    await persistent();
+  }
 }
 
 async function openPrivateLink(link) {
@@ -269,6 +279,13 @@ async function scrollConsent() {
 async function consentTap(label) {
   if (!await visible(label, 3000).catch(() => null)) await scrollConsent();
   await tap(label);
+}
+
+async function verifyFloatingMessage(message) {
+  // The floating Jolt window does not take focus from the Android launcher.
+  // Inspect all interactive windows via the networkless fixture instrumentation.
+  const result = await device('shell', 'am', 'instrument', '-w', '-r', '-e', 'expected', `"${message}"`, `${receiver}/.WindowProbe`);
+  assert.ok(result.includes('visible=true') && result.includes('INSTRUMENTATION_CODE: -1'), 'Floating message not visible');
 }
 
 async function persistent() {
@@ -296,19 +313,16 @@ async function persistent() {
   await device('shell', 'input', 'keyevent', '3');
   assert.equal((await call('show_jolt')).allowed, true);
   assert.equal((await call('jolt_message', { text: 'Synthetic persistent Jolt message' })).allowed, true);
-  await pause(350);
+  await verifyFloatingMessage("Synthetic persistent Jolt message");
   await evidence('13-background-jolt');
   assert.equal((await call('view_canvas')).allowed, false);
-  await callTether(service, { type: 'stop' });
-  started = false;
-  await waitFor('old machine service gone', async () => {
-    try { await callTether(service, { type: 'status' }); return false; } catch { return true; }
-  });
+  await stopMachine();
   assert.equal((await startTether(service, { env })).ok, true);
   started = true;
   await call('resume_persistent', { pairFile, harness: { name: harnessName, avatarPng } });
   await waitFor('reconnected without new approval', async () => await state() === 'connected', 120000);
   assert.equal((await call('jolt_message', { text: 'Synthetic restarted SDK message' })).allowed, true);
+  await verifyFloatingMessage("Synthetic restarted SDK message");
   assert.equal((await call('view_canvas')).allowed, false);
   await device('shell', 'am', 'start', '-n', display);
   await visible(/✓ Connected/);
@@ -320,34 +334,92 @@ async function persistent() {
   await waitFor('persistent machine closed', async () => await state() === 'closed', 90000);
   await visible('+ Add agent');
   await evidence('15-persistent-revoked');
-  const response = await fetch(`${pair.origin}/v1/pairs/${pair.pairId}/state`, { headers: { Authorization: `Bearer ${pair.machineToken}` }, redirect: 'error' });
-  assert.ok([403, 404].includes(response.status), 'Persistent server grant still exists');
+  assert.equal(await pairRequest(pair, '/state'), null, 'Persistent server grant still exists');
   assert.equal(await pairFileStatus(pairFile), 'missing', 'Machine credential not removed');
   pair = undefined;
   console.log('PASS persistent owner revoke, server rejects old credential and local credential removed');
 }
 
+const socketPath = join(serviceDirectory(service), 'agent.sock');
+
+async function stopMachine() {
+  if (await serviceAvailable(socketPath)) {
+    const stopped = await callTether(service, { type: 'stop' });
+    assert.equal(stopped.ok, true, 'Machine stop failed');
+  }
+  await waitFor('isolated machine service stopped', async () => !await serviceAvailable(socketPath), 15000);
+  started = false;
+}
+
+async function cleanupDevice() {
+  await device('shell', 'am', 'start', '-n', display).catch(() => {});
+  const cancel = await visible('Cancel invitation', 3000).catch(() => null);
+  if (cancel) await tap('Cancel invitation').catch(() => {});
+  const reset = await checkedCleanup('Tether reset', async () => {
+    assert.equal((await device('shell', 'pm', 'clear', app)).trim(), 'Success', 'Tether data reset failed');
+    await device('shell', 'appops', 'reset', app);
+    assert.equal((await device('shell', 'pidof', app).catch(() => '')).trim(), '', 'Tether process still running');
+  });
+  const removed = await checkedCleanup('clipboard receiver', async () => {
+    await device('shell', 'rm', '-f', uiPath);
+    const receiverPath = await device('shell', 'pm', 'path', receiver).catch(() => '');
+    if (receiverPath) assert.equal((await device('uninstall', receiver)).trim(), 'Success', 'Clipboard receiver uninstall failed');
+    assert.equal((await device('shell', 'pm', 'path', receiver).catch(() => '')).trim(), '', 'Clipboard receiver retained');
+  });
+  const reverse = await checkedCleanup('adb reverse', async () => {
+    assert.equal(await device('reverse', '--list'), initialReverse, 'Unexpected adb reverse change');
+  });
+  assert.ok(reset && removed && reverse, 'Emulator cleanup failed');
+}
+
+async function cleanupPair() {
+  if (!pairFile) return;
+  // The helper can write the file before returning its private link. Recheck the
+  // file/tombstone independently of in-memory state, after the helper stops.
+  const status = await pairFileStatus(pairFile);
+  let record = pair;
+  if (status !== 'missing') record = await markRevocationPending(pairFile);
+  if (!record) return;
+  try {
+    if (status !== 'missing') await revokeStoredPair(pairFile);
+    if (await pairRequest(record, '/state') !== null) {
+      // Retain a revocation-only credential if the unexpected server grant survives.
+      await writeFile(`${pairFile}.revoking`, JSON.stringify({ origin: record.origin, pairId: record.pairId, machineToken: record.machineToken }), { mode: 0o600, flag: 'wx' }).catch(() => {});
+      await revokeStoredPair(pairFile);
+      assert.equal(await pairRequest(record, '/state'), null, 'Persistent grant remains');
+    }
+    assert.equal(await pairFileStatus(pairFile), 'missing');
+    pair = undefined;
+  } catch (error) {
+    if (await pairFileStatus(pairFile).catch(() => 'revocation-pending') === 'missing') {
+      await writeFile(`${pairFile}.revoking`, JSON.stringify({ origin: record.origin, pairId: record.pairId, machineToken: record.machineToken }), { mode: 0o600, flag: 'wx' });
+    }
+    throw error;
+  }
+}
+
+async function checkedCleanup(label, action) {
+  try { await action(); return true; }
+  catch { console.error(`FAIL: ${label} cleanup unconfirmed`); process.exitCode = 1; return false; }
+}
+
 try { await run(); }
 catch (error) { console.error(`FAIL during ${stage}${error.message.startsWith("Timed out:") ? ` (${error.message})` : ""}`); process.exitCode = 1; }
 finally {
-  if (started) {
-    await call('disconnect').catch(() => {});
-    await callTether(service, { type: 'stop' }).catch(() => {});
+  const stopped = !serviceAttempted || await checkedCleanup('machine service', async () => {
+    if (started) await call('disconnect').catch(() => {});
+    await stopMachine();
+  });
+  const revoked = stopped && await checkedCleanup('persistent pair', cleanupPair);
+  const reset = !deviceTouched || await checkedCleanup('emulator', cleanupDevice);
+  if (directory) {
+    if (revoked) await checkedCleanup('private files', () => rm(directory, { recursive: true, force: true }));
+    else {
+      // Preserve only the revocation credential for an operator to retry; remove
+      // the already consumed direct invite and disposable receiver build files.
+      await rm(join(directory, 'invite.json'), { force: true }).catch(() => {});
+      console.error(`Private revocation material retained in ${directory}`);
+    }
   }
-  if (deviceTouched) {
-    await device('shell', 'am', 'start', '-n', display).catch(() => {});
-    const cancel = await visible('Cancel invitation', 3000).catch(() => null);
-    if (cancel) await tap('Cancel invitation').catch(() => {});
-    await device('shell', 'pm', 'clear', app).catch(() => {});
-    await device('uninstall', receiver).catch(() => {});
-    await device('shell', 'rm', '-f', uiPath).catch(() => {});
-  }
-  if (pair) {
-    try {
-      const response = await fetch(`${pair.origin}/v1/pairs/${pair.pairId}`, { method: 'DELETE', headers: { Authorization: `Bearer ${pair.machineToken}` }, redirect: 'error' });
-      assert.ok(response.ok || [403, 404].includes(response.status));
-      pair = undefined;
-    } catch { console.error('FAIL: persistent cleanup unconfirmed; private credential retained'); process.exitCode = 1; }
-  }
-  if (directory && !pair) await rm(directory, { recursive: true, force: true });
+  if (stopped && revoked && reset && !process.exitCode) console.log('PASS machine, private credential, receiver and emulator cleanup');
 }
