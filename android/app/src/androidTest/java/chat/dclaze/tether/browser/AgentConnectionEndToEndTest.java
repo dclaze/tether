@@ -148,7 +148,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             ClipboardManager clipboard = app.getSystemService(ClipboardManager.class);
             instrumentation.runOnMainSync(() -> {
                 clipboard.clearPrimaryClip();
-                Button button = findButton(activity.getWindow().getDecorView(), "Connect agent");
+                Button button = findButton(activity.getWindow().getDecorView(), "+ Add agent");
                 assertNotNull(button);
                 assertTrue(button.performClick());
             });
