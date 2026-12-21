@@ -65,6 +65,11 @@ async function main() {
       if (result.state === 'closed') throw new Error('MCP peer disconnected during pairing');
       return result.state === 'connected' ? result : null;
     });
+    if (process.env.TETHER_TEST_DIAGNOSTICS === 'true') {
+      assert.ok(status.pairingDiagnostics?.includes('ready'), 'Expected opt-in lifecycle diagnostics through the authenticated peer');
+      assert.ok(status.pairingDiagnostics.every(event => !event.includes('://')), 'Diagnostics must not contain URLs');
+      process.stdout.write('Opt-in bounded pairing diagnostics reached MCP status.\n');
+    }
     assert.equal(status.path, 'direct'); process.stdout.write('Direct authenticated fixture connected.\n');
     await waitFor(() => privateFile('mcp-fixture-ready'));
     assert.equal((await call('show_jolt')).data.allowed, false, 'Restore must default off');

@@ -2,6 +2,7 @@ plugins { id 'com.android.application' }
 
 def shareRelayFixture = providers.gradleProperty('shareRelayFixture').orNull == 'true'
 def agentUiFixture = providers.gradleProperty('agentUiFixture').orNull == 'true'
+def pairingDiagnostics = providers.gradleProperty('temporaryPairingDiagnostics').orNull == 'true'
 def signalingOrigin = providers.gradleProperty('agentSignalingOrigin').orElse('').get()
 def appLinkOrigin = new URI(signalingOrigin ?: 'https://tether.invalid')
 
@@ -18,6 +19,8 @@ android {
     buildFeatures { buildConfig true }
     defaultConfig {
         buildConfigField 'boolean', 'SHARE_RELAY_FIXTURE', 'false'
+        // Explicitly enabled only for an owner-requested temporary diagnostic build.
+        buildConfigField 'boolean', 'TEMPORARY_PAIRING_DIAGNOSTICS', pairingDiagnostics.toString()
         buildConfigField 'String', 'AGENT_SIGNALING_ORIGIN', groovy.json.JsonOutput.toJson(signalingOrigin)
         buildConfigField 'String', 'AGENT_STUN_SERVER', groovy.json.JsonOutput.toJson(providers.gradleProperty('agentStunServer').orElse('stun:stun.l.google.com:19302').get())
         manifestPlaceholders.shareFixtureCleartext = 'false'
@@ -27,8 +30,8 @@ android {
         minSdk 26
         targetSdk 35
         testInstrumentationRunner 'android.test.InstrumentationTestRunner'
-        versionCode 22
-        versionName '0.22.0-connection-preview'
+        versionCode 23
+        versionName '0.23.0-connection-diagnostics-preview'
         ndk { abiFilters 'arm64-v8a' }
     }
     signingConfigs {

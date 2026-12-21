@@ -11,6 +11,26 @@ import { sealPairOffer, openPairOffer, makePairEnrollmentProof, derivePairEnroll
 const enrollmentId = '0-test-machine';
 const enrollmentKey = createSignalKey();
 
+test('temporary room diagnostics are host-only, allowlisted, bounded, and visible only to the joined peer', async t => {
+  const f = fixture();
+  t.after(() => f.db.close());
+  const room = (await f.send('/v1/rooms', 'POST', null, {})).body;
+  const path = `/v1/rooms/${room.id}`;
+  const event = { event: 'ready' };
+  assert.equal((await f.send(path + '/diagnostics', 'POST', room.inviteToken, event)).status, 403);
+  assert.equal((await f.send(path + '/diagnostics', 'POST', room.hostToken, {event:'ready', text:'private'})).status, 400);
+  assert.equal((await f.send(path + '/diagnostics', 'POST', room.hostToken, {event:'private'})).status, 400);
+  assert.equal((await f.send(path + '/diagnostics', 'POST', room.hostToken, event)).status, 200);
+  const peer = (await f.send(path + '/join', 'POST', room.inviteToken, {})).body.peerToken;
+  assert.equal((await f.send(path + '/diagnostics', 'POST', peer, event)).status, 403);
+  assert.deepEqual((await f.send(path + '/state', 'GET', room.hostToken)).body.diagnostics, undefined);
+  assert.deepEqual((await f.send(path + '/state', 'GET', peer)).body.diagnostics, ['ready']);
+  for (let i=0; i<19; i++) { f.advance(1000); await f.send(path + '/diagnostics', 'POST', room.hostToken, {event:'background'}); }
+  assert.equal((await f.send(path + '/state', 'GET', peer)).body.diagnostics.length, 16);
+  f.advance(120001);
+  assert.equal((await f.send(path + '/state', 'GET', peer)).status, 404);
+});
+
 function fixture(start = 1_800_000_000_000, maxRooms = 2, configured = true) {
   const db = new DatabaseSync(':memory:');
   db.exec(readFileSync(new URL('rendezvous-schema.sql', import.meta.url), 'utf8'));

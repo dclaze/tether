@@ -63,6 +63,8 @@ jobs:
         run: |
           args=()
           if [ -n "$TETHER_SIGNALING_ORIGIN" ]; then args+=("-PagentSignalingOrigin=$TETHER_SIGNALING_ORIGIN"); fi
+          # Only explicitly named one-off diagnostic tags enable pairing telemetry.
+          if [[ "${GITHUB_REF_TYPE}" == tag && "${GITHUB_REF_NAME}" == *-diagnostics ]]; then args+=("-PtemporaryPairingDiagnostics=true"); fi
           ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.1.12297006" ./gradlew --no-daemon :app:assembleDebug "${args[@]}"
       - name: Verify preview package and signing identity
         run: |

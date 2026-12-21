@@ -31,6 +31,7 @@ const transportAuthorized = () => pairTransportAuthorized({
 });
 const sleep = ms => delay(ms, undefined, { signal: abort.signal }).catch(() => {});
 const stage = stage => emit({ type: 'stage', stage });
+const diagnosticEvents = new Set(['ready', 'copied', 'foreground', 'background', 'pending', 'connecting', 'failed', 'stopped']);
 
 function reportFailure(type, error) {
   if (stopped) return;
@@ -216,9 +217,14 @@ async function runRoom(invitation, stun, mode, failures = 0) {
   stage('awaiting-owner-approval');
   emit({ type: 'awaiting-owner-approval' });
   let received;
+  let lastDiagnostics = '';
   while (!stopped && !lost && Date.now() < invitation.expiresAt && !received) {
     const state = await request(invitation, 'GET', `/${invitation.id}/state?after=0`, joined.peerToken);
     if (state.expiresAt !== invitation.expiresAt || !Array.isArray(state.messages) || state.messages.length > 1) throw new Error('Invalid room state');
+    if (Array.isArray(state.diagnostics) && state.diagnostics.length <= 16 && state.diagnostics.every(event => diagnosticEvents.has(event))) {
+      const encoded = JSON.stringify(state.diagnostics);
+      if (encoded !== lastDiagnostics) { lastDiagnostics = encoded; emit({ type: 'pairing-diagnostics', events: state.diagnostics, expiresAt: invitation.expiresAt }); }
+    }
     if (state.messages.length) {
       const message = state.messages[0];
       if (!state.approved || message.type !== 'offer' || message.seq !== 1) throw new Error('Invalid offer');

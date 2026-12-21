@@ -65,7 +65,12 @@ async function nodes() {
 
 async function visible(label, timeout = 35000) {
   const match = typeof label === 'string' ? text => text.toLowerCase() === label.toLowerCase() : text => label.test(text);
-  return waitFor(String(label), async () => (await nodes()).find(node => node.enabled && [node.text, node.description].some(text => text && match(text))), timeout);
+  return waitFor(String(label), async () => {
+    // UiAutomator can lose its accessibility session while Android replaces a
+    // dead application process. A bounded retry observes the actual new view.
+    const snapshot = await nodes().catch(() => []);
+    return snapshot.find(node => node.enabled && [node.text, node.description].some(text => text && match(text)));
+  }, timeout);
 }
 
 async function tap(label) {
@@ -156,20 +161,23 @@ async function run() {
   const signature = await exec(join(buildTools, 'apksigner'), ['verify', '--print-certs', apk]);
   assert.ok(signature.stdout.includes(`Signer #1 certificate SHA-256 digest: ${expectedSigner}`), 'APK signer mismatch');
   assert.ok(origin?.startsWith('https://') && process.env.TETHER_TEST_HOSTED === '1', 'Hosted synthetic test requires explicit opt-in and origin');
+  stage = 'build private clipboard receiver';
   directory = await mkdtemp('/tmp/tether-device-e2e-');
   if (screenshotDirectory) await mkdir(screenshotDirectory, { recursive: true, mode: 0o700 });
   const fixture = fileURLToPath(new URL('./device-fixture/build.sh', import.meta.url));
   await exec(fixture, [directory], { timeout: 60000 });
+  stage = 'install isolated APKs and reset emulator';
   deviceTouched = true;
   await device('uninstall', receiver).catch(() => {});
   await device('install', join(directory, 'receiver.apk'));
   await device('install', '-r', apk);
   await device('shell', 'pm', 'clear', app);
-  await device('shell', 'am', 'start', '-n', display);
+  await device('shell', 'am', 'start', '-W', '-n', display);
   // An already-granted overlay permission suppresses the first-use prompt.
   if (await visible('Later', 3500).catch(() => null)) await tap('Later');
   await visible('+ Add agent');
   await evidence('01-home');
+  stage = 'start isolated machine service';
   env = { ...process.env, TETHER_SIGNALING_ORIGIN: origin, CHROMIUM_PATH: process.env.CHROMIUM_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' };
   delete env.TETHER_PAIR_ENROLLMENT_ID;
   delete env.TETHER_PAIR_ENROLLMENT_KEY_FILE;
@@ -189,6 +197,10 @@ async function run() {
     await persistent();
     return;
   }
+  if (process.env.TETHER_TEST_COLD_PROCESS_EXPIRY_ONLY === '1') {
+    await expireCopiedInvitation();
+    return;
+  }
   stage = 'copy invitation and return';
   await tap('+ Add agent');
   await visible('Copy invitation');
@@ -204,15 +216,32 @@ async function run() {
   }, 10000);
   stage = 'validate private invitation';
   copiedInvitation(raw);
-  stage = 'return to Tether after copy';
   await device('shell', 'run-as', receiver, 'rm', 'files/invitation');
-  await device('shell', 'am', 'start', '-n', display);
-  await visible('Waiting for assistant');
-  await evidence('04-returned-waiting');
+  const coldProcess = process.env.TETHER_TEST_COLD_PROCESS === '1';
+  await visible('Tether isolated clipboard receiver');
+  const oldPid = (await device('shell', 'pidof', app)).trim();
+  if (coldProcess) {
+    stage = 'kill background synthetic Tether process';
+    assert.match(oldPid, /^\d+$/, 'Expected one synthetic Tether process before process-death test');
+    // An emulator app UID can signal only its own debuggable test APK. Unlike
+    // force-stop, SIGKILL exercises lost process memory without marking the app stopped.
+    await device('shell', 'run-as', app, 'kill', '-9', oldPid);
+    await waitFor('cached Tether process killed', async () => !(await device('shell', 'pidof', app).catch(() => '')).trim(), 10000);
+  }
   const inviteFile = join(directory, 'invite.json');
   await writeFile(inviteFile, raw, { mode: 0o600 });
-  stage = 'assistant join and explicit approval';
+  stage = 'assistant claims invitation while Tether is away';
   await call('connect', { inviteFile, harness: { name: harnessName, avatarPng } });
+  await waitFor('machine claimed invitation', async () => await state() === 'awaiting-owner-approval');
+  assert.notEqual(await state(), 'connected', 'Assistant connected while Tether was absent');
+  stage = 'cold or warm return for explicit owner approval';
+  await device('shell', 'am', 'start', '-W', '-n', display);
+  if (coldProcess) {
+    await waitFor('new Tether process after cold start', async () => {
+      const newPid = (await device('shell', 'pidof', app).catch(() => '')).trim();
+      return /^\d+$/.test(newPid) && newPid !== oldPid;
+    }, 10000);
+  }
   await visible('Approve assistant?');
   await visible(new RegExp(harnessName));
   assert.notEqual(await state(), 'connected', 'Assistant connected before approval');
@@ -223,7 +252,7 @@ async function run() {
   assert.ok(['direct', 'relay', 'unknown'].includes(status.path), 'Missing negotiated path');
   const topology = await visible(new RegExp(`Jolt\\. ${harnessName}.*Connected`));
   await evidence('06-connected');
-  console.log(`PASS hosted copy, background return, explicit emulator consent, identity and path=${status.path}`);
+  console.log(`PASS hosted copy, claim while Tether was away, ${coldProcess ? 'cold process' : 'warm'} return, explicit emulator consent, identity and path=${status.path}`);
   stage = 'Jolt reaction and message';
   await verifyRenderedReaction(topology.bounds);
   const message = 'Synthetic E2E Jolt message';
@@ -249,6 +278,7 @@ async function run() {
   try { allowed = (await call('jolt_message', { text: 'Forbidden after revoke' })).allowed; } catch {}
   assert.notEqual(allowed, true, 'Access remained after disconnect');
   console.log('PASS emulator owner disconnect and machine access denied');
+  if (process.env.TETHER_TEST_COLD_PROCESS_EXPIRY === '1') await expireCopiedInvitation();
   if (enrollment) {
     // Start a fresh named service process for the second distinct approval.
     await stopMachine();
@@ -256,6 +286,37 @@ async function run() {
     started = true;
     await persistent();
   }
+}
+
+async function expireCopiedInvitation() {
+  stage = 'copy second invitation for cold expiry';
+  await tap('+ Add agent');
+  await tap('Copy invitation');
+  await visible('Waiting for assistant');
+  stage = 'switch to private clipboard receiver for expiry';
+  await device('shell', 'am', 'start', '-n', `${receiver}/.ClipboardReceiver`);
+  stage = 'read private expiry invitation';
+  const raw = await waitFor('private clipboard read', async () => {
+    try { await device('shell', 'run-as', receiver, 'test', '-f', 'files/invitation'); return await device('exec-out', 'run-as', receiver, 'cat', 'files/invitation'); } catch { return false; }
+  }, 10000);
+  stage = 'validate original expiry invitation deadline';
+  const deadline = copiedInvitation(raw).expiresAt;
+  stage = 'kill isolated Tether process for expiry';
+  await device('shell', 'run-as', receiver, 'rm', 'files/invitation');
+  await visible('Tether isolated clipboard receiver');
+  const pid = (await device('shell', 'pidof', app).catch(() => '')).trim();
+  assert.match(pid, /^\d+$/);
+  await device('shell', 'run-as', app, 'kill', '-9', pid);
+  await waitFor('second Tether process gone', async () => !(await device('shell', 'pidof', app).catch(() => '')).trim(), 10000);
+  stage = 'original broker invitation deadline elapses';
+  await pause(Math.max(0, deadline - Date.now()) + 500);
+  await device('shell', 'am', 'start', '-n', display);
+  stage = 'expired invitation cannot restore';
+  await visible('Invitation expired. Add agent to try again.');
+  await visible('+ Add agent');
+  assert.equal(await state(), 'closed');
+  await evidence('16-cold-expired');
+  console.log('PASS cold-start invitation expiry at original broker deadline; no authorization restored');
 }
 
 async function openPrivateLink(link) {
