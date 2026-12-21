@@ -233,6 +233,14 @@ async function run() {
   stage = 'assistant claims invitation while Tether is away';
   await call('connect', { inviteFile, harness: { name: harnessName, avatarPng } });
   await waitFor('machine claimed invitation', async () => await state() === 'awaiting-owner-approval');
+  if (process.env.TETHER_TEST_DIAGNOSTICS === '1') {
+    const status = await waitFor('temporary pairing diagnostic codes', async () => {
+      const current = await call('status');
+      return current.pairingDiagnostics?.includes('ready') && current.pairingDiagnostics?.includes('copied') ? current : null;
+    });
+    assert.ok(status.pairingDiagnostics.every(code => ['ready', 'copied', 'foreground', 'background', 'pending', 'connecting', 'failed', 'stopped'].includes(code)));
+    console.log(`PASS hosted phone pairing diagnostic codes observed: ${status.pairingDiagnostics.join(', ')}`);
+  }
   assert.notEqual(await state(), 'connected', 'Assistant connected while Tether was absent');
   stage = 'cold or warm return for explicit owner approval';
   await device('shell', 'am', 'start', '-W', '-n', display);
