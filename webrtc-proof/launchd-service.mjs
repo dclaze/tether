@@ -1,12 +1,13 @@
 import { execFile } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, isAbsolute } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { serviceDirectory } from './durable-client.mjs';
 import { readEnrollmentSeed } from './enrollment-key.mjs';
 import { verifyPairDirectory } from './pair-store.mjs';
+import { harnessDisplayName } from './harness-profile.mjs';
 
 const launchctl = promisify(execFile);
 const daemon = fileURLToPath(new URL('./durable-agent.mjs', import.meta.url));
@@ -20,6 +21,10 @@ export async function makeLaunchAgent(name, pairFile, environment = process.env)
   const label = `org.tether.agent.${name}`;
   const env = Object.fromEntries(['CHROMIUM_PATH', 'TETHER_SIGNALING_ORIGIN', 'TETHER_PAIR_ENROLLMENT_ID', 'TETHER_PAIR_ENROLLMENT_KEY_FILE']
     .filter(name => typeof environment[name] === 'string' && environment[name]).map(name => [name, environment[name]]));
+  const nameProfile = harnessDisplayName(environment.TETHER_HARNESS_NAME);
+  if (nameProfile) env.TETHER_HARNESS_NAME = nameProfile;
+  const avatarPath = environment.TETHER_HARNESS_AVATAR_FILE;
+  if (typeof avatarPath === 'string' && avatarPath.length <= 4096 && isAbsolute(avatarPath) && !/[\u0000-\u001f\u007f-\u009f]/.test(avatarPath)) env.TETHER_HARNESS_AVATAR_FILE = avatarPath;
   if (env.TETHER_PAIR_ENROLLMENT_KEY_FILE) await readEnrollmentSeed(env.TETHER_PAIR_ENROLLMENT_KEY_FILE);
   const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
