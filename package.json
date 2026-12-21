@@ -19,7 +19,9 @@
     "start": "node example.mjs",
     "mcp": "node browser/mcp.mjs",
     "mcp:agent": "node webrtc-proof/mcp.mjs",
-    "bundle": "sh browser/pack.sh"
+    "bundle": "sh browser/pack.sh",
+    "test:device": "node webrtc-proof/device-local-e2e.mjs",
+    "test:device:hosted": "node webrtc-proof/device-preview-e2e.mjs"
   },
   "engines": {
     "node": ">=22.13"

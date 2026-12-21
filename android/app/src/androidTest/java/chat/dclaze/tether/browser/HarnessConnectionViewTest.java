@@ -7,6 +7,10 @@ import android.test.ActivityInstrumentationTestCase2;
 import android.util.Base64;
 import android.view.View;
 import java.io.ByteArrayOutputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import android.os.SystemClock;
+import android.content.Context;
 import org.json.JSONObject;
 
 @SuppressWarnings("deprecation")
@@ -31,6 +35,51 @@ public final class HarnessConnectionViewTest extends ActivityInstrumentationTest
         supplied.compress(Bitmap.CompressFormat.PNG, 100, output);
         String avatar = Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP);
         return new JSONObject().put("name", "Demo harness").put("avatar", avatar);
+    }
+
+
+    public void testAgentActivityAnimatesVisibleConnectedJolt() throws Exception {
+        getInstrumentation().getTargetContext().getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE)
+            .edit().putBoolean("joltPromptShown", true).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
+        MainActivity activity = getActivity();
+        getInstrumentation().runOnMainSync(() -> {
+            try {
+                Field state = MainActivity.class.getDeclaredField("agentState");
+                state.setAccessible(true);
+                state.set(activity, "connected:direct:session");
+                Method update = MainActivity.class.getDeclaredMethod("updateHarnessConnection");
+                update.setAccessible(true);
+                update.invoke(activity);
+                Field home = MainActivity.class.getDeclaredField("homeJolt");
+                home.setAccessible(true);
+                Field connection = MainActivity.class.getDeclaredField("harnessConnection");
+                connection.setAccessible(true);
+                HarnessConnectionView visible = (HarnessConnectionView) connection.get(activity);
+                assertTrue(visible.isShown());
+                assertFalse(((JoltView) home.get(activity)).isShown());
+                Field mascot = HarnessConnectionView.class.getDeclaredField("jolt");
+                mascot.setAccessible(true);
+                JoltView jolt = (JoltView) mascot.get(visible);
+                Field animation = JoltView.class.getDeclaredField("animateUntil");
+                animation.setAccessible(true);
+                Field motion = JoltView.class.getDeclaredField("motionAllowed");
+                motion.setAccessible(true);
+                motion.setBoolean(jolt, true);
+                Method action = MainActivity.class.getDeclaredMethod("canvasAction", String.class, String.class);
+                action.setAccessible(true);
+                for (String type : new String[]{"jolt_react", "jolt_message"}) {
+                    animation.setLong(jolt, 0);
+                    jolt.layout(0, 0, 144, 144);
+                    Bitmap still = Bitmap.createBitmap(144, 144, Bitmap.Config.ARGB_8888);
+                    jolt.draw(new Canvas(still));
+                    assertTrue((Boolean) action.invoke(activity, type, "Synthetic reaction"));
+                    assertTrue(type + " starts the visible mascot animation", animation.getLong(jolt) > SystemClock.uptimeMillis());
+                    Bitmap active = Bitmap.createBitmap(144, 144, Bitmap.Config.ARGB_8888);
+                    jolt.draw(new Canvas(active));
+                    assertFalse(type + " renders a different mascot frame", still.sameAs(active));
+                }
+            } catch (ReflectiveOperationException failure) { throw new AssertionError(failure); }
+        });
     }
 
     public void testProfileValidationAndRenderedPath() throws Exception {

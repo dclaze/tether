@@ -1,0 +1,309 @@
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { readPair, pairFileStatus } from './pair-store.mjs';
+import { callTether, startTether } from './durable-client.mjs';
+
+const exec = promisify(execFile);
+const serial = process.env.ANDROID_SERIAL;
+const apk = process.env.TETHER_TEST_APK;
+const expectedHash = process.env.TETHER_TEST_APK_SHA256;
+const expectedSigner = process.env.TETHER_TEST_SIGNER_SHA256;
+const origin = process.env.TETHER_TEST_SIGNALING_ORIGIN;
+const adb = process.env.ADB || `${process.env.HOME}/Library/Android/sdk/platform-tools/adb`;
+const app = 'chat.dclaze.tether.browser.jolt2';
+const receiver = 'org.tether.test.clipboard';
+const service = `device-${process.pid}`;
+const harnessName = 'Synthetic E2E agent';
+const avatarPng = 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAa0lEQVR4nO3WsQ3AIAxEUU+ROVgyo6VnIyIGcHK2RchJV7jE/4kG7DivsXNMAAEEoAeM3r4HzKg3SwFP4SwEBkTiEQQHIBNHEQK8AipxBPH/GxCggkD28gCiCHQn12voYSrn+X9EAghAD7gBpT72422gOvEAAAAASUVORK5CYII=';
+const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+const screenshotDirectory = process.env.TETHER_TEST_EVIDENCE;
+const display = `${app}/chat.dclaze.tether.browser.MainActivity`;
+const uiPath = `/data/local/tmp/tether-${process.pid}.xml`;
+let stage = 'preflight';
+let started = false;
+let deviceTouched = false;
+let pairFile;
+let pair;
+let env;
+let directory;
+
+async function device(...args) {
+  return (await exec(adb, ['-s', serial, ...args], { timeout: 20000, maxBuffer: 4 * 1024 * 1024 })).stdout;
+}
+
+async function waitFor(label, check, timeout = 45000) {
+  const until = Date.now() + timeout;
+  while (Date.now() < until) {
+    const result = await check();
+    if (result) return result;
+    await pause(350);
+  }
+  throw new Error(`Timed out: ${label}`);
+}
+
+function decode(value) {
+  return value.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+}
+
+async function nodes() {
+  try {
+    await device('shell', 'uiautomator', 'dump', uiPath);
+    const xml = await device('exec-out', 'cat', uiPath);
+    return [...xml.matchAll(/<node\s[^>]+>/g)].map(([tag]) => {
+      const fields = Object.fromEntries([...tag.matchAll(/([\w-]+)="([^"]*)"/g)].map(([, key, value]) => [key, decode(value)]));
+      return { text: fields.text, description: fields['content-desc'], bounds: fields.bounds, enabled: fields.enabled === 'true' };
+    });
+  } finally { await device('shell', 'rm', '-f', uiPath).catch(() => {}); }
+}
+
+async function visible(label, timeout = 35000) {
+  const match = typeof label === 'string' ? text => text.toLowerCase() === label.toLowerCase() : text => label.test(text);
+  return waitFor(String(label), async () => (await nodes()).find(node => node.enabled && [node.text, node.description].some(text => text && match(text))), timeout);
+}
+
+async function tap(label) {
+  const { bounds } = await visible(label);
+  const [x1, y1, x2, y2] = bounds.match(/\d+/g).map(Number);
+  await device('shell', 'input', 'tap', String(Math.round((x1 + x2) / 2)), String(Math.round((y1 + y2) / 2)));
+}
+
+async function evidence(name) {
+  if (!screenshotDirectory) return;
+  const { stdout } = await exec(adb, ['-s', serial, 'exec-out', 'screencap', '-p'], { encoding: 'buffer', maxBuffer: 8 * 1024 * 1024 });
+  await writeFile(join(screenshotDirectory, `${name}.png`), stdout, { mode: 0o600 });
+}
+
+async function call(type, args = {}) {
+  const response = await callTether(service, { type, arguments: args });
+  assert.equal(response.ok, true, `SDK action failed: ${type}`);
+  return response.data;
+}
+
+const state = async () => (await call('status')).state;
+
+function copiedInvitation(raw) {
+  // Preview 21 uses raw JSON; later previews include onboarding prose around a single JSON object.
+  const text = raw.trim();
+  const json = text.startsWith('{') ? text : text.match(/\{[^{}]+\}/)?.[0];
+  assert.ok(json, 'Copied invitation missing');
+  const invite = JSON.parse(json);
+  assert.equal(invite.origin, origin, 'Unexpected signaling origin');
+  assert.ok(invite.expiresAt > Date.now(), 'Copied invitation expired');
+  return invite;
+}
+
+async function run() {
+  assert.match(serial || '', /^emulator-\d+$/, 'Explicit isolated emulator serial required');
+  assert.equal(await device('shell', 'getprop', 'ro.kernel.qemu').then(s => s.trim()), '1', 'Refusing non-emulator device');
+  assert.ok(apk && /^[a-f0-9]{64}$/.test(expectedHash || ''), 'Exact APK path and SHA-256 required');
+  assert.equal(createHash('sha256').update(await readFile(apk)).digest('hex'), expectedHash, 'APK checksum mismatch');
+  assert.match(expectedSigner || '', /^[a-f0-9]{64}$/, 'Exact signer SHA-256 required');
+  const buildTools = process.env.ANDROID_BUILD_TOOLS || `${process.env.ANDROID_HOME || `${process.env.HOME}/Library/Android/sdk`}/build-tools/35.0.0`;
+  const signature = await exec(join(buildTools, 'apksigner'), ['verify', '--print-certs', apk]);
+  assert.ok(signature.stdout.includes(`Signer #1 certificate SHA-256 digest: ${expectedSigner}`), 'APK signer mismatch');
+  assert.ok(origin?.startsWith('https://') && process.env.TETHER_TEST_HOSTED === '1', 'Hosted synthetic test requires explicit opt-in and origin');
+  directory = await mkdtemp('/tmp/tether-device-e2e-');
+  if (screenshotDirectory) await mkdir(screenshotDirectory, { recursive: true, mode: 0o700 });
+  const fixture = fileURLToPath(new URL('./device-fixture/build.sh', import.meta.url));
+  await exec(fixture, [directory], { timeout: 60000 });
+  deviceTouched = true;
+  await device('uninstall', receiver).catch(() => {});
+  await device('install', join(directory, 'receiver.apk'));
+  await device('install', '-r', apk);
+  await device('shell', 'pm', 'clear', app);
+  await device('shell', 'am', 'start', '-n', display);
+  await tap('Later');
+  await visible('+ Add agent');
+  await evidence('01-home');
+  env = { ...process.env, TETHER_SIGNALING_ORIGIN: origin, CHROMIUM_PATH: process.env.CHROMIUM_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' };
+  delete env.TETHER_PAIR_ENROLLMENT_ID;
+  delete env.TETHER_PAIR_ENROLLMENT_KEY_FILE;
+  const enrollment = process.env.TETHER_TEST_PERSISTENT_ENROLLMENT_ID;
+  const seed = process.env.TETHER_TEST_PERSISTENT_KEY_FILE;
+  if (enrollment || seed) {
+    assert.ok(enrollment && seed && /^15-smoke-[0-9]+$/.test(enrollment), 'An isolated pre-enrolled test identity is required');
+    env.TETHER_PAIR_ENROLLMENT_ID = enrollment;
+    env.TETHER_PAIR_ENROLLMENT_KEY_FILE = seed;
+  }
+  const result = await startTether(service, { env });
+  assert.equal(result.ok, true, 'Isolated named service failed to start');
+  started = true;
+  if (process.env.TETHER_TEST_PERSISTENT_ONLY === '1') {
+    assert.ok(enrollment, 'Persistent test enrollment required');
+    await persistent();
+    return;
+  }
+  stage = 'copy invitation and return';
+  await tap('+ Add agent');
+  await visible('Copy invitation');
+  await evidence('02-invite-ready');
+  await tap('Copy invitation');
+  await visible('Waiting for assistant');
+  await evidence('03-waiting');
+  stage = 'open private clipboard receiver';
+  await device('shell', 'am', 'start', '-n', `${receiver}/.ClipboardReceiver`);
+  stage = 'read private clipboard';
+  const raw = await waitFor('private clipboard read', async () => {
+    try { await device('shell', 'run-as', receiver, 'test', '-f', 'files/invitation'); return await device('exec-out', 'run-as', receiver, 'cat', 'files/invitation'); } catch { return false; }
+  }, 10000);
+  stage = 'validate private invitation';
+  copiedInvitation(raw);
+  stage = 'return to Tether after copy';
+  await device('shell', 'run-as', receiver, 'rm', 'files/invitation');
+  await device('shell', 'am', 'start', '-n', display);
+  await visible('Waiting for assistant');
+  await evidence('04-returned-waiting');
+  const inviteFile = join(directory, 'invite.json');
+  await writeFile(inviteFile, raw, { mode: 0o600 });
+  stage = 'assistant join and explicit approval';
+  await call('connect', { inviteFile, harness: { name: harnessName, avatarPng } });
+  await visible('Approve assistant?');
+  await visible(new RegExp(harnessName));
+  assert.notEqual(await state(), 'connected', 'Assistant connected before approval');
+  await evidence('05-consent');
+  await tap('Grant session');
+  await waitFor('machine connected', async () => await state() === 'connected', 60000);
+  const status = await call('status');
+  assert.ok(['direct', 'relay', 'unknown'].includes(status.path), 'Missing negotiated path');
+  await visible(new RegExp(`Jolt\\. ${harnessName}.*Connected`));
+  await evidence('06-connected');
+  console.log(`PASS hosted copy, background return, explicit emulator consent, identity and path=${status.path}`);
+  stage = 'Jolt reaction and message';
+  assert.equal((await call('jolt_react')).allowed, true);
+  await pause(180);
+  await evidence('07-react');
+  const message = 'Synthetic E2E Jolt message';
+  assert.equal((await call('jolt_message', { text: message })).allowed, true);
+  await visible(`Jolt · ${message}`);
+  await evidence('08-message');
+  stage = 'decision and actual owner suggestion';
+  const title = 'Synthetic E2E decision';
+  assert.equal((await call('present_decision', { title, options: ['Accept test choice', 'Decline test choice'] })).allowed, true);
+  await visible('Accept test choice');
+  await evidence('09-decision');
+  await tap('Accept test choice');
+  await waitFor('decision response', async () => (await call('events')).events.some(event => event.text === 'Accept test choice'));
+  console.log('PASS Jolt reaction and message dispatch, visible device decision and authenticated emulator owner suggestion');
+  stage = 'disconnect and revoke';
+  await call('show_home');
+  await tap(/✓ Connected/);
+  await tap('Disconnect');
+  await waitFor('machine closed', async () => await state() === 'closed', 45000);
+  await visible('+ Add agent');
+  await evidence('10-disconnected');
+  let allowed = false;
+  try { allowed = (await call('jolt_message', { text: 'Forbidden after revoke' })).allowed; } catch {}
+  assert.notEqual(allowed, true, 'Access remained after disconnect');
+  console.log('PASS emulator owner disconnect and machine access denied');
+  if (enrollment) await persistent();
+}
+
+async function openPrivateLink(link) {
+  assert.ok(link.startsWith(`${origin}/connect#`) && /^https:\/\/[a-zA-Z0-9./_#=\-]+$/.test(link));
+  // Keep the capability off the host command line and suppress Android's intent echo.
+  const child = spawn(adb, ['-s', serial, 'shell'], { stdio: ['pipe', 'ignore', 'ignore'] });
+  const done = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', code => code === 0 ? resolve() : reject(new Error('Private App Link dispatch failed')));
+  });
+  child.stdin.end(`am start -a android.intent.action.VIEW -d '${link}' -p ${app} >/dev/null\nexit\n`);
+  await done;
+}
+
+async function scrollConsent() {
+  const size = (await device('shell', 'wm', 'size')).match(/(\d+)x(\d+)/);
+  assert.ok(size, 'Emulator screen size missing');
+  const width = Number(size[1]), height = Number(size[2]);
+  await device('shell', 'input', 'swipe', String(Math.round(width / 2)), String(Math.round(height * .76)), String(Math.round(width / 2)), String(Math.round(height * .28)), '400');
+}
+
+async function consentTap(label) {
+  if (!await visible(label, 3000).catch(() => null)) await scrollConsent();
+  await tap(label);
+}
+
+async function persistent() {
+  stage = 'persistent setup';
+  // Grant only platform prerequisites on this isolated emulator. The app's owner
+  // setting and durable scope must still go through its explicit consent UI.
+  await device('shell', 'appops', 'set', app, 'SYSTEM_ALERT_WINDOW', 'allow');
+  await device('shell', 'pm', 'grant', app, 'android.permission.POST_NOTIFICATIONS');
+  pairFile = join(directory, 'pair.json');
+  const created = await call('connect_persistent', { pairFile, harness: { name: harnessName, avatarPng } });
+  pair = await readPair(pairFile);
+  assert.equal(pair.origin, origin);
+  await openPrivateLink(created.link);
+  await visible('Approve assistant?');
+  await consentTap('Set up background Jolt');
+  await tap('Allow restore');
+  await visible('Approve assistant?');
+  await consentTap('Keep this pairing until I revoke it');
+  await evidence('11-persistent-consent');
+  assert.notEqual(await state(), 'connected', 'Persistent connection opened before consent');
+  await consentTap('Grant session');
+  await waitFor('persistent connection', async () => await state() === 'connected', 90000);
+  await evidence('12-persistent-connected');
+  stage = 'background access and restart';
+  await device('shell', 'input', 'keyevent', '3');
+  assert.equal((await call('show_jolt')).allowed, true);
+  assert.equal((await call('jolt_message', { text: 'Synthetic persistent Jolt message' })).allowed, true);
+  await pause(350);
+  await evidence('13-background-jolt');
+  assert.equal((await call('view_canvas')).allowed, false);
+  await callTether(service, { type: 'stop' });
+  started = false;
+  await waitFor('old machine service gone', async () => {
+    try { await callTether(service, { type: 'status' }); return false; } catch { return true; }
+  });
+  assert.equal((await startTether(service, { env })).ok, true);
+  started = true;
+  await call('resume_persistent', { pairFile, harness: { name: harnessName, avatarPng } });
+  await waitFor('reconnected without new approval', async () => await state() === 'connected', 120000);
+  assert.equal((await call('jolt_message', { text: 'Synthetic restarted SDK message' })).allowed, true);
+  assert.equal((await call('view_canvas')).allowed, false);
+  await device('shell', 'am', 'start', '-n', display);
+  await visible(/✓ Connected/);
+  await evidence('14-restarted-connected');
+  console.log('PASS persistent explicit approval, background Jolt, offscreen canvas denied and restarted machine reconnect');
+  stage = 'persistent owner revoke';
+  await tap(/✓ Connected/);
+  await tap('Disconnect');
+  await waitFor('persistent machine closed', async () => await state() === 'closed', 90000);
+  await visible('+ Add agent');
+  await evidence('15-persistent-revoked');
+  const response = await fetch(`${pair.origin}/v1/pairs/${pair.pairId}/state`, { headers: { Authorization: `Bearer ${pair.machineToken}` }, redirect: 'error' });
+  assert.ok([403, 404].includes(response.status), 'Persistent server grant still exists');
+  assert.equal(await pairFileStatus(pairFile), 'missing', 'Machine credential not removed');
+  pair = undefined;
+  console.log('PASS persistent owner revoke, server rejects old credential and local credential removed');
+}
+
+try { await run(); }
+catch (error) { console.error(`FAIL during ${stage}${error.message.startsWith("Timed out:") ? ` (${error.message})` : ""}`); process.exitCode = 1; }
+finally {
+  if (started) {
+    await call('disconnect').catch(() => {});
+    await callTether(service, { type: 'stop' }).catch(() => {});
+  }
+  if (deviceTouched) {
+    await device('shell', 'am', 'start', '-n', display).catch(() => {});
+    const cancel = await visible('Cancel invitation', 3000).catch(() => null);
+    if (cancel) await tap('Cancel invitation').catch(() => {});
+    await device('shell', 'pm', 'clear', app).catch(() => {});
+    await device('uninstall', receiver).catch(() => {});
+    await device('shell', 'rm', '-f', uiPath).catch(() => {});
+  }
+  if (pair) {
+    try {
+      const response = await fetch(`${pair.origin}/v1/pairs/${pair.pairId}`, { method: 'DELETE', headers: { Authorization: `Bearer ${pair.machineToken}` }, redirect: 'error' });
+      assert.ok(response.ok || [403, 404].includes(response.status));
+      pair = undefined;
+    } catch { console.error('FAIL: persistent cleanup unconfirmed; private credential retained'); process.exitCode = 1; }
+  }
+  if (directory && !pair) await rm(directory, { recursive: true, force: true });
+}

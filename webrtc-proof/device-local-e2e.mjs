@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { createConnection } from 'node:net';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+const exec = promisify(execFile);
+const adb = process.env.ADB || `${process.env.HOME}/Library/Android/sdk/platform-tools/adb`;
+const serial = process.env.ANDROID_SERIAL;
+const app = 'chat.dclaze.tether.browser.jolt2.sharetest';
+const testRunner = `${app}.test/android.test.InstrumentationTestRunner`;
+const path = name => fileURLToPath(new URL(name, import.meta.url));
+const children = new Set();
+let reversed = false;
+let installed = false;
+let stage = 'preflight';
+const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+const env = { ...process.env, ADB: adb, ANDROID_SERIAL: serial };
+for (const key of Object.keys(env)) if (/^TETHER_(SIGNALING_ORIGIN|PAIR_ENROLLMENT|HOSTED_FIXTURE|TEST_MACHINE_SCRIPT)/.test(key)) delete env[key];
+
+async function device(...args) {
+  return (await exec(adb, ['-s', serial, ...args], { timeout: 20000 })).stdout;
+}
+
+function child(command, args) {
+  const proc = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  children.add(proc);
+  let output = '';
+  proc.stdout.on('data', chunk => { output += chunk; });
+  proc.stderr.resume();
+  const done = new Promise((resolve, reject) => {
+    proc.once('error', reject);
+    proc.once('close', code => { children.delete(proc); resolve({ code, output }); });
+  });
+  // Capture outputs in memory; fixtures may hold private invitations during a failure.
+  return { proc, done, output: () => output };
+}
+
+function portInUse() {
+  return new Promise(resolve => {
+    const socket = createConnection(28765, '127.0.0.1');
+    socket.once('connect', () => { socket.destroy(); resolve(true); });
+    socket.once('error', () => resolve(false));
+  });
+}
+
+function instrument(method) {
+  return child(adb, ['-s', serial, 'shell', 'am', 'instrument', '-w', '-r', '-e', 'class', `chat.dclaze.tether.browser.${method}`, testRunner]);
+}
+
+async function passed(test, count) {
+  const result = await test.done;
+  assert.equal(result.code, 0, 'Instrumentation process failed');
+  assert.match(result.output, new RegExp(`OK \\(${count} tests?\\)`), 'Instrumentation assertion failed');
+}
+
+async function run() {
+  assert.match(serial || '', /^emulator-\d+$/, 'Select an isolated emulator explicitly');
+  assert.equal((await device('shell', 'getprop', 'ro.kernel.qemu')).trim(), '1');
+  assert.equal(await portInUse(), false, 'Fixture port 28765 is busy');
+  assert.ok(!(await device('reverse', '--list')).includes('tcp:28765'), 'Fixture reverse port is busy');
+  await device('install', '-r', process.env.TETHER_FIXTURE_APK || path('../android/app/build/outputs/apk/debug/app-debug.apk'));
+  installed = true;
+  await device('install', '-r', process.env.TETHER_FIXTURE_TEST_APK || path('../android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk'));
+  await device('shell', 'pm', 'clear', app);
+  await device('reverse', 'tcp:28765', 'tcp:28765');
+  reversed = true;
+  stage = 'connected Jolt rendering';
+  await passed(instrument('HarnessConnectionViewTest'), 2);
+  console.log('PASS connected Jolt animation and rendered harness profile/path');
+  stage = 'local TLS copy, background return and full agent SDK';
+  const broker = child(process.execPath, [path('./android-fixture/rendezvous-server.mjs')]);
+  for (let count = 0; count < 50 && !broker.output().includes('fixture ready'); count++) await sleep(100);
+  assert.ok(broker.output().includes('fixture ready'), 'Local TLS broker failed to start');
+  await device('shell', 'pm', 'clear', app);
+  await passed(instrument('AgentConnectionEndToEndTest#testCopiedInvitationSurvivesHome'), 1);
+  await device('shell', 'pm', 'clear', app);
+  await passed(instrument('AgentConnectionEndToEndTest#testCopiedInvitationSurvivesActivityDestruction'), 1);
+  await device('shell', 'pm', 'clear', app);
+  const phone = instrument('AgentConnectionEndToEndTest#testExternalMcpControlsBrowser');
+  const machine = child(process.execPath, [path('./mcp-android-e2e.mjs')]);
+  await Promise.all([passed(phone, 1), machine.done.then(result => assert.equal(result.code, 0, 'Agent SDK failed'))]);
+  broker.proc.kill();
+  await broker.done;
+  console.log('PASS copied invitation, lifecycle, direct SDK, Jolt message/reply, browser control and decision');
+  stage = 'local durable pairing/reconnect/revocation';
+  await device('shell', 'pm', 'clear', app);
+  const pairedPhone = instrument('AgentPairingTest#testPersistentPairing');
+  const pairedMachine = child(process.execPath, [path('./mcp-android-pairing-e2e.mjs')]);
+  await Promise.all([passed(pairedPhone, 1), pairedMachine.done.then(result => assert.equal(result.code, 0, 'Durable SDK failed'))]);
+  console.log('PASS persistent grant, Jolt and helper recovery, service restart, offline revoke retry and confirmation');
+}
+
+const timeout = setTimeout(() => {
+  console.error(`FAIL: local device fixture timed out during ${stage}`);
+  for (const proc of children) proc.kill();
+  process.exitCode = 1;
+}, 9 * 60 * 1000);
+try { await run(); }
+catch { console.error(`FAIL during ${stage}`); process.exitCode = 1; }
+finally {
+  clearTimeout(timeout);
+  for (const proc of children) proc.kill();
+  if (installed) await device('shell', 'pm', 'clear', app).catch(() => {});
+  if (reversed) await device('reverse', '--remove', 'tcp:28765').catch(() => {});
+}
