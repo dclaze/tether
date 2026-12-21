@@ -6,6 +6,7 @@ const digest = async value => hex(await crypto.subtle.digest('SHA-256', encoder.
 const slots = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const enrollmentPattern = /^(0|[1-9]|1[0-5])-[A-Za-z0-9_-]{1,48}$/;
+const diagnosticEvents = new Set(['ready', 'copied', 'foreground', 'background', 'pending', 'connecting', 'failed', 'stopped']);
 const decode = value => Uint8Array.from(atob(value.replaceAll('-', '+').replaceAll('_', '/') + '='.repeat((4 - value.length % 4) % 4)), character => character.charCodeAt(0));
 
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
@@ -183,7 +184,7 @@ export function createRendezvous({ db, rateKey, clock = Date.now, maxRooms = 64 
         if (result.meta.changes !== 1) fail(503, 'Capacity reached');
         return reply({ id, hostToken, inviteToken, expiresAt }, 201);
       }
-      const route = /^\/v1\/rooms\/([A-Za-z0-9_-]{22})(?:\/(join|approve|messages|state))?$/.exec(url.pathname);
+      const route = /^\/v1\/rooms\/([A-Za-z0-9_-]{22})(?:\/(join|approve|messages|state|diagnostics))?$/.exec(url.pathname);
       if (!route) fail(404, 'Endpoint not found');
       const auth = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.get('authorization') || '');
       if (!auth) fail(401, 'Capability required');
@@ -227,6 +228,11 @@ export function createRendezvous({ db, rateKey, clock = Date.now, maxRooms = 64 
           state.approved = true;
           delete state.harness;
           result = { approved: true };
+        } else if (request.method === 'POST' && action === 'diagnostics') {
+          if (role !== 'host') fail(403, 'Host only');
+          if (!onlyKeys(body, ['event']) || !diagnosticEvents.has(body.event)) fail(400, 'Invalid diagnostic');
+          state.diagnostics = [...(state.diagnostics || []).slice(-15), body.event];
+          result = { recorded: true };
         } else if (request.method === 'POST' && action === 'messages') {
           if (!state.approved) fail(403, 'Approval required');
           if (!onlyKeys(body, ['type', 'iv', 'ciphertext']) || !['offer', 'answer'].includes(body.type) ||
@@ -249,6 +255,7 @@ export function createRendezvous({ db, rateKey, clock = Date.now, maxRooms = 64 
           }
           result = { joined: Boolean(state.peer), approved: state.approved, expiresAt: row.expires_at,
             messages: messages.map(({ sender, ...message }) => message),
+            ...(role === 'peer' && state.diagnostics ? { diagnostics: state.diagnostics } : {}),
             ...(role === 'host' && !state.approved && state.harness ? { harness: state.harness } : {}) };
         } else if (request.method === 'DELETE' && !action) {
           if (role !== 'host') fail(403, 'Host only');

@@ -10,6 +10,7 @@ import { markRevocationPending, pairFileStatus, readPair, revokeStoredPair, veri
 const joinScript = fileURLToPath(new URL('./agent-join.mjs', import.meta.url));
 const safeStages = new Set(['starting-helper', 'starting-browser', 'creating-room', 'opening-local-page',
   'joining-room', 'enrolling-pair', 'storing-pair', 'awaiting-owner-approval', 'negotiating-webrtc']);
+const diagnosticEvents = new Set(['ready', 'copied', 'foreground', 'background', 'pending', 'connecting', 'failed', 'stopped']);
 
 export class AgentPeerBridge {
   constructor({ start = spawn, responseTimeout = 60000, recoveryBase = 1000, revocationBase = 15000,
@@ -44,11 +45,14 @@ export class AgentPeerBridge {
     this.lastFailureStage = null;
     this.lastFailureReason = null;
     this.lastFailureHttpStatus = null;
+    this.pairingDiagnostics = null;
+    this.pairingDiagnosticsTimer = null;
   }
 
   status() {
     return {
       state: this.state, path: this.path,
+      ...(this.pairingDiagnostics ? { pairingDiagnostics: this.pairingDiagnostics } : {}),
       ...(this.stage && ['joining', 'awaiting-owner-approval', 'answer-sent', 'reconnecting'].includes(this.state) ? { stage: this.stage } : {}),
       ...(this.lastFailureStage && this.state !== 'connected' ? {
         lastFailureStage: this.lastFailureStage,
@@ -202,6 +206,8 @@ export class AgentPeerBridge {
     this.stage = 'starting-helper';
     if (!preserveEvents) {
       this.lastFailureStage = this.lastFailureReason = this.lastFailureHttpStatus = null;
+      this.pairingDiagnostics = null;
+      clearTimeout(this.pairingDiagnosticsTimer);
     }
     if (!preserveEvents) this.events = [];
     const lines = createInterface({ input: child.stdout });
@@ -216,6 +222,16 @@ export class AgentPeerBridge {
   async receive(line, child) {
     if (this.child !== child || line.length > 4096) return;
     const event = JSON.parse(line);
+    if (event.type === 'pairing-diagnostics' && Number.isSafeInteger(event.expiresAt)
+        && event.expiresAt > Date.now() && event.expiresAt <= Date.now() + 125000
+        && Array.isArray(event.events) && event.events.length <= 16
+        && event.events.every(value => diagnosticEvents.has(value))) {
+      this.pairingDiagnostics = event.events.slice();
+      clearTimeout(this.pairingDiagnosticsTimer);
+      this.pairingDiagnosticsTimer = setTimeout(() => { this.pairingDiagnostics = null; }, event.expiresAt - Date.now());
+      this.pairingDiagnosticsTimer.unref();
+      return;
+    }
     if (event.type === 'stage' && safeStages.has(event.stage)) {
       this.stage = event.stage;
       return;

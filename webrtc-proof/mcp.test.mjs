@@ -29,6 +29,28 @@ async function waitFor(predicate) {
   assert.fail('Timed out waiting for fixture');
 }
 
+test('temporary pairing diagnostics expose only fixed codes and clear for a new connection', async t => {
+  let child = new FakeChild();
+  const bridge = new AgentPeerBridge({ start: () => child });
+  t.after(() => bridge.child && bridge.fail(bridge.child));
+  bridge.connect();
+  child.send({type:'pairing-diagnostics', events:['ready','background'], expiresAt:Date.now()+120000});
+  await waitFor(() => bridge.status().pairingDiagnostics?.length === 2);
+  assert.deepEqual(bridge.status().pairingDiagnostics, ['ready','background']);
+  child.send({type:'pairing-diagnostics', events:['private URL'], expiresAt:Date.now()+120000});
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(bridge.status().pairingDiagnostics, ['ready','background']);
+  child.send({type:'pairing-diagnostics', events:['failed'], expiresAt:Date.now()+80});
+  await waitFor(() => bridge.status().pairingDiagnostics?.[0] === 'failed');
+  await waitFor(() => bridge.status().pairingDiagnostics === undefined);
+  child.send({type:'pairing-diagnostics', events:['background'], expiresAt:Date.now()+120000});
+  await waitFor(() => bridge.status().pairingDiagnostics?.length === 1);
+  bridge.fail(child);
+  child = new FakeChild();
+  bridge.connect();
+  assert.equal(bridge.status().pairingDiagnostics, undefined);
+});
+
 test('MCP exposes only implemented phone actions and preserves approval', async t => {
   const calls = [];
   const peer = {

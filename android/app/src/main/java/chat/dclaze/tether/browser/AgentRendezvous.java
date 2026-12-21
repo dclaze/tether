@@ -63,6 +63,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     private final AgentPeer peer;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService network = new ThreadPoolExecutor(0, 1, 10, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+    private final ExecutorService diagnostics = new ThreadPoolExecutor(0, 1, 10, TimeUnit.SECONDS, new LinkedBlockingQueue<>(16));
     private volatile long generation;
     private String base, room, hostToken, inviteToken, key;
     private String stunServer;
@@ -74,6 +75,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     private boolean closed;
     private boolean foreground;
     private long cursor;
+    private int diagnosticsSent;
     private JSONObject pairingCandidate, pairing;
     private final AgentPairingStore pairingStore;
     private long pairingEpoch;
@@ -254,6 +256,14 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     }
 
     private void publishState(String state) {
+        switch (state) {
+            case "invite-ready": diagnostic("ready"); break;
+            case "invite-copied": diagnostic("copied"); break;
+            case "approval-pending": diagnostic("pending"); break;
+            case "connecting": case "failed":
+                diagnostic(state); break;
+            default: break;
+        }
         if (!hasHarnessConnectionState(state) && !"pairing-connecting".equals(state)) updateHarnessProfile(null);
         currentState = state;
         if (listener != null) listener.onState(state);
@@ -294,6 +304,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
             base = new URI("https", null, uri.getHost(), uri.getPort(), path, null, null).toString();
         } catch (Exception invalid) { return false; }
         stunServer = stunUrl;
+        diagnosticsSent = 0;
         long current = ++generation;
         String origin = base;
         publishState("creating-room");
@@ -452,6 +463,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
 
     public void onForeground() {
         requireMain();
+        diagnostic("foreground");
         foreground = true;
         peer.onForeground();
         if (hasPendingRevocation()) {
@@ -474,6 +486,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
 
     public void onBackground() {
         requireMain();
+        diagnostic("background");
         foreground = false;
         peer.onBackground();
         if (approved && !peer.retainsBackground() && pairing == null) stop();
@@ -496,6 +509,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
 
     private void stopWithState(String terminalState) {
         requireMain();
+        diagnostic("stopped");
         JSONObject revoked = pairing;
         if (!viewerMode && revoked != null) AgentSelfUpdate.cancelOnRevocation(context);
         pairing = pairingCandidate = null;
@@ -800,6 +814,19 @@ public final class AgentRendezvous implements AgentPeer.Listener {
 
     private void deleteRoom(String origin, String id, String token) {
         network.execute(() -> { try { pacedRequest(origin, "DELETE", "/v1/rooms/" + id, token, null); } catch (Exception ignored) { } });
+    }
+
+    // Send only fixed lifecycle codes; no exception strings, page content,
+    // invitation capabilities, URLs, identifiers, or user-supplied text.
+    private void diagnostic(String event) {
+        if (!BuildConfig.TEMPORARY_PAIRING_DIAGNOSTICS || viewerMode || approved || room == null || hostToken == null
+                || base == null || diagnosticsSent >= 16) return;
+        diagnosticsSent++;
+        String origin = base, id = room, token = hostToken;
+        diagnostics.execute(() -> {
+            try { request(origin, "POST", "/v1/rooms/" + id + "/diagnostics", token, new JSONObject().put("event", event)); }
+            catch (Exception ignored) { }
+        });
     }
 
     private static JSONObject validateEnvelope(String raw, String room, long deadline, String type) throws Exception {
