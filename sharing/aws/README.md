@@ -84,6 +84,11 @@ network requests. Unsupported browsers may be unable to launch the app.
 The native app validates the invitation and requires explicit owner approval. Verify the live HTTPS
 association and Android OS App Link state after deploying a signed build.
 
+GET/HEAD `/AGENTS.md` serves the generic public agent guide, with the actual
+local MCP adapter and machine SDK instructions. It takes no query string or
+credentials, grants no access, and uses no database. Verify the guide from
+the exact HTTPS origin after deployment before publishing its URL.
+
 Verify actual synthetic
 pairing, approval and encrypted offer/answer through the service, and check
 physical room expiry. Direct production device connectivity requires a native

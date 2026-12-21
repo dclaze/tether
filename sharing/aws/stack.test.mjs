@@ -48,5 +48,6 @@ test('CDK isolates signaling, limits throughput, schedules cleanup and scopes Gi
   assert.match(lambda.Properties.Code.ZipFile, /Join a shared session/);
   assert.match(lambda.Properties.Code.ZipFile, /assetlinks\.json/);
   assert.match(lambda.Properties.Code.ZipFile, /Connect to Tether/);
+  assert.match(lambda.Properties.Code.ZipFile, /Tether agent guide/);
   assert.ok(Buffer.byteLength(JSON.stringify(template.toJSON())) < 51_200, 'CloudFormation inline template limit');
 });

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { agentGuide } from './agent-guide.mjs';
 
 // Public, immutable-in-a-build association for the signed Tether preview.
 // The Android manifest separately restricts handling to the /connect path.
@@ -72,11 +73,16 @@ const headers = {
 };
 
 export function appLinkResponse(path, method, query) {
-  if (path !== '/.well-known/assetlinks.json' && path !== '/connect') return null;
+  if (path !== '/.well-known/assetlinks.json' && path !== '/connect' && path !== '/AGENTS.md') return null;
   if (query) return { statusCode: 400, headers, body: '' };
   if (!['GET', 'HEAD'].includes(method)) {
     return { statusCode: 405, headers: { ...headers, Allow: 'GET, HEAD' }, body: '' };
   }
+  if (path === '/AGENTS.md') return {
+    statusCode: 200,
+    headers: { ...headers, 'Content-Type': 'text/markdown; charset=utf-8' },
+    body: method === 'HEAD' ? '' : agentGuide
+  };
   const association = path === '/.well-known/assetlinks.json';
   return {
     statusCode: 200,
