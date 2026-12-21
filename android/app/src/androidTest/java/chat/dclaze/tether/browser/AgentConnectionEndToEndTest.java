@@ -135,6 +135,46 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
         }
     }
 
+    public void testHarnessConsentDeny() throws Exception {
+        assertEquals(ORIGIN, BuildConfig.AGENT_SIGNALING_ORIGIN);
+        SSLSocketFactory previous = HttpsURLConnection.getDefaultSSLSocketFactory();
+        try {
+            trustFixtureCertificate();
+            Instrumentation instrumentation = getInstrumentation();
+            Context app = instrumentation.getTargetContext();
+            app.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
+                .putBoolean("joltPromptShown", true).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
+            MainActivity activity = getActivity();
+            ClipboardManager clipboard = app.getSystemService(ClipboardManager.class);
+            instrumentation.runOnMainSync(() -> {
+                clipboard.clearPrimaryClip();
+                Button button = findButton(activity.getWindow().getDecorView(), "Connect agent");
+                assertNotNull(button);
+                assertTrue(button.performClick());
+            });
+            click("Copy invitation");
+            for (int attempt = 0; attempt < 50 && !clipboard.hasPrimaryClip(); attempt++) SystemClock.sleep(100);
+            JSONObject invitation = new JSONObject(clipboard.getPrimaryClip().getItemAt(0).getText().toString());
+            String id = invitation.getString("id"), key = invitation.getString("key");
+            long expires = invitation.getLong("expiresAt");
+            AgentSignalCrypto.Sealed harness = AgentSignalCrypto.seal(key, id, expires, "harness", HarnessConnectionViewTest.fixtureProfile().toString());
+            JSONObject metadata = new JSONObject().put("harness", new JSONObject().put("iv", harness.iv).put("ciphertext", harness.ciphertext));
+            String peerToken = call("POST", "/v1/rooms/" + id + "/join", invitation.getString("inviteToken"), metadata).getString("peerToken");
+            waitForHarness(activity, "Awaiting approval");
+            SystemClock.sleep(400);
+            captureHarness(activity, "harness-consent");
+            click("Deny");
+            for (int attempt = 0; attempt < 50; attempt++) {
+                try {
+                    JSONObject pending = call("GET", "/v1/rooms/" + id + "/state?after=0", peerToken, null);
+                    assertFalse(pending.getBoolean("approved"));
+                } catch (java.io.FileNotFoundException denied) { return; }
+                SystemClock.sleep(100);
+            }
+            fail("Denied invitation remained available");
+        } finally { HttpsURLConnection.setDefaultSSLSocketFactory(previous); }
+    }
+
     public void testAppInvitationApprovalAndOpenUiRoundTrip() throws Exception {
         if (!ORIGIN.equals(BuildConfig.AGENT_SIGNALING_ORIGIN)) return;
         SSLSocketFactory previous = HttpsURLConnection.getDefaultSSLSocketFactory();
