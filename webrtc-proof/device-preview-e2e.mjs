@@ -379,9 +379,22 @@ async function expireCopiedInvitation() {
   const pid = (await device('shell', 'pidof', app).catch(() => '')).trim();
   assert.match(pid, /^\d+$/);
   await device('shell', 'run-as', app, 'kill', '-9', pid);
-  await waitFor('second Tether process gone', async () => !(await device('shell', 'pidof', app).catch(() => '')).trim(), 10000);
+  if (backgroundAlert) {
+    await waitFor('second waiting service restarted in a new process', async () => {
+      const next = (await device('shell', 'pidof', app).catch(() => '')).trim();
+      return /^\d+$/.test(next) && next !== pid;
+    }, 30000);
+  } else {
+    await waitFor('second Tether process gone', async () => !(await device('shell', 'pidof', app).catch(() => '')).trim(), 10000);
+  }
   stage = 'original broker invitation deadline elapses';
   await pause(Math.max(0, deadline - Date.now()) + 500);
+  if (backgroundAlert) {
+    await waitFor('expired foreground watcher removed', async () =>
+      !(await device('shell', 'dumpsys', 'activity', 'services', app)).includes('PendingAgentRequestService'), 15000);
+    const notifications = await device('shell', 'dumpsys', 'notification');
+    assert.ok(!notifications.includes('Your assistant wants to connect') && !notifications.includes('Waiting for your assistant'), 'Expired invitation notification remains');
+  }
   await device('shell', 'am', 'start', '-n', display);
   stage = 'expired invitation cannot restore';
   await visible('Invitation expired. Add agent to try again.');
