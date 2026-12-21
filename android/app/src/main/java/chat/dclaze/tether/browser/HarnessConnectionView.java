@@ -23,6 +23,7 @@ final class HarnessConnectionView extends LinearLayout {
     private String state = "approval-pending";
     private HarnessProfile profile;
     private long connectedAt;
+    private boolean active;
     private final View topology;
     private final TextView harnessName, statusText;
 
@@ -118,7 +119,7 @@ final class HarnessConnectionView extends LinearLayout {
                 arrow(canvas, middle + 24, y, -1);
             }
             long elapsed = SystemClock.elapsedRealtime() - connectedAt;
-            if (elapsed >= 0 && elapsed < 1200 && isShown() && motionAllowed()) {
+            if (elapsed >= 0 && elapsed < 1200 && active && isShown() && motionAllowed()) {
                 // A brief line highlight confirms establishment. It does not depict payload traffic.
                 float progress = Math.min(1f, elapsed / 500f);
                 paint.setColor(Color.rgb(97, 53, 127));
@@ -127,10 +128,14 @@ final class HarnessConnectionView extends LinearLayout {
                 topology.postInvalidateOnAnimation();
             }
         } else {
-            paint.setColor(Color.rgb(184, 172, 193));
-            canvas.drawCircle(middle - 10, y, 2.5f, paint);
-            canvas.drawCircle(middle, y, 2.5f, paint);
-            canvas.drawCircle(middle + 10, y, 2.5f, paint);
+            boolean pulse = "connecting".equals(state) && active && isShown() && motionAllowed();
+            double time = SystemClock.elapsedRealtime() / 240.0;
+            for (int i = 0; i < 3; i++) {
+                float radiusDot = pulse ? 2.5f + 1.1f * (float)((Math.sin(time - i * 1.7) + 1) / 2) : 2.5f;
+                paint.setColor(Color.rgb(184, 172, 193));
+                canvas.drawCircle(middle + (i - 1) * 10, y, radiusDot, paint);
+            }
+            if (pulse) topology.postInvalidateOnAnimation();
         }
         if (relay) {
             paint.setColor(Color.rgb(248, 243, 251)); canvas.drawCircle(middle, y, 21, paint);
@@ -164,6 +169,8 @@ final class HarnessConnectionView extends LinearLayout {
     }
 
     void setActive(boolean active) {
+        this.active = active;
+        topology.invalidate();
         jolt.refreshMotionPreference();
         jolt.setAwake(active);
     }

@@ -221,17 +221,17 @@ public final class AgentPeer {
         android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
         scroll.addView(options);
         if (profile != null) consentText(options, profile.name + " · Identity not verified");
+        if (stunServer != null) consentText(options, "STUN can see your public IP.");
         consentChoice(options, "Ask each time", "Review every action. Leaving Tether disconnects.", () -> {
             dismissConnectionDialog();
             allowConnection(requestGeneration, false);
         });
         android.widget.CheckBox persistent = new android.widget.CheckBox(activity);
         persistent.setText("Keep this pairing until I revoke it");
-        consentChoice(options, "Grant session", "Allow routine view and control of visible Tether and Jolt. Some sensitive actions still ask for approval.", () -> {
-            dismissConnectionDialog();
-            allowConnection(requestGeneration, true, offered && persistent.isChecked());
-        });
+        consentText(options, "Allow routine view and control of visible Tether and Jolt. Some sensitive actions still ask for approval.");
+        consentText(options, "Leaving disconnects unless background Jolt is separately enabled for a session grant. Page access pauses in the background. Disconnect ends access.");
         if (offered) {
+            consentText(options, "Persistent pairing applies only to Grant session.");
             options.addView(persistent);
             if (!listener.durablePairAvailable()) {
                 persistent.setEnabled(false);
@@ -246,8 +246,10 @@ public final class AgentPeer {
                 options.addView(enable);
             }
         }
-        consentText(options, "Leaving disconnects unless background Jolt is separately enabled for a session grant. Page access pauses in the background. Disconnect ends access.");
-        if (stunServer != null) consentText(options, "STUN can see your public IP.");
+        consentChoice(options, "Grant session", null, () -> {
+            dismissConnectionDialog();
+            allowConnection(requestGeneration, true, offered && persistent.isChecked());
+        });
         AlertDialog.Builder consent = new AlertDialog.Builder(activity);
         if (profile != null && profile.avatar != null) {
             consent.setIcon(new android.graphics.drawable.BitmapDrawable(activity.getResources(), profile.avatar));
@@ -289,7 +291,7 @@ public final class AgentPeer {
         shape.setCornerRadius(consentDp(18));
         button.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x22000000), shape, null));
         button.setOnClickListener(view -> action.run());
-        consentText(parent, detail);
+        if (detail != null) consentText(parent, detail);
         android.widget.LinearLayout.LayoutParams buttonLayout = new android.widget.LinearLayout.LayoutParams(-1, -2);
         buttonLayout.bottomMargin = consentDp(12);
         parent.addView(button, buttonLayout);

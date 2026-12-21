@@ -216,6 +216,30 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             waitForHarness(activity, "Awaiting approval");
             SystemClock.sleep(400);
             captureHarness(activity, "harness-consent");
+            View consent = harnessConsentDecor(activity);
+            java.util.ArrayList<String> labels = new java.util.ArrayList<>();
+            instrumentation.runOnMainSync(() -> gatherLabels(consent, labels));
+            int askIndex = labels.indexOf("Ask each time"), grantIndex = labels.indexOf("Grant session");
+            assertTrue(askIndex >= 0 && grantIndex > askIndex);
+            assertTrue(labels.indexOf("Allow routine view and control of visible Tether and Jolt. Some sensitive actions still ask for approval.") >= 0);
+            assertTrue(labels.indexOf("Allow routine view and control of visible Tether and Jolt. Some sensitive actions still ask for approval.") < grantIndex);
+            assertTrue(labels.indexOf("Leaving disconnects unless background Jolt is separately enabled for a session grant. Page access pauses in the background. Disconnect ends access.") > askIndex);
+            assertTrue(labels.indexOf("Leaving disconnects unless background Jolt is separately enabled for a session grant. Page access pauses in the background. Disconnect ends access.") < grantIndex);
+            if (!BuildConfig.AGENT_STUN_SERVER.isEmpty()) {
+                int ipIndex = labels.indexOf("STUN can see your public IP.");
+                assertTrue(ipIndex >= 0 && ipIndex < askIndex);
+            }
+            instrumentation.runOnMainSync(() -> {
+                android.widget.ScrollView scroll = findConsentScroll(consent);
+                assertNotNull(scroll);
+                scroll.scrollTo(0, scroll.getChildAt(0).getHeight());
+                Button grant = findButton(consent, "Grant session");
+                assertNotNull(grant);
+                android.graphics.Rect visible = new android.graphics.Rect();
+                assertTrue("Grant is reachable after reviewing its terms", grant.getGlobalVisibleRect(visible) && visible.height() > 0);
+            });
+            SystemClock.sleep(300);
+            captureHarness(activity, "harness-consent-bottom");
             click("Deny");
             for (int attempt = 0; attempt < 50; attempt++) {
                 try {
@@ -561,19 +585,35 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
         getInstrumentation().runOnMainSync(() -> assertEquals(expected, actions.isShown()));
     }
 
+    private View harnessConsentDecor(MainActivity activity) throws Exception {
+        Field agentField = MainActivity.class.getDeclaredField("agent");
+        agentField.setAccessible(true);
+        Field peerField = AgentRendezvous.class.getDeclaredField("peer");
+        peerField.setAccessible(true);
+        Field dialogField = AgentPeer.class.getDeclaredField("dialog");
+        dialogField.setAccessible(true);
+        android.app.AlertDialog pending = (android.app.AlertDialog) dialogField.get(peerField.get(agentField.get(activity)));
+        assertNotNull(pending);
+        return pending.getWindow().getDecorView();
+    }
+
+    private void gatherLabels(View view, java.util.List<String> labels) {
+        if (view instanceof android.widget.TextView) labels.add(((android.widget.TextView) view).getText().toString());
+        if (view instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) view).getChildCount(); i++) gatherLabels(((ViewGroup) view).getChildAt(i), labels);
+    }
+
+    private android.widget.ScrollView findConsentScroll(View view) {
+        if (view instanceof android.widget.ScrollView && view.getVisibility() == View.VISIBLE && findButton(view, "Grant session") != null) return (android.widget.ScrollView) view;
+        if (view instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) view).getChildCount(); i++) {
+            android.widget.ScrollView child = findConsentScroll(((ViewGroup) view).getChildAt(i));
+            if (child != null) return child;
+        }
+        return null;
+    }
+
     private void captureHarness(MainActivity activity, String name) throws Exception {
         View decor = activity.getWindow().getDecorView();
-        if (name.equals("harness-consent")) {
-            Field agentField = MainActivity.class.getDeclaredField("agent");
-            agentField.setAccessible(true);
-            Field peerField = AgentRendezvous.class.getDeclaredField("peer");
-            peerField.setAccessible(true);
-            Field dialogField = AgentPeer.class.getDeclaredField("dialog");
-            dialogField.setAccessible(true);
-            android.app.AlertDialog pending = (android.app.AlertDialog) dialogField.get(peerField.get(agentField.get(activity)));
-            assertNotNull(pending);
-            decor = pending.getWindow().getDecorView();
-        }
+        if (name.startsWith("harness-consent")) decor = harnessConsentDecor(activity);
         View shown = decor;
         AtomicReference<android.graphics.Bitmap> image = new AtomicReference<>();
         getInstrumentation().runOnMainSync(() -> {
