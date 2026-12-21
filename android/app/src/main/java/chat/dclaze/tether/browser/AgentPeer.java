@@ -246,7 +246,7 @@ public final class AgentPeer {
                 options.addView(enable);
             }
         }
-        consentText(options, "Background Jolt requires a session grant and separate opt-in. Page access pauses in the background. Disconnect ends access.");
+        consentText(options, "Leaving disconnects unless background Jolt is separately enabled for a session grant. Page access pauses in the background. Disconnect ends access.");
         if (stunServer != null) consentText(options, "STUN can see your public IP.");
         AlertDialog.Builder consent = new AlertDialog.Builder(activity);
         if (profile != null && profile.avatar != null) {
@@ -289,8 +289,10 @@ public final class AgentPeer {
         shape.setCornerRadius(consentDp(18));
         button.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x22000000), shape, null));
         button.setOnClickListener(view -> action.run());
-        parent.addView(button, new android.widget.LinearLayout.LayoutParams(-1, -2));
         consentText(parent, detail);
+        android.widget.LinearLayout.LayoutParams buttonLayout = new android.widget.LinearLayout.LayoutParams(-1, -2);
+        buttonLayout.bottomMargin = consentDp(12);
+        parent.addView(button, buttonLayout);
     }
 
     boolean isPairingSetup() { return pairingSetup; }
