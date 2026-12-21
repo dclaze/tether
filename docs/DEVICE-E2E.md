@@ -19,7 +19,7 @@ This suite uses the separately named `.sharetest` APK, an ephemeral local TLS si
 
 ## Opt-in hosted signed artifact smoke
 
-This uses the exact downloaded APK and approved live broker, with fresh synthetic rooms and an isolated named machine service. The host must explicitly provide the artifact hash, expected signing certificate SHA-256 and signaling origin. The networkless ephemeral receiver captures the actual sensitive clipboard in a foreground Activity and clears it. It privately transfers unchanged copied invitation text to the SDK, which supports raw JSON and the self-contained prompt. The canary verifies app return, consent, actual connected path, Jolt message, visible decision and selected response, plus owner disconnect and denied post-revocation access. Only screenshots without capability text are saved to an optional private evidence directory.
+This uses the exact downloaded APK and approved live broker, with fresh synthetic rooms and an isolated named machine service. The host must explicitly provide the artifact hash, expected signing certificate SHA-256 and signaling origin. The networkless ephemeral receiver captures the actual sensitive clipboard in a foreground Activity and clears it. It privately transfers unchanged copied invitation text to the SDK, which supports raw JSON and the self-contained prompt. The canary verifies app return, consent, actual connected path, supplied avatar pixels, changed visible Jolt pixels in the connected mascot region after a remote reaction, Jolt message, visible decision and selected response, plus owner disconnect and denied post-revocation access. Only screenshots without capability text are saved to an optional private evidence directory.
 
 ```sh
 ANDROID_SERIAL=emulator-5554 \

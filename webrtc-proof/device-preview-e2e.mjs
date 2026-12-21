@@ -78,6 +78,52 @@ async function evidence(name) {
   await writeFile(join(screenshotDirectory, `${name}.png`), stdout, { mode: 0o600 });
 }
 
+async function rawScreen() {
+  const { stdout: pixels } = await exec(adb, ['-s', serial, 'exec-out', 'screencap'], { encoding: 'buffer', maxBuffer: 16 * 1024 * 1024 });
+  const width = pixels.readUInt32LE(0), height = pixels.readUInt32LE(4);
+  const header = pixels.length - width * height * 4;
+  assert.ok([12, 16].includes(header) && pixels.readUInt32LE(8) === 1, 'Unsupported emulator screenshot format');
+  return { pixels, width, height, header };
+}
+
+function sample(screen, x, y) {
+  assert.ok(x >= 0 && x < screen.width && y >= 0 && y < screen.height, 'Mascot outside screenshot');
+  return screen.pixels.subarray(screen.header + (y * screen.width + x) * 4, screen.header + (y * screen.width + x) * 4 + 3);
+}
+
+async function mascotRegion(bounds) {
+  const [left, top, right] = bounds.match(/\d+/g).map(Number);
+  const density = Number((await device('shell', 'wm', 'density')).trim().match(/\d+$/)[0]) / 160;
+  return { joltX: Math.round(left + (right - left) * .2), avatarX: Math.round(left + (right - left) * .8), y: Math.round(top + 39 * density), radius: Math.round(21 * density) };
+}
+
+function mascotChanged(before, after, region) {
+  let changed = 0;
+  const { joltX, y, radius } = region;
+  for (let row = y - radius; row < y + radius; row++) {
+    for (let column = joltX - radius; column < joltX + radius; column++) {
+      const first = sample(before, column, row), next = sample(after, column, row);
+      if (first.some((value, channel) => Math.abs(value - next[channel]) > 12)) changed++;
+    }
+  }
+  return changed > radius * radius * .08;
+}
+
+async function verifyRenderedReaction(bounds) {
+  const region = await mascotRegion(bounds);
+  // The connected pulse and wake animation should have settled first. Only the
+  // actual Jolt region is compared, excluding the clock and topology line.
+  await pause(1800);
+  const before = await rawScreen();
+  const avatar = sample(before, region.avatarX, region.y);
+  assert.ok(avatar[0] > 230 && avatar[1] > 175 && avatar[1] < 235 && avatar[2] < 80, 'Supplied yellow/blue avatar not rendered');
+  assert.equal((await call('jolt_react')).allowed, true);
+  await pause(180);
+  const after = await rawScreen();
+  assert.ok(mascotChanged(before, after, region), 'Visible connected Jolt did not animate');
+  await evidence('07-react');
+}
+
 async function call(type, args = {}) {
   const response = await callTether(service, { type, arguments: args });
   assert.equal(response.ok, true, `SDK action failed: ${type}`);
@@ -170,13 +216,11 @@ async function run() {
   await waitFor('machine connected', async () => await state() === 'connected', 60000);
   const status = await call('status');
   assert.ok(['direct', 'relay', 'unknown'].includes(status.path), 'Missing negotiated path');
-  await visible(new RegExp(`Jolt\\. ${harnessName}.*Connected`));
+  const topology = await visible(new RegExp(`Jolt\\. ${harnessName}.*Connected`));
   await evidence('06-connected');
   console.log(`PASS hosted copy, background return, explicit emulator consent, identity and path=${status.path}`);
   stage = 'Jolt reaction and message';
-  assert.equal((await call('jolt_react')).allowed, true);
-  await pause(180);
-  await evidence('07-react');
+  await verifyRenderedReaction(topology.bounds);
   const message = 'Synthetic E2E Jolt message';
   assert.equal((await call('jolt_message', { text: message })).allowed, true);
   await visible(`Jolt · ${message}`);
@@ -188,7 +232,7 @@ async function run() {
   await evidence('09-decision');
   await tap('Accept test choice');
   await waitFor('decision response', async () => (await call('events')).events.some(event => event.text === 'Accept test choice'));
-  console.log('PASS Jolt reaction and message dispatch, visible device decision and authenticated emulator owner suggestion');
+  console.log('PASS rendered Jolt reaction, visible supplied avatar and Jolt message, visible device decision and authenticated emulator owner suggestion');
   stage = 'disconnect and revoke';
   await call('show_home');
   await tap(/✓ Connected/);
