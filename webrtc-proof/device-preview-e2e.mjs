@@ -306,9 +306,9 @@ async function run() {
     stage = 'notification fallback opens approval on tap';
     assert.ok(await otherAppInForeground(), 'The other app must remain foreground before the notification');
     await device('shell', 'cmd', 'statusbar', 'expand-notifications');
-    await visible('Assistant requests access');
+    await visible('Assistant request');
     await evidence('04-background-notification');
-    await tap('Assistant requests access');
+    await tap('Assistant request');
   } else if (backgroundAlert === 'disabled') {
     stage = 'disabled permissions leave request pending until manual review';
     assert.ok(await otherAppInForeground());
@@ -405,7 +405,7 @@ async function expireCopiedInvitation() {
     await waitFor('expired foreground watcher removed', async () =>
       !(await device('shell', 'dumpsys', 'activity', 'services', app)).includes('PendingAgentRequestService'), 15000);
     const notifications = await device('shell', 'dumpsys', 'notification');
-    assert.ok(!notifications.includes('Assistant requests access') && !notifications.includes('Waiting for your assistant'), 'Expired invitation notification remains');
+    assert.ok(!notifications.includes('Assistant request') && !notifications.includes('Waiting for your assistant'), 'Expired invitation notification remains');
   }
   await device('shell', 'am', 'start', '-n', display);
   stage = 'expired invitation cannot restore';

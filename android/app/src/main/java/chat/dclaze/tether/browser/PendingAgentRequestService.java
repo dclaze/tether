@@ -116,7 +116,7 @@ public final class PendingAgentRequestService extends Service {
         if (alerted || owner == null || !owner.hasPendingInvitation()) return;
         alerted = true;
         Notification alert = new Notification.Builder(this, ALERT_CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Assistant requests access")
+            .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Assistant request")
             .setContentText("Tap to review in Tether.")
             .setContentIntent(openTether()).setAutoCancel(true)
             .setTimeoutAfter(Math.max(1, owner.pendingInvitationDeadline() - System.currentTimeMillis()))
