@@ -42,13 +42,19 @@ export class AgentPeerBridge {
     this.terminationGrace = terminationGrace;
     this.stage = null;
     this.lastFailureStage = null;
+    this.lastFailureReason = null;
+    this.lastFailureHttpStatus = null;
   }
 
   status() {
     return {
       state: this.state, path: this.path,
       ...(this.stage && ['joining', 'awaiting-owner-approval', 'answer-sent', 'reconnecting'].includes(this.state) ? { stage: this.stage } : {}),
-      ...(this.lastFailureStage && this.state !== 'connected' ? { lastFailureStage: this.lastFailureStage } : {})
+      ...(this.lastFailureStage && this.state !== 'connected' ? {
+        lastFailureStage: this.lastFailureStage,
+        lastFailureReason: this.lastFailureReason,
+        ...(this.lastFailureHttpStatus ? { lastFailureHttpStatus: this.lastFailureHttpStatus } : {})
+      } : {})
     };
   }
 
@@ -194,7 +200,9 @@ export class AgentPeerBridge {
     this.state = 'joining';
     this.path = null;
     this.stage = 'starting-helper';
-    if (!preserveEvents) this.lastFailureStage = null;
+    if (!preserveEvents) {
+      this.lastFailureStage = this.lastFailureReason = this.lastFailureHttpStatus = null;
+    }
     if (!preserveEvents) this.events = [];
     const lines = createInterface({ input: child.stdout });
     lines.on('line', line => {
@@ -231,7 +239,7 @@ export class AgentPeerBridge {
     } else if (event.type === 'open') {
       this.state = 'connected';
       this.stage = null;
-      this.lastFailureStage = null;
+      this.lastFailureStage = this.lastFailureReason = this.lastFailureHttpStatus = null;
       this.recoveryDelay = this.recoveryBase;
       this.path = ['direct', 'relay', 'unknown'].includes(event.path) ? event.path : 'unknown';
     } else if (event.type === 'message' && typeof event.path === 'string') {
@@ -252,12 +260,23 @@ export class AgentPeerBridge {
         if (this.events.length > 64) this.events.shift();
       }
     } else if (event.type === 'closed' || event.type === 'failed' || event.type === 'error') {
-      this.fail(child);
+      this.fail(child, false, event.type === 'failed' ? event : null);
     }
   }
 
-  fail(child, timedOut = false) {
+  fail(child, timedOut = false, failure = null) {
     if (this.child !== child) return;
+    if (this.state !== 'closing' && this.state !== 'connected' && this.stage) {
+      this.lastFailureStage = this.stage;
+      this.lastFailureReason = timedOut ? 'invitation-timeout' : 'helper-failed';
+      this.lastFailureHttpStatus = null;
+      if (failure?.reason === 'invitation-expired') this.lastFailureReason = 'invitation-expired';
+      if (failure?.reason === 'signaling-http' && Number.isInteger(failure.httpStatus)
+        && failure.httpStatus >= 400 && failure.httpStatus <= 599) {
+        this.lastFailureReason = 'signaling-http';
+        this.lastFailureHttpStatus = failure.httpStatus;
+      }
+    }
     this.child = null;
     this.state = 'closed';
     this.path = null;

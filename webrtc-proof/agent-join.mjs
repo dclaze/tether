@@ -217,7 +217,9 @@ async function runRoom(invitation, stun, mode, failures = 0) {
     }
     await sleep(mode === 'resume' ? roomPollInterval(failures) : 2000);
   }
-  if (!received || stopped) throw new Error('Invitation expired');
+  if (!received || stopped) throw Object.assign(new Error('Invitation ended'), {
+    invitationExpired: Date.now() >= invitation.expiresAt
+  });
   stage('negotiating-webrtc');
   const answer = await page.evaluate(({ offer, stunUrl }) => window.proof.answerOffer(offer, stunUrl), { offer: received, stunUrl: stun || null });
   await request(invitation, 'POST', `/${invitation.id}/messages`, joined.peerToken, await sealSignal(invitation.key, answer));
@@ -353,4 +355,14 @@ async function main() {
 }
 
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => void shutdown());
-main().catch(async () => { if (!stopped) emit({ type: 'failed' }); await shutdown(); });
+main().catch(async error => {
+  if (!stopped) {
+    const httpStatus = error?.status;
+    if (Number.isInteger(httpStatus) && httpStatus >= 400 && httpStatus <= 599) {
+      emit({ type: 'failed', reason: 'signaling-http', httpStatus });
+    } else {
+      emit({ type: 'failed', reason: error?.invitationExpired === true ? 'invitation-expired' : 'helper-failed' });
+    }
+  }
+  await shutdown();
+});
