@@ -95,6 +95,7 @@ public final class MainActivity extends Activity {
     private TetherOpenUI interactiveRenderer;
     private java.util.Set<String> currentDecisionOptions;
     private long currentDecisionEpoch;
+    private static final String INVITATION_WARNING = "Anyone who sees the invitation may try to connect. You still approve.";
     private static final String RADIO_ORIGIN = "https://radio-club-study-2026.dclaze.chatgpt.site";
 
     @Override public void onCreate(Bundle state) {
@@ -320,7 +321,7 @@ public final class MainActivity extends Activity {
                     else if ("invite-expired".equals(state)) connectionNoticeText = "Invitation expired. Add agent to try again.";
                     else if ("stopped".equals(state)) {
                         if (!"failed".equals(agentState) && !"invite-expired".equals(agentState)) connectionNoticeText = "Connection closed";
-                    } else if ("invite-copied".equals(state)) connectionNoticeText = "Invitation copied. Paste in a trusted chat, then return here.";
+                    } else if ("invite-copied".equals(state)) connectionNoticeText = "Invitation copied. Paste in a trusted chat, then return here. " + INVITATION_WARNING;
                     else connectionNoticeText = null;
                 }
                 boolean newlyConnected = state.startsWith("connected:") && !agentState.startsWith("connected:");
@@ -705,7 +706,7 @@ public final class MainActivity extends Activity {
             String expiry = invitationExpiryLabel();
             if (!expiry.isEmpty()) expiry = "\n\n" + expiry + ".";
             agentMenu = new AlertDialog.Builder(this).setTitle(copied ? "Waiting for assistant" : "Invite assistant")
-                .setMessage((copied ? "Invitation copied. Paste it in a trusted chat, then return here to approve the connection." : "Copy the private invitation and paste it in a trusted chat. Return to Tether to approve the connection before the invitation expires.") + expiry)
+                .setMessage((copied ? "Invitation copied. Paste it in a trusted chat, then return here." : "Copy the private invitation and paste it in a trusted chat. Return to Tether before it expires.") + " " + INVITATION_WARNING + expiry)
                 .setNegativeButton("Cancel connection", (dialog, which) -> agent.stopByOwner())
                 .setNeutralButton("Jolt settings", (dialog, which) -> new Handler(Looper.getMainLooper()).post(this::agentJoltSettings))
                 .setPositiveButton("Copy invitation", (dialog, which) -> {

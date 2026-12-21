@@ -65,6 +65,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
                 assertTrue(button.performClick());
             });
             awaitVisible("Invite assistant");
+            awaitContains("Anyone who sees the invitation may try to connect. You still approve.");
             if (!destroy) capture("invite-ready");
             click("Copy invitation");
             for (int attempt = 0; attempt < 50 && !clipboard.hasPrimaryClip(); attempt++) SystemClock.sleep(100);
@@ -72,7 +73,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             assertTrue("Clipboard marked sensitive", clipboard.getPrimaryClipDescription().getExtras().getBoolean(ClipDescription.EXTRA_IS_SENSITIVE));
             JSONObject pasted = new JSONObject(clipboard.getPrimaryClip().getItemAt(0).getText().toString());
             awaitVisible("Waiting for assistant");
-            awaitVisible("Invitation copied. Paste in a trusted chat, then return here.");
+            awaitVisible("Invitation copied. Paste in a trusted chat, then return here. Anyone who sees the invitation may try to connect. You still approve.");
             awaitVisible("Cancel invitation");
             Field expiryLabel = MainActivity.class.getDeclaredField("invitationExpiry");
             expiryLabel.setAccessible(true);
@@ -731,6 +732,17 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             while ((count = input.read(buffer)) != -1) result.write(buffer, 0, count);
             return new JSONObject(result.toString("UTF-8"));
         } finally { connection.disconnect(); }
+    }
+
+    private void awaitContains(String text) throws Exception {
+        for (int attempt = 0; attempt < 100; attempt++) {
+            AccessibilityNodeInfo root = getInstrumentation().getUiAutomation().getRootInActiveWindow();
+            if (root != null) for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByText(text)) {
+                if (node.isVisibleToUser() && node.getText() != null && node.getText().toString().contains(text)) return;
+            }
+            SystemClock.sleep(100);
+        }
+        throw new AssertionError("Missing visible warning " + text);
     }
 
     private void awaitVisible(String text) throws Exception {
