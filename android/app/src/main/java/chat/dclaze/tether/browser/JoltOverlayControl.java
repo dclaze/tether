@@ -51,6 +51,8 @@ public final class JoltOverlayControl {
         return -1;
     }
 
+    static boolean isRunning(Context context) { return runningSince(context) >= 0; }
+
     private static final class Client implements ServiceConnection {
         private final Context context;
         private final ArrayDeque<Message> pending = new ArrayDeque<>();

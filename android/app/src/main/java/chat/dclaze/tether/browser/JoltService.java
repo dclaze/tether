@@ -139,6 +139,7 @@ public final class JoltService extends Service implements SensorEventListener {
     private int originX, originY;
     private long downAt, lastSensorAt;
     private boolean dragged;
+    private boolean foregroundStartDenied;
     private int activePointerId = -1;
     private final ContentObserver motionSettings = new ContentObserver(new Handler(Looper.getMainLooper())) {
         @Override public void onChange(boolean selfChange) {
@@ -156,7 +157,8 @@ public final class JoltService extends Service implements SensorEventListener {
     @Override public void onCreate() {
         super.onCreate();
         sound = new JoltSound(this);
-        updateNotification();
+        try { updateNotification(); }
+        catch (RuntimeException denied) { foregroundStartDenied = true; stopSelf(); return; }
         if (!Settings.canDrawOverlays(this)) { stopSelf(); return; }
         window = getSystemService(WindowManager.class);
         sensors = (SensorManager)getSystemService(SENSOR_SERVICE);
@@ -277,6 +279,7 @@ public final class JoltService extends Service implements SensorEventListener {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int id) {
+        if (foregroundStartDenied) { stopSelf(); return START_NOT_STICKY; }
         if (intent == null) { stopSelf(); return START_NOT_STICKY; }
         if (STOP.equals(intent.getAction())) {
             if (agentHold != null) {

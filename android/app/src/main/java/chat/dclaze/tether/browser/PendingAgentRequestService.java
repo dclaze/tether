@@ -68,8 +68,7 @@ public final class PendingAgentRequestService extends Service {
         if (owner == session && live != null) {
             live.getSystemService(NotificationManager.class).cancel(ALERT_ID);
             live.alerted = false;
-            try { live.startService(new Intent(live, JoltService.class).setAction(JoltService.HIDE_PENDING_AGENT)); }
-            catch (RuntimeException unavailable) { }
+            sendToRunningJolt(live, JoltService.HIDE_PENDING_AGENT);
         }
     }
 
@@ -82,6 +81,12 @@ public final class PendingAgentRequestService extends Service {
     private PendingIntent openTether() {
         Intent open = new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         return PendingIntent.getActivity(this, 44, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    private static void sendToRunningJolt(Context context, String action) {
+        if (!JoltOverlayControl.isRunning(context)) return;
+        try { context.startService(new Intent(context, JoltService.class).setAction(action)); }
+        catch (RuntimeException unavailable) { /* Notification is the fallback. */ }
     }
 
     @Override public void onCreate() {
@@ -118,17 +123,13 @@ public final class PendingAgentRequestService extends Service {
             .build();
         try { getSystemService(NotificationManager.class).notify(ALERT_ID, alert); }
         catch (RuntimeException unavailable) { /* Overlay may still be available. */ }
-        if (Settings.canDrawOverlays(this)) {
-            try { startService(new Intent(this, JoltService.class).setAction(JoltService.SHOW_PENDING_AGENT)); }
-            catch (RuntimeException unavailable) { /* The notification remains the fallback. */ }
-        }
+        if (Settings.canDrawOverlays(this)) sendToRunningJolt(this, JoltService.SHOW_PENDING_AGENT);
     }
 
     @Override public void onDestroy() {
         main.removeCallbacks(expiry);
         getSystemService(NotificationManager.class).cancel(ALERT_ID);
-        try { startService(new Intent(this, JoltService.class).setAction(JoltService.CLEAR_PENDING_AGENT)); }
-        catch (RuntimeException ignored) { }
+        sendToRunningJolt(this, JoltService.CLEAR_PENDING_AGENT);
         if (live == this) { live = null; owner = null; }
         super.onDestroy();
     }
