@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { openSignal, sealSignal } from './signal-crypto.mjs';
 import { makePairEnrollmentProof, sealPairOffer } from './pair-crypto.mjs';
 import { readEnrollmentSeed } from './enrollment-key.mjs';
+import { parseInvite } from './agent-invitation.mjs';
 import { readHarnessProfile, sealHarnessProfile } from './harness-profile.mjs';
 import { markRevocationPending, pairFileStatus, pairRequest, readPair, removePair, revokeStoredPair, storePair, validatePairCreation, verifyPairDirectory } from './pair-store.mjs';
 
@@ -72,16 +73,6 @@ async function readInvite() {
     if (!info.isFile() || info.mode & 0o077 || info.size > 4096 || (process.getuid && info.uid !== process.getuid())) throw new Error('Private invite file required');
     return await file.readFile('utf8');
   } finally { await file.close(); }
-}
-
-function parseInvite(raw) {
-  if (raw.length > 4096) throw new Error('Invalid invitation');
-  const value = JSON.parse(raw);
-  if (!value || Object.keys(value).sort().join(',') !== 'expiresAt,id,inviteToken,key,origin' || !/^[A-Za-z0-9_-]{22}$/.test(value.id) || !/^[A-Za-z0-9_-]{43}$/.test(value.inviteToken) || !/^[A-Za-z0-9_-]{43}$/.test(value.key) || !Number.isSafeInteger(value.expiresAt) || value.expiresAt <= Date.now() || value.expiresAt > Date.now() + 125000) throw new Error('Invalid invitation');
-  const origin = new URL(value.origin);
-  if (origin.protocol !== 'https:' || origin.username || origin.password || origin.search || origin.hash || !/^(?:\/[A-Za-z0-9._~-]+)*\/?$/.test(origin.pathname)) throw new Error('Invalid endpoint');
-  value.origin = origin.toString().replace(/\/$/, '');
-  return value;
 }
 
 async function request(invite, method, suffix, token, body, collection = 'rooms') {

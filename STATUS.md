@@ -1,3 +1,11 @@
+# Tether copied agent invitation prompt — local verified source, 2026-12-20
+
+Branch `android/invitation-prompt` from `ad8ec36`. Copy invitation now copies an explicit assistant connection request, owner approval and privacy reminders, followed by the existing short-lived JSON capability. Android sensitive clipboard flag is retained. Agent-side parser accepts the exact prompt plus JSON or legacy bare JSON, checks the same endpoint/expiry/schema with explicit field types, and rejects arbitrary surrounding prose. The copied text itself cannot grant approval. Viewer URLs and assistant-created/persistent link flows remain unchanged. No secrets were printed.
+
+Node 24 focused tests 16/16, prompted stdio MCP WebRTC loopback 1/1, legacy bare-JSON durable daemon WebRTC loopback 1/1. API 35 local TLS broker and isolated emulator-5554 `.sharetest` dot package: Android instrumentation 3/3, including Home and Activity destruction preserving the sensitive copied invitation, with joined/unapproved and zero signaling offer before owner approval, and the full actual copied-text-to-MCP connection/browser/OpenUI/decision/Jolt roundtrip. APK built offline with identical native source library from the onboarding build; SHA256 `458d7205b0158ac16fedb1c927b89bc7c042f6b727a6847f60ac37e5ecb418bf`. Emulator and localhost fixture released. No release, deployment, production service or hardware phone actions; parent session owns integration.
+
+---
+
 # Tether Android connection home — isolated verified source, 2026-12-20
 
 `android/home-assistant-connection` code head `914989f` (base `8142853`) clarifies invitation creation, copied/waiting, review, negotiating, connected, failure and closed states. Owner review is directly accessible if the modal window disappears. Only authenticated connection produces the checked control, animated from the wide action to a compact chip with disconnection and explicit access-mode controls. Reduced-motion settings are honored. Idle home offers `+ Add agent`, 48dp share/settings icon targets and a first-use welcome line retained until first successful connection. Active viewer status remains visible. This change supports the existing single connected peer; multi-agent sessions are not implemented.

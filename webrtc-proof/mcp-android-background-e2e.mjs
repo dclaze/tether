@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { parseInvite } from './agent-invitation.mjs';
 import { execFile, spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -37,7 +38,7 @@ async function main() {
     const copied = await waitFor(async () => {
       const result = await privateFile('background-invitation.json');
       if (!result) return null;
-      try { JSON.parse(result.stdout); return result.stdout; } catch { return null; }
+      try { parseInvite(result.stdout); return result.stdout; } catch { return null; }
     });
     const invitation = join(directory, 'invite.json');
     await writeFile(invitation, copied, { mode: 0o600 });

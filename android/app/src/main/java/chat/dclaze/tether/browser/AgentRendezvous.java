@@ -369,13 +369,16 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         return waitingForPeer ? expires : 0;
     }
 
+    static final String INVITATION_PROMPT = "Please connect to my Tether using the private invitation below. Use tether_connect with a private file (mode 0600) containing this text, or the local clipboard if available. Wait for my approval in Tether before taking actions. Keep this invitation private.";
+
     public boolean copyInvite() {
         requireMain();
         if (!foreground || Build.VERSION.SDK_INT < 33 || room == null || !waitingForPeer || System.currentTimeMillis() >= expires) return false;
         try {
             String invitation = viewerMode ? viewerLink() : privateInvitation();
             if (invitation == null) return false;
-            ClipData clip = ClipData.newPlainText(viewerMode ? "Tether viewer invitation" : "Tether invitation", invitation);
+            String copied = viewerMode ? invitation : INVITATION_PROMPT + "\n\n" + invitation;
+            ClipData clip = ClipData.newPlainText(viewerMode ? "Tether viewer invitation" : "Tether invitation", copied);
             PersistableBundle extras = new PersistableBundle();
             extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
             clip.getDescription().setExtras(extras);

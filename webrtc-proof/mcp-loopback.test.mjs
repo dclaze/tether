@@ -13,6 +13,7 @@ import { chromium } from 'playwright-core';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { openSignal, sealSignal } from './signal-crypto.mjs';
+import { invitationPrompt } from './agent-invitation.mjs';
 
 const fixture = fileURLToPath(new URL('./android-fixture/rendezvous-server.mjs', import.meta.url));
 const certificate = fileURLToPath(new URL('./android-fixture/app/build/generated/fixture-res/raw/tether_fixture_ca.pem', import.meta.url));
@@ -52,7 +53,8 @@ test(`${durable ? 'Durable daemon' : 'stdio MCP'} controls a WebRTC peer through
   const directory = await mkdtemp(join(tmpdir(), 'tether-mcp-loopback-'));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const invitation = join(directory, 'invite.json');
-  await writeFile(invitation, JSON.stringify({ origin: 'https://localhost:28765/teststage', id: room.id, inviteToken: room.inviteToken, key, expiresAt: room.expiresAt }), { mode: 0o600 });
+  const json = JSON.stringify({ origin: 'https://localhost:28765/teststage', id: room.id, inviteToken: room.inviteToken, key, expiresAt: room.expiresAt });
+  await writeFile(invitation, durable ? json : invitationPrompt + '\n\n' + json, { mode: 0o600 });
   const server = createServer(async (incoming, outgoing) => {
     if (incoming.url === '/android.js') return outgoing.end(await readFile(androidScript));
     outgoing.end('<html><script src="/android.js"></script></html>');
