@@ -29,7 +29,7 @@ public final class AgentPeerInstrumentationTest extends ActivityInstrumentationT
             assertTrue(activity.agent.requestHostConnection("abcdefghijklmnopqrstuv", deadline));
         });
         assertEquals("state:approval-pending", await(activity.events, "state:approval-pending", 3000));
-        assertFalse(exists(instrumentation, "Connect agent?"));
+        assertFalse(exists(instrumentation, "Approve assistant?"));
         instrumentation.runOnMainSync(() -> activity.agent.onForeground());
         click(instrumentation, "Ask each time");
         assertEquals("approved", await(activity.events, "approved", 3000));
@@ -282,7 +282,7 @@ public final class AgentPeerInstrumentationTest extends ActivityInstrumentationT
         JSONObject joined = call(origin, "POST", "/v1/rooms/" + id + "/join", invitation.getString("inviteToken"), new JSONObject());
         String peerToken = joined.getString("peerToken");
         assertEquals("rv:approval-pending", await(activity.events, "rv:approval-pending", 10000));
-        assertFalse(exists(instrumentation, "Connect agent?"));
+        assertFalse(exists(instrumentation, "Approve assistant?"));
         assertEquals(0, call(origin, "GET", "/v1/rooms/" + id + "/state?after=0", peerToken, null).getJSONArray("messages").length());
         instrumentation.runOnMainSync(() -> activity.rendezvous.onForeground());
         click(instrumentation, "Ask each time");

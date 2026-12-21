@@ -39,6 +39,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         default void onBackgroundMessage(String message) { }
         default void onViewerMessage(String packet) { }
         default void onPairingPermissions() { }
+        default void onHarnessProfile(HarnessProfile profile) { }
     }
 
     public interface BackgroundLifecycle {
@@ -57,6 +58,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     private Listener listener;
     private Activity attachedActivity;
     private String currentState = "stopped";
+    private HarnessProfile harnessProfile;
     private String pendingAttentionMessage;
     private final AgentPeer peer;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -135,6 +137,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         shared.attachedActivity = activity;
         shared.listener = listener;
         shared.peer.attach(activity, browser);
+        listener.onHarnessProfile(shared.harnessProfile);
         listener.onState(shared.currentState);
         return shared;
     }
@@ -236,7 +239,19 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         if (!peer.retainsBackground() && pairing == null && !peer.isPairingSetup() && !awaitingOwner && attachedActivity == null) close();
     }
 
+    @Override public HarnessProfile harnessProfile() { return harnessProfile; }
+
+    private void updateHarnessProfile(HarnessProfile profile) {
+        harnessProfile = profile;
+        if (listener != null) listener.onHarnessProfile(profile);
+    }
+
+    static boolean hasHarnessConnectionState(String state) {
+        return "approval-pending".equals(state) || "connecting".equals(state) || state.startsWith("connected:");
+    }
+
     private void publishState(String state) {
+        if (!hasHarnessConnectionState(state) && !"pairing-connecting".equals(state)) updateHarnessProfile(null);
         currentState = state;
         if (listener != null) listener.onState(state);
     }
@@ -303,7 +318,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
      * approval or data channel is created until the normal owner approval dialog. */
     boolean adoptAgentLink(String link) {
         requireMain();
-        if (viewerMode || closed || !foreground || base != null || pairing != null || !("stopped".equals(currentState) || "pairing-revoking".equals(currentState))) return false;
+        if (viewerMode || closed || !foreground || base != null || pairing != null || !("stopped".equals(currentState) || "invite-expired".equals(currentState) || "pairing-revoking".equals(currentState))) return false;
         final String origin, id, token, signalKey;
         final long deadline;
         try {
@@ -335,9 +350,11 @@ public final class AgentRendezvous implements AgentPeer.Listener {
                 JSONObject state = pacedRequest(origin, "GET", "/v1/rooms/" + id + "/state?after=0", token, null);
                 if (state.getLong("expiresAt") != deadline || !state.getBoolean("joined") || state.getBoolean("approved")
                     || state.getJSONArray("messages").length() != 0 || System.currentTimeMillis() >= deadline) throw new IllegalArgumentException("Invalid room");
+                HarnessProfile profile = HarnessProfile.read(state.optJSONObject("harness"), signalKey, id, deadline);
                 main.post(() -> {
                     if (current != generation) return;
                     room = id; hostToken = token; key = signalKey; expires = deadline;
+                    updateHarnessProfile(profile);
                     pendingPeer = true;
                     if (!peer.requestHostConnection(id, deadline, stunServer)) { stop(); return; }
                     main.postDelayed(() -> poll(current), 2000);
@@ -345,6 +362,11 @@ public final class AgentRendezvous implements AgentPeer.Listener {
             } catch (Exception failure) { fail(current); }
         });
         return true;
+    }
+
+    long inviteExpiry() {
+        requireMain();
+        return waitingForPeer ? expires : 0;
     }
 
     public boolean copyInvite() {
@@ -359,6 +381,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
             clip.getDescription().setExtras(extras);
             ClipboardManager clipboard = (ClipboardManager) attachedActivity.getSystemService(Context.CLIPBOARD_SERVICE);
             clipboard.setPrimaryClip(clip);
+            if (!viewerMode) publishState("invite-copied");
             return true;
         } catch (Exception unavailable) { return false; }
     }
@@ -412,6 +435,11 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         if (approved && !peer.retainsBackground() && pairing == null) stop();
     }
 
+    void reviewPendingConnection() {
+        requireMain();
+        if (foreground && pendingPeer && !approved) peer.reviewPendingConnection();
+    }
+
     public void stopByOwner() {
         requireMain();
         if (!viewerMode) AgentSelfUpdate.cancelOnRevocation(context);
@@ -419,6 +447,10 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     }
 
     public void stop() {
+        stopWithState("stopped");
+    }
+
+    private void stopWithState(String terminalState) {
         requireMain();
         JSONObject revoked = pairing;
         if (!viewerMode && revoked != null) AgentSelfUpdate.cancelOnRevocation(context);
@@ -435,7 +467,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         if (hasPendingRevocation()) {
             publishState("pairing-revoking");
             background.retryRevocation(context);
-        } else publishState("stopped");
+        } else publishState(terminalState);
     }
 
     void suspendService() {
@@ -463,8 +495,16 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         if (origin != null && id != null && token != null) deleteRoom(origin, id, token);
     }
 
+    private boolean unapprovedInviteExpired() {
+        return !viewerMode && pairing == null && !approved && (waitingForPeer || pendingPeer)
+            && expires > 0 && System.currentTimeMillis() >= expires;
+    }
+
     private void transportFailed() {
-        if (pairing == null || pairApprovalPending) { stop(); return; }
+        if (pairing == null || pairApprovalPending) {
+            stopWithState(unapprovedInviteExpired() ? "invite-expired" : "stopped");
+            return;
+        }
         resetTransport();
         publishState("pairing-waiting");
         schedulePairPoll(0);
@@ -571,9 +611,11 @@ public final class AgentRendezvous implements AgentPeer.Listener {
                 JSONObject state = request(origin, "GET", "/v1/rooms/" + id + "/state?after=0", token, null);
                 if (state.getLong("expiresAt") != deadline || !state.getBoolean("joined") || state.getBoolean("approved")
                     || state.getJSONArray("messages").length() != 0 || System.currentTimeMillis() >= deadline) throw new IllegalArgumentException("Invalid room");
+                HarnessProfile profile = HarnessProfile.read(state.optJSONObject("harness"), invite.optString("key"), id, deadline);
                 main.post(() -> {
                     if (current != generation || pairing == null || !authorizationActive()) return;
                     room = id; hostToken = token; key = invite.optString("key"); expires = deadline;
+                    updateHarnessProfile(profile);
                     stunServer = BuildConfig.AGENT_STUN_SERVER.isEmpty() ? null : BuildConfig.AGENT_STUN_SERVER;
                     pendingPeer = true;
                     if (!peer.resumePairedHost(id, deadline, stunServer)) { transportFailed(); return; }
@@ -591,6 +633,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         requireMain();
         if (room == null || !pendingPeer || System.currentTimeMillis() >= expires) { stop(); return; }
         approved = true;
+        if (!viewerMode) publishState("connecting");
         long current = generation;
         String origin = base, id = room, token = hostToken;
         JSONObject initialPair = pairApprovalPending ? pairing : null;
@@ -644,6 +687,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         if ("stopped".equals(state)) {
             if (pendingPeer || approved) transportFailed();
         } else if (state.startsWith("connected:")) {
+            if (currentState.startsWith("connected:")) { publishState(state); return; }
             generation++;
             String origin = base, id = room, token = hostToken;
             base = room = hostToken = inviteToken = key = null;
@@ -676,6 +720,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
                     String opened = AgentSignalCrypto.open(signalKey, id, deadline, "answer", message.getString("iv"), message.getString("ciphertext"));
                     answer = validateEnvelope(opened, id, deadline, "answer").toString();
                 }
+                HarnessProfile profile = !viewerMode && joined ? HarnessProfile.read(state.optJSONObject("harness"), signalKey, id, deadline) : null;
                 String finalAnswer = answer;
                 long nextCursor = next;
                 main.post(() -> {
@@ -683,7 +728,8 @@ public final class AgentRendezvous implements AgentPeer.Listener {
                     cursor = nextCursor;
                     if (joined && waitingForPeer) {
                         waitingForPeer = false; pendingPeer = true; inviteToken = null;
-                        if (!peer.requestHostConnection(id, deadline, stunServer)) { stop(); return; }
+                        updateHarnessProfile(profile);
+                        if (!peer.requestHostConnection(id, deadline, stunServer)) { transportFailed(); return; }
                     }
                     if (finalAnswer != null && !peer.applyAnswer(finalAnswer)) { transportFailed(); return; }
                     viewerBackoff = 3500;
@@ -698,7 +744,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     }
 
     private void fail(long current) {
-        main.post(() -> { if (generation == current) { if (pairApprovalPending) { stop(); } else { publishState("failed"); transportFailed(); } } });
+        main.post(() -> { if (generation == current) { if (pairApprovalPending) { stop(); } else { if (!unapprovedInviteExpired()) publishState("failed"); transportFailed(); } } });
     }
 
     private void deleteRoom(String origin, String id, String token) {

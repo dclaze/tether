@@ -54,6 +54,7 @@ public final class AgentPeer {
         default void backgroundAttention(String type, String message, java.util.function.Consumer<Boolean> reply) { reply.accept(false); }
         default void onOffer(String privateOfferJson) { }
         default void onViewerMessage(String packet) { }
+        default HarnessProfile harnessProfile() { return null; }
     }
 
     private static final String ORIGIN = "https://tether-peer.invalid";
@@ -193,7 +194,15 @@ public final class AgentPeer {
         } catch (Exception invalid) { return false; }
     }
 
+    void reviewPendingConnection() {
+        requireMainThread();
+        showPendingOffer(generation);
+    }
+
     private void showPendingOffer(long requestGeneration) {
+        // Android may have removed a dialog window before the owner returns.
+        // Keep the verified request reviewable, without granting anything.
+        if (dialog != null && !dialog.isShowing()) dialog = null;
         if (pendingOffer == null || dialog != null || pairingSetup || !active(requestGeneration)) return;
         if (viewerMode) {
             dialog = new AlertDialog.Builder(activity).setTitle("Allow viewer?")
@@ -204,36 +213,88 @@ public final class AgentPeer {
             dialog.show();
             return;
         }
-        android.widget.CheckBox persistent = new android.widget.CheckBox(activity);
-        persistent.setText("Keep this pairing until I revoke it");
-        persistent.setPadding(24, 8, 24, 8);
         boolean offered = listener.durablePairOffered();
+        HarnessProfile profile = listener.harnessProfile();
         android.widget.LinearLayout options = new android.widget.LinearLayout(activity);
         options.setOrientation(android.widget.LinearLayout.VERTICAL);
-        options.addView(persistent);
-        if (!offered) options.setVisibility(View.GONE);
-        if (offered && !listener.durablePairAvailable()) {
-            persistent.setEnabled(false);
-            android.widget.Button enable = new android.widget.Button(activity);
-            enable.setText("Set up background Jolt");
-            enable.setOnClickListener(view -> {
-                pairingSetup = true;
-                AlertDialog previous = dialog;
-                dialog = null;
-                if (previous != null) previous.dismiss();
-                listener.requestPairingPermissions();
-            });
-            options.addView(enable);
+        options.setPadding(consentDp(24), consentDp(8), consentDp(24), consentDp(8));
+        android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
+        scroll.addView(options);
+        if (profile != null) consentText(options, profile.name + " · Identity not verified");
+        if (stunServer != null) consentText(options, "STUN can see your public IP.");
+        consentChoice(options, "Ask each time", "Review every action. Leaving Tether disconnects.", () -> {
+            dismissConnectionDialog();
+            allowConnection(requestGeneration, false);
+        });
+        android.widget.CheckBox persistent = new android.widget.CheckBox(activity);
+        persistent.setText("Keep this pairing until I revoke it");
+        consentText(options, "Allow routine view and control of visible Tether and Jolt. Some sensitive actions still ask for approval.");
+        consentText(options, "Leaving disconnects unless background Jolt is separately enabled for a session grant. Page access pauses in the background. Disconnect ends access.");
+        if (offered) {
+            consentText(options, "Persistent pairing applies only to Grant session.");
+            options.addView(persistent);
+            if (!listener.durablePairAvailable()) {
+                persistent.setEnabled(false);
+                android.widget.Button enable = new android.widget.Button(activity);
+                enable.setText("Set up background Jolt");
+                enable.setAllCaps(false);
+                enable.setOnClickListener(view -> {
+                    pairingSetup = true;
+                    dismissConnectionDialog();
+                    listener.requestPairingPermissions();
+                });
+                options.addView(enable);
+            }
         }
-        dialog = new AlertDialog.Builder(activity)
-            .setView(options)
-            .setTitle("Connect agent?")
-            .setMessage("Grant session: view and control visible Tether and Jolt; consequential actions still ask.\n\nAsk each time: approve every action; leaving disconnects.\n\nBackground Jolt requires Grant session + separate opt-in. Page control pauses. Disconnect ends access." + (stunServer == null ? "" : "\n\nSTUN can see your public IP."))
+        consentChoice(options, "Grant session", null, () -> {
+            dismissConnectionDialog();
+            allowConnection(requestGeneration, true, offered && persistent.isChecked());
+        });
+        AlertDialog.Builder consent = new AlertDialog.Builder(activity);
+        if (profile != null && profile.avatar != null) {
+            consent.setIcon(new android.graphics.drawable.BitmapDrawable(activity.getResources(), profile.avatar));
+        }
+        dialog = consent.setTitle("Approve assistant?")
+            .setView(scroll)
             .setNegativeButton("Deny", (ignored, which) -> stop())
-            .setNeutralButton("Ask each time", (ignored, which) -> allowConnection(requestGeneration, false))
-            .setPositiveButton("Grant session", (ignored, which) -> allowConnection(requestGeneration, true, offered && persistent.isChecked()))
             .setOnCancelListener(ignored -> stop()).create();
         dialog.show();
+    }
+
+    private int consentDp(int value) {
+        return Math.round(value * activity.getResources().getDisplayMetrics().density);
+    }
+
+    private void dismissConnectionDialog() {
+        AlertDialog previous = dialog;
+        dialog = null;
+        if (previous != null) previous.dismiss();
+    }
+
+    private void consentText(android.widget.LinearLayout parent, String copy) {
+        android.widget.TextView text = new android.widget.TextView(activity);
+        text.setText(copy);
+        text.setTextSize(13);
+        text.setTextColor(android.graphics.Color.rgb(76, 49, 94));
+        text.setPadding(0, consentDp(4), 0, consentDp(12));
+        parent.addView(text, new android.widget.LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private void consentChoice(android.widget.LinearLayout parent, String title, String detail, Runnable action) {
+        android.widget.Button button = new android.widget.Button(activity);
+        button.setText(title);
+        button.setAllCaps(false);
+        button.setMinHeight(consentDp(48));
+        button.setTextColor(android.graphics.Color.rgb(66, 39, 83));
+        android.graphics.drawable.GradientDrawable shape = new android.graphics.drawable.GradientDrawable();
+        shape.setColor(android.graphics.Color.rgb(239, 224, 247));
+        shape.setCornerRadius(consentDp(18));
+        button.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x22000000), shape, null));
+        button.setOnClickListener(view -> action.run());
+        if (detail != null) consentText(parent, detail);
+        android.widget.LinearLayout.LayoutParams buttonLayout = new android.widget.LinearLayout.LayoutParams(-1, -2);
+        buttonLayout.bottomMargin = consentDp(12);
+        parent.addView(button, buttonLayout);
     }
 
     boolean isPairingSetup() { return pairingSetup; }
@@ -363,6 +424,9 @@ public final class AgentPeer {
                     message.put("type", "answer");
                     listener.onAnswer(message.toString());
                     break;
+                case "path":
+                    if (!connected) break;
+                    // Only the local WebRTC stats bridge can update the path.
                 case "open":
                     if (!session.equals(message.optString("session"))) { stop(); return; }
                     String path = message.optString("path");

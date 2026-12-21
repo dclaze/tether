@@ -16,7 +16,6 @@ import android.view.MotionEvent;
 import android.view.PixelCopy;
 import android.view.View;
 import android.webkit.WebView;
-import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -44,7 +43,7 @@ final class DirectViewerHost {
     private final Supplier<java.util.Set<String>> decisionOptions;
     private final ChoiceListener choiceListener;
     interface ChoiceListener { boolean choose(String participantId, String name, String option); }
-    private final Button share;
+    private final ShareAction share;
     private final LinearLayout avatars;
     private final SharedBrowsing.PointerOverlay overlay;
     private final SharedBrowsing legacy;
@@ -64,7 +63,7 @@ final class DirectViewerHost {
     private WebView frameTarget;
 
     DirectViewerHost(Activity activity, View canvas, WebView browser, Supplier<WebView> visibleControl, Supplier<java.util.Set<String>> decisionOptions, ChoiceListener choiceListener,
-                     Button share, LinearLayout avatars, SharedBrowsing.PointerOverlay overlay, SharedBrowsing legacy) {
+                     ShareAction share, LinearLayout avatars, SharedBrowsing.PointerOverlay overlay, SharedBrowsing legacy) {
         this.activity = activity; this.canvas = canvas; this.browser = browser; this.visibleControl = visibleControl; this.decisionOptions = decisionOptions; this.choiceListener = choiceListener;
         Session existing = ViewerSessionService.currentSession();
         session = existing == null ? new Session() : existing; viewers = session.viewers;
@@ -320,7 +319,7 @@ final class DirectViewerHost {
             avatar.setBackground(circle); LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(30),dp(30)); params.setMargins(dp(3),0,0,0); avatars.addView(avatar,params);
             avatar.setOnClickListener(v -> controlDialog(viewer));
         }
-        share.setText(readyCount() > 0 ? "Viewers " + readyCount() : session.pending != null ? "Inviting…" : "Share");
+        share.setStatus(readyCount() > 0 ? "Viewers " + readyCount() : session.pending != null ? "Inviting…" : "Share");
     }
     private void viewerList() {
         ArrayList<Viewer> ready = new ArrayList<>(); for (Viewer viewer : viewers.values()) if (viewer.ready) ready.add(viewer);

@@ -75,6 +75,32 @@ test('MCP exposes only implemented phone actions and preserves approval', async 
   assert.deepEqual(calls.map(call => call.type), ['connect', 'view', 'tap', 'scroll', 'navigate', 'type_text', 'key', 'request_update', 'update_status']);
 });
 
+test('MCP connection accepts bounded harness metadata without passing bytes in process arguments', async t => {
+  const launches = [];
+  const bridge = new AgentPeerBridge({ start: (_command, args, options) => {
+    const child = new FakeChild();
+    launches.push({ args, env: options.env });
+    child.stdin.on('data', raw => { if (JSON.parse(raw.toString()).type === 'stop') child.kill(); });
+    return child;
+  }});
+  const { server, close } = createServer(bridge);
+  const client = new Client({ name: 'fixture', version: '1' });
+  const [left, right] = InMemoryTransport.createLinkedPair();
+  await server.connect(left); await client.connect(right);
+  t.after(async () => { await close(); await client.close(); await server.close(); });
+  assert.equal((await client.callTool({ name: 'tether_connect', arguments: { harness: { avatarPng: 'https://example.test/avatar.png' } } })).isError, true);
+  assert.equal(launches.length, 0);
+  const avatarPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jM9sAAAAASUVORK5CYII=';
+  const result = await client.callTool({ name: 'tether_connect', arguments: { harness: { name: 'Current harness', avatarPng } } });
+  assert.equal(result.structuredContent.state, 'joining');
+  assert.equal(launches.length, 1);
+  assert.equal(launches[0].env.TETHER_HARNESS_NAME, 'Current harness');
+  assert.equal(launches[0].env.TETHER_HARNESS_AVATAR_PNG, avatarPng);
+  assert.equal(launches[0].env.TETHER_HARNESS_AVATAR_FILE, undefined);
+  assert.ok(!launches[0].args.join(' ').includes(avatarPng));
+  assert.ok(!JSON.stringify(result).includes(avatarPng));
+});
+
 test('peer bridge correlates replies, bounds concurrency and closes', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'tether-mcp-test-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -142,9 +168,9 @@ test('persistent helper death resumes the same credential without replaying a pe
   const launches = [];
   const bridge = new AgentPeerBridge({
     recoveryBase: 10,
-    start: (_command, args) => {
+    start: (_command, args, options) => {
       const child = new FakeChild();
-      launches.push({ child, args, sent: [] });
+      launches.push({ child, args, profileName: options.env.TETHER_HARNESS_NAME, sent: [] });
       child.stdin.on('data', raw => {
         const command = JSON.parse(raw.toString());
         launches.find(item => item.child === child).sent.push(command);
@@ -154,7 +180,7 @@ test('persistent helper death resumes the same credential without replaying a pe
     }
   });
   context.after(() => bridge.close());
-  await bridge.resumePersistent({ pairFile, stun: '' });
+  await bridge.resumePersistent({ pairFile, stun: '', harness: { name: 'Resume fixture' } });
   launches[0].child.send({ type: 'open', path: 'direct' });
   await waitFor(() => bridge.status().state === 'connected');
   const action = bridge.request('tap');
@@ -165,6 +191,8 @@ test('persistent helper death resumes the same credential without replaying a pe
   await waitFor(() => launches.length === 2);
   assert.equal(launches[1].args[1], '--resume-persistent');
   assert.equal(launches[1].args[2], pairFile);
+  assert.equal(launches[0].profileName, 'Resume fixture');
+  assert.equal(launches[1].profileName, 'Resume fixture');
   assert.deepEqual(launches[1].sent, []);
   launches[1].child.send({ type: 'open', path: 'direct' });
   await waitFor(() => bridge.status().state === 'connected');

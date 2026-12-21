@@ -3,6 +3,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { pathToFileURL } from 'node:url';
 import { AgentPeerBridge } from './mcp-peer.mjs';
+import { harnessDisplayName, harnessAvatarPng } from './harness-profile.mjs';
 
 export function createServer(peer = new AgentPeerBridge()) {
   const server = new McpServer({ name: 'tether-agent', version: '0.1.0' });
@@ -16,15 +17,19 @@ export function createServer(peer = new AgentPeerBridge()) {
   };
   const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
   const action = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
+  const harness = z.object({
+    name: z.string().max(160).refine(value => !!harnessDisplayName(value)).optional(),
+    avatarPng: z.string().max(8192).refine(value => !!harnessAvatarPng(value)).optional()
+  }).strict().refine(value => value.name !== undefined || value.avatarPng !== undefined).optional();
   server.registerTool('tether_connect', {
-    description: 'Start joining a phone invitation from the local clipboard or an owner-private file. The phone owner must separately approve. Google STUN is used by default and can see the agent host public IP; set stun to an empty string to disable it. This does not attest agent identity.',
-    inputSchema: { inviteFile: z.string().min(1).max(4096).optional(), stun: z.string().max(255).default('stun:stun.l.google.com:19302') }, annotations: { ...read, readOnlyHint: false }
+    description: 'Start joining a phone invitation from the local clipboard or an owner-private file. The phone owner must separately approve. Google STUN is used by default and can see the agent host public IP; set stun to an empty string to disable it. Optional harness name and PNG avatar are unverified display metadata.',
+    inputSchema: { harness, inviteFile: z.string().min(1).max(4096).optional(), stun: z.string().max(255).default('stun:stun.l.google.com:19302') }, annotations: { ...read, readOnlyHint: false }
   }, safe(async input => reply(peer.connect(input))));
   server.registerTool('tether_connect_link', {
-    description: 'Create a short-lived private HTTPS invitation for the exact current assistant peer. Show the returned link only to the phone owner. Tether must be installed with verified Android App Links; the owner must tap the link and explicitly approve on the phone. The link contains a private capability in its fragment.',
-    inputSchema: { stun: z.string().max(255).default('stun:stun.l.google.com:19302') }, annotations: { ...read, readOnlyHint: false, idempotentHint: false }
+    description: 'Create a short-lived private HTTPS invitation for the exact current assistant peer. Show the returned link only to the phone owner. Tether must be installed with verified Android App Links; the owner must tap the link and explicitly approve on the phone. The link contains a private capability in its fragment. Optional harness metadata is unverified.',
+    inputSchema: { harness, stun: z.string().max(255).default('stun:stun.l.google.com:19302') }, annotations: { ...read, readOnlyHint: false, idempotentHint: false }
   }, safe(async input => reply(await peer.createLink(input))));
-  const pairingInput = { pairFile: z.string().min(1).max(4096), stun: z.string().max(255).default('stun:stun.l.google.com:19302') };
+  const pairingInput = { harness, pairFile: z.string().min(1).max(4096), stun: z.string().max(255).default('stun:stun.l.google.com:19302') };
   server.registerTool('tether_connect_persistent', {
     description: 'Create a private link for persistent pairing. The owner must separately approve persistent authorization on their phone. Store the machine credential only at a new absolute path in a mode-0700 directory. The credential is not returned.',
     inputSchema: pairingInput, annotations: { ...read, readOnlyHint: false, idempotentHint: false }

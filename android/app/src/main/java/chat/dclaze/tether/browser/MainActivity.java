@@ -1,5 +1,6 @@
 package chat.dclaze.tether.browser;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
@@ -54,8 +55,17 @@ public final class MainActivity extends Activity {
     private LinearLayout hero;
     private JoltSound joltSound;
     private Button connectAgent;
+    private TextView connectionNotice;
+    private TextView invitationExpiry;
+    private Button cancelInvitation;
+    private android.widget.ScrollView homeScroll;
+    private AlertDialog agentMenu;
+    private String connectionNoticeText;
+    private ValueAnimator connectionWidthAnimation;
     private Button homeMenu;
     private TextView homeTitle;
+    private TextView homeWelcome;
+    private boolean assistantConnectedOnce;
     private boolean homeMode = true;
     private Button agentStatus;
     private TextView agentMessage;
@@ -66,6 +76,8 @@ public final class MainActivity extends Activity {
     private AgentRendezvous agent;
     private AgentRendezvous.Listener agentListener;
     private String agentState = "stopped";
+    private HarnessProfile harnessProfile;
+    private HarnessConnectionView harnessConnection;
     private long agentSessionEpoch;
     private boolean pairingOverlayRequested;
     private boolean pairingNotificationSettingsRequested;
@@ -83,10 +95,12 @@ public final class MainActivity extends Activity {
     private TetherOpenUI interactiveRenderer;
     private java.util.Set<String> currentDecisionOptions;
     private long currentDecisionEpoch;
+    private static final String INVITATION_WARNING = "Anyone who sees the invitation may try to connect. You still approve.";
     private static final String RADIO_ORIGIN = "https://radio-club-study-2026.dclaze.chatgpt.site";
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        assistantConnectedOnce = getPreferences(MODE_PRIVATE).getBoolean("assistantConnectedOnce", false);
         joltSound = new JoltSound(this);
         if (state != null) {
             awaitingOverlayPermission = state.getBoolean("awaitingOverlayPermission");
@@ -171,46 +185,94 @@ public final class MainActivity extends Activity {
         viewers.setVisibility(View.GONE);
         sharingBar.addView(viewers);
         agentStatus = new Button(this);
-        agentStatus.setText("Agent"); agentStatus.setAllCaps(false);
+        agentStatus.setText("Assistant"); agentStatus.setAllCaps(false);
         agentStatus.setTextColor(Color.rgb(66, 39, 83));
         agentStatus.setBackground(rounded(Color.rgb(222, 197, 235), 18));
         agentStatus.setOnClickListener(view -> showAgentMenu());
-        sharingBar.addView(agentStatus, new LinearLayout.LayoutParams(dp(88), dp(40)));
-        Button shareButton = new Button(this);
-        shareButton.setText("Share"); shareButton.setAllCaps(false);
+        sharingBar.addView(agentStatus, new LinearLayout.LayoutParams(dp(104), dp(40)));
+        ShareAction shareButton = new ShareAction(this);
+        shareButton.setAllCaps(false);
         shareButton.setTextColor(Color.rgb(66, 39, 83));
         shareButton.setBackground(rounded(Color.rgb(222, 197, 235), 18));
-        LinearLayout.LayoutParams shareSize = new LinearLayout.LayoutParams(dp(112), dp(40));
+        LinearLayout.LayoutParams shareSize = new LinearLayout.LayoutParams(dp(48), dp(48));
         shareSize.setMargins(dp(8), dp(3), 0, dp(3));
         sharingBar.addView(shareButton, shareSize);
         homeMenu = new Button(this);
-        homeMenu.setText("More"); homeMenu.setAllCaps(false);
-        homeMenu.setTextColor(Color.rgb(66, 39, 83));
+        homeMenu.setText("");
+        homeMenu.setContentDescription("Settings");
+        homeMenu.setTooltipText("Settings");
+        homeMenu.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_settings, 0, 0, 0);
+        homeMenu.setPadding(dp(12), 0, dp(12), 0);
+        homeMenu.setMinWidth(0); homeMenu.setMinimumWidth(0);
         homeMenu.setBackground(rounded(Color.rgb(249, 241, 252), 18));
         homeMenu.setOnClickListener(view -> showHomeMenu());
-        LinearLayout.LayoutParams menuSize = new LinearLayout.LayoutParams(dp(68), dp(40));
+        LinearLayout.LayoutParams menuSize = new LinearLayout.LayoutParams(dp(48), dp(48));
         menuSize.setMargins(dp(8), dp(3), 0, dp(3));
         sharingBar.addView(homeMenu, menuSize);
         root.addView(sharingBar);
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100); progress.setProgressTintList(ColorStateList.valueOf(Color.rgb(167, 104, 190))); progress.setVisibility(View.GONE);
         root.addView(progress, new LinearLayout.LayoutParams(-1, dp(3)));
+        homeScroll = new android.widget.ScrollView(this);
+        homeScroll.setClipToPadding(false);
+        LinearLayout homeContent = new LinearLayout(this);
+        homeContent.setOrientation(LinearLayout.VERTICAL);
+        homeScroll.addView(homeContent, new android.widget.ScrollView.LayoutParams(-1, -2));
+        root.addView(homeScroll, new LinearLayout.LayoutParams(-1, -2));
         homeTitle = new TextView(this);
         homeTitle.setText("tether");
         homeTitle.setTextSize(34);
         homeTitle.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         homeTitle.setTextColor(Color.rgb(60, 35, 72));
         homeTitle.setGravity(Gravity.CENTER);
-        root.addView(homeTitle, new LinearLayout.LayoutParams(-1, dp(48)));
+        homeContent.addView(homeTitle, new LinearLayout.LayoutParams(-1, -2));
+        homeWelcome = new TextView(this);
+        homeWelcome.setText("A shared space for you and your AI.");
+        homeWelcome.setTextSize(15);
+        homeWelcome.setTextColor(Color.rgb(66, 39, 83));
+        homeWelcome.setGravity(Gravity.CENTER);
+        homeWelcome.setPadding(dp(16), 0, dp(16), dp(8));
+        homeContent.addView(homeWelcome, new LinearLayout.LayoutParams(-1, -2));
         hero = new LinearLayout(this); hero.setGravity(Gravity.CENTER);
         homeJolt = new JoltView(this); homeJolt.setContentDescription("Jolt settings"); homeJolt.setOnClickListener(v -> showJoltSettings());
         hero.addView(homeJolt, new LinearLayout.LayoutParams(dp(132), dp(132)));
-        root.addView(hero, new LinearLayout.LayoutParams(-1, dp(132)));
-        connectAgent = new Button(this); connectAgent.setText("Connect agent"); connectAgent.setTextSize(16); connectAgent.setAllCaps(false);
+        harnessConnection = new HarnessConnectionView(this);
+        harnessConnection.setVisibility(View.GONE);
+        hero.addView(harnessConnection, new LinearLayout.LayoutParams(-1, -2));
+        homeContent.addView(hero, new LinearLayout.LayoutParams(-1, dp(132)));
+        connectAgent = new Button(this); connectAgent.setText("+ Add agent"); connectAgent.setTextSize(16); connectAgent.setAllCaps(false);
         connectAgent.setTextColor(Color.WHITE); connectAgent.setBackground(rounded(Color.rgb(91, 56, 111), 24));
         connectAgent.setOnClickListener(v -> showAgentMenu());
-        LinearLayout.LayoutParams connectLayout = new LinearLayout.LayoutParams(dp(190), dp(48)); connectLayout.gravity = Gravity.CENTER_HORIZONTAL; connectLayout.setMargins(0, dp(4), 0, dp(4));
-        root.addView(connectAgent, connectLayout);
+        connectAgent.setMinHeight(dp(48));
+        connectAgent.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        LinearLayout.LayoutParams connectLayout = new LinearLayout.LayoutParams(dp(232), -2); connectLayout.gravity = Gravity.CENTER_HORIZONTAL; connectLayout.setMargins(0, dp(4), 0, dp(4));
+        homeContent.addView(connectAgent, connectLayout);
+        connectionNotice = new TextView(this);
+        connectionNotice.setTextSize(14);
+        connectionNotice.setTextColor(Color.rgb(66, 39, 83));
+        connectionNotice.setGravity(Gravity.CENTER);
+        connectionNotice.setPadding(dp(16), 0, dp(16), 0);
+        connectionNotice.setVisibility(View.GONE);
+        connectionNotice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        homeContent.addView(connectionNotice, new LinearLayout.LayoutParams(-1, -2));
+        invitationExpiry = new TextView(this);
+        invitationExpiry.setTextSize(13);
+        invitationExpiry.setTextColor(Color.rgb(66, 39, 83));
+        invitationExpiry.setGravity(Gravity.CENTER);
+        invitationExpiry.setVisibility(View.GONE);
+        homeContent.addView(invitationExpiry, new LinearLayout.LayoutParams(-1, -2));
+        cancelInvitation = new Button(this);
+        cancelInvitation.setText("Cancel invitation");
+        cancelInvitation.setAllCaps(false);
+        cancelInvitation.setTextSize(14);
+        cancelInvitation.setTextColor(Color.rgb(91, 56, 111));
+        cancelInvitation.setBackgroundColor(Color.TRANSPARENT);
+        cancelInvitation.setMinHeight(dp(48));
+        cancelInvitation.setOnClickListener(view -> { if (agent != null) agent.stopByOwner(); });
+        cancelInvitation.setVisibility(View.GONE);
+        LinearLayout.LayoutParams cancelLayout = new LinearLayout.LayoutParams(-2, -2);
+        cancelLayout.gravity = Gravity.CENTER_HORIZONTAL;
+        homeContent.addView(cancelInvitation, cancelLayout);
         web = new WebView(this);
         web.setBackgroundColor(Color.rgb(239, 224, 247));
         WebSettings settings = web.getSettings();
@@ -253,17 +315,34 @@ public final class MainActivity extends Activity {
         sharing = new SharedBrowsing(this, web, shareButton, viewers, pointers);
         agentListener = new AgentRendezvous.Listener() {
             @Override public void onState(String state) {
+                if (!state.equals(agentState)) {
+                    dismissAgentMenu();
+                    if ("failed".equals(state)) connectionNoticeText = "Connection failed. Try again.";
+                    else if ("invite-expired".equals(state)) connectionNoticeText = "Invitation expired. Add agent to try again.";
+                    else if ("stopped".equals(state)) {
+                        if (!"failed".equals(agentState) && !"invite-expired".equals(agentState)) connectionNoticeText = "Connection closed";
+                    } else if ("invite-copied".equals(state)) connectionNoticeText = "Invitation copied. Paste in a trusted chat, then return here. " + INVITATION_WARNING;
+                    else connectionNoticeText = null;
+                }
+                boolean newlyConnected = state.startsWith("connected:") && !agentState.startsWith("connected:");
+                if (state.startsWith("connected:") && !assistantConnectedOnce) {
+                    assistantConnectedOnce = true;
+                    getPreferences(MODE_PRIVATE).edit().putBoolean("assistantConnectedOnce", true).apply();
+                }
                 agentState = state;
-                String label = state.endsWith(":session") ? "Agent full" : state.startsWith("connected:") ? "Agent on" : "pairing-revoking".equals(state) ? "Revoke pending" : state.startsWith("pairing-") ? "Agent paired" : "Agent";
-                agentStatus.setText(label);
-                connectAgent.setText(("stopped".equals(state) || "failed".equals(state)) ? "Connect agent" : label);
-                if ("stopped".equals(state) || "failed".equals(state) || "pairing-waiting".equals(state) || "pairing-paused".equals(state) || "pairing-revoking".equals(state)) {
+                updateAgentConnectionAction(newlyConnected);
+                updateHarnessConnection();
+                if ("stopped".equals(state) || "invite-expired".equals(state) || "failed".equals(state) || "pairing-waiting".equals(state) || "pairing-paused".equals(state) || "pairing-revoking".equals(state)) {
                     agentSessionEpoch++;
                     clearAgentMessage();
                     closeInteractiveContent();
                 }
                 if ("approval-pending".equals(state) && !foreground) JoltOverlayControl.showPrompt(MainActivity.this, JoltPrompt.CONNECTION_REVIEW);
-                if ("failed".equals(state) && foreground) Toast.makeText(MainActivity.this, "Agent connection failed", Toast.LENGTH_SHORT).show();
+                if ("failed".equals(state) && foreground) Toast.makeText(MainActivity.this, "Assistant connection failed", Toast.LENGTH_SHORT).show();
+            }
+            @Override public void onHarnessProfile(HarnessProfile profile) {
+                harnessProfile = profile;
+                updateHarnessConnection();
             }
             @Override public void onInviteReady() { if (foreground) showAgentMenu(); }
             @Override public void onPairingPermissions() { beginPairingPermissions(); }
@@ -537,11 +616,97 @@ public final class MainActivity extends Activity {
         address.clearFocus(); homeMode = false; updateMode(); web.loadUrl(url);
     }
 
+    private void updateAgentConnectionAction(boolean newlyConnected) {
+        String homeLabel;
+        String toolbarLabel;
+        switch (agentState) {
+            case "creating-room": homeLabel = "Preparing invitation…"; toolbarLabel = "Preparing"; break;
+            case "invite-ready": homeLabel = "Invitation ready"; toolbarLabel = "Invite"; break;
+            case "invite-copied": homeLabel = "Waiting for assistant"; toolbarLabel = "Waiting"; break;
+            case "approval-pending": homeLabel = "Review connection"; toolbarLabel = "Review"; break;
+            case "connecting": case "pairing-connecting": homeLabel = "Connecting assistant…"; toolbarLabel = "Connecting"; break;
+            case "pairing-waiting": homeLabel = "Assistant paired · waiting"; toolbarLabel = "Paired"; break;
+            case "pairing-paused": homeLabel = "Assistant pairing paused"; toolbarLabel = "Paused"; break;
+            case "pairing-revoking": homeLabel = "Revocation pending"; toolbarLabel = "Revoking"; break;
+            default:
+                boolean connected = agentState.startsWith("connected:");
+                homeLabel = connected ? "✓ Connected ›" : "+ Add agent";
+                toolbarLabel = connected ? "Connected" : "Assistant";
+        }
+        connectAgent.setText(homeLabel);
+        boolean connected = agentState.startsWith("connected:");
+        connectAgent.setContentDescription(connected ? "Assistant connected. Open connection details" : homeLabel);
+        animateConnectionWidth(connected, newlyConnected);
+        agentStatus.setText(toolbarLabel);
+        connectionNotice.setText(connectionNoticeText);
+        connectionNotice.setVisibility(homeMode && interactiveSurface == null && connectionNoticeText != null ? View.VISIBLE : View.GONE);
+        homeWelcome.setVisibility(homeMode && interactiveSurface == null && !assistantConnectedOnce ? View.VISIBLE : View.GONE);
+        updateInvitationDetails();
+    }
+
+    private String invitationExpiryLabel() {
+        long deadline = agent == null ? 0 : agent.inviteExpiry();
+        return deadline > 0 ? "Expires at " + android.text.format.DateFormat.format(android.text.format.DateFormat.is24HourFormat(this) ? "HH:mm:ss" : "h:mm:ss a", deadline) : "";
+    }
+
+    private void updateInvitationDetails() {
+        boolean waiting = homeMode && interactiveSurface == null && ("invite-ready".equals(agentState) || "invite-copied".equals(agentState));
+        String expiry = waiting ? invitationExpiryLabel() : "";
+        invitationExpiry.setText(expiry);
+        invitationExpiry.setVisibility(expiry.isEmpty() ? View.GONE : View.VISIBLE);
+        cancelInvitation.setVisibility(waiting ? View.VISIBLE : View.GONE);
+    }
+
+    private void animateConnectionWidth(boolean connected, boolean newlyConnected) {
+        if (connectionWidthAnimation != null) {
+            connectionWidthAnimation.cancel();
+            connectionWidthAnimation = null;
+        }
+        int expandedWidth = dp(232);
+        int compactWidth = Math.min(expandedWidth, Math.max(dp(112),
+            (int) Math.ceil(connectAgent.getPaint().measureText("✓ Connected ›")) + dp(40)));
+        if (!connected || !newlyConnected || !homeMode || !foreground || !ValueAnimator.areAnimatorsEnabled()) {
+            setConnectionWidth(connected ? compactWidth : expandedWidth);
+            return;
+        }
+        // The check is shown only when AgentPeer reports an authenticated channel.
+        // Keep the compact control tappable during and after its transition.
+        connectionWidthAnimation = ValueAnimator.ofInt(expandedWidth, compactWidth);
+        connectionWidthAnimation.setDuration(330);
+        connectionWidthAnimation.setInterpolator(new android.view.animation.DecelerateInterpolator());
+        connectionWidthAnimation.addUpdateListener(animation -> setConnectionWidth((Integer) animation.getAnimatedValue()));
+        connectionWidthAnimation.start();
+    }
+
+    private void setConnectionWidth(int width) {
+        android.view.ViewGroup.LayoutParams layout = connectAgent.getLayoutParams();
+        if (layout.width != width) {
+            layout.width = width;
+            connectAgent.setLayoutParams(layout);
+        }
+    }
+
+    private void dismissAgentMenu() {
+        if (agentMenu != null) {
+            agentMenu.dismiss();
+            agentMenu = null;
+        }
+    }
+
     private void showAgentMenu() {
-        if (agent == null) return;
-        if ("invite-ready".equals(agentState)) {
-            new AlertDialog.Builder(this).setTitle("Connect agent")
-                .setMessage("Copy the private invitation and send it in a trusted conversation. The pasted invitation may be visible there. Return to Tether to approve the connection before the invitation expires.")
+        if (agent == null || !foreground) return;
+        if ("approval-pending".equals(agentState)) {
+            dismissAgentMenu();
+            agent.reviewPendingConnection();
+            return;
+        }
+        if (agentMenu != null && agentMenu.isShowing()) return;
+        if ("invite-ready".equals(agentState) || "invite-copied".equals(agentState)) {
+            boolean copied = "invite-copied".equals(agentState);
+            String expiry = invitationExpiryLabel();
+            if (!expiry.isEmpty()) expiry = "\n\n" + expiry + ".";
+            agentMenu = new AlertDialog.Builder(this).setTitle(copied ? "Waiting for assistant" : "Invite assistant")
+                .setMessage((copied ? "Invitation copied. Paste it in a trusted chat, then return here." : "Copy the private invitation and paste it in a trusted chat. Return to Tether before it expires.") + " " + INVITATION_WARNING + expiry)
                 .setNegativeButton("Cancel connection", (dialog, which) -> agent.stopByOwner())
                 .setNeutralButton("Jolt settings", (dialog, which) -> new Handler(Looper.getMainLooper()).post(this::agentJoltSettings))
                 .setPositiveButton("Copy invitation", (dialog, which) -> {
@@ -551,21 +716,22 @@ public final class MainActivity extends Activity {
             return;
         }
         if ("pairing-revoking".equals(agentState)) {
-            new AlertDialog.Builder(this).setTitle("Pairing revocation pending")
+            agentMenu = new AlertDialog.Builder(this).setTitle("Pairing revocation pending")
                 .setMessage(agent.revocationUnresolved() ? "Local agent access ended. The revocation credential could not be saved. Server revocation remains unconfirmed; revoke from the paired machine if needed."
                     : "Local agent access ended. Tether will retry server revocation when connected.")
                 .setNegativeButton("Done", null)
                 .setPositiveButton("Connect once", (dialog, which) -> startAgentInvitation()).show();
             return;
         }
-        if (!"stopped".equals(agentState) && !"failed".equals(agentState)) {
-            new AlertDialog.Builder(this).setTitle("Agent connection")
+        if (!"stopped".equals(agentState) && !"invite-expired".equals(agentState) && !"failed".equals(agentState)) {
+            agentMenu = new AlertDialog.Builder(this).setTitle("Assistant connection")
                 .setMessage(agentState.startsWith("connected:")
-                    ? (agentState.endsWith(":session") ? "Session control granted. " : "Agent connected. ")
+                    ? (agentState.endsWith(":session") ? "Session control granted. " : "Ask each time enabled. ")
                         + (agent.hasPairing() ? "Paired until revoked. Leaving Tether pauses page control. Disconnect revokes pairing."
                             : agent.backgroundAllowed() ? "Leaving Tether pauses page control; approved Jolt attention stays connected. Disconnect ends access." : "Leaving Tether or choosing Disconnect ends access.")
                     : agent.hasPairing() ? "Paired with the approved agent. Reconnecting when available. Disconnect revokes pairing."
-                    : "Waiting for the agent. You will be asked to approve the connection.")
+                    : "creating-room".equals(agentState) ? "Preparing a private invitation."
+                    : "Establishing the approved connection.")
                 .setNeutralButton("Jolt settings", (dialog, which) -> new Handler(Looper.getMainLooper()).post(this::agentJoltSettings))
                 .setNegativeButton("Keep", null).setPositiveButton("Disconnect", (dialog, which) -> agent.stopByOwner()).show();
             return;
@@ -579,17 +745,28 @@ public final class MainActivity extends Activity {
             return;
         }
         if (BuildConfig.AGENT_SIGNALING_ORIGIN.isEmpty()) {
-            new AlertDialog.Builder(this).setMessage("Agent connection is not available in this build yet.").setPositiveButton("OK", null).show();
+            new AlertDialog.Builder(this).setMessage("Assistant connection is not available in this build yet.").setPositiveButton("OK", null).show();
             return;
         }
         if (!agent.start(BuildConfig.AGENT_SIGNALING_ORIGIN, BuildConfig.AGENT_STUN_SERVER.isEmpty() ? null : BuildConfig.AGENT_STUN_SERVER))
-            Toast.makeText(this, "Agent connection is unavailable", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Assistant connection is unavailable", Toast.LENGTH_SHORT).show();
     }
 
     private void goBack() {
         if (interactiveSurface != null) closeInteractiveContent();
         else if (!homeMode && web.canGoBack()) web.goBack();
         else showHome();
+    }
+
+    private void updateHarnessConnection() {
+        boolean show = HarnessConnectionView.isVisibleState(agentState);
+        harnessConnection.update(agentState, harnessProfile);
+        harnessConnection.setVisibility(show ? View.VISIBLE : View.GONE);
+        homeJolt.setVisibility(show ? View.GONE : View.VISIBLE);
+        hero.getLayoutParams().height = show ? -2 : dp(132);
+        hero.requestLayout();
+        harnessConnection.setActive(foreground && show && homeMode && interactiveSurface == null);
+        homeJolt.setAwake(foreground && !show && homeMode && interactiveSurface == null);
     }
 
     private void updateMode() {
@@ -600,12 +777,17 @@ public final class MainActivity extends Activity {
         browserBack.setVisibility(presentation ? View.GONE : View.VISIBLE);
         address.setVisibility(presentation || visible ? View.GONE : View.VISIBLE);
         browserToolbar.setGravity(presentation ? Gravity.END | Gravity.CENTER_VERTICAL : Gravity.CENTER_VERTICAL);
+        homeScroll.setVisibility(visibility);
         homeTitle.setVisibility(visibility);
+        homeWelcome.setVisibility(visible && !assistantConnectedOnce ? View.VISIBLE : View.GONE);
         homeMenu.setVisibility(visibility);
         agentStatus.setVisibility(visible ? View.GONE : View.VISIBLE);
         hero.setVisibility(visibility);
         connectAgent.setVisibility(visibility);
-        homeJolt.setAwake(visible);
+        connectionNotice.setVisibility(visible && connectionNoticeText != null ? View.VISIBLE : View.GONE);
+        updateInvitationDetails();
+        homeJolt.setAwake(visible && !HarnessConnectionView.isVisibleState(agentState));
+        harnessConnection.setActive(foreground && visible && HarnessConnectionView.isVisibleState(agentState));
     }
     private boolean sendGuestChoice(String participantId, String name, String option) {
         if (!foreground || agent == null || currentDecisionOptions == null || currentDecisionEpoch != agentSessionEpoch || !currentDecisionOptions.contains(option)) return false;
@@ -732,14 +914,15 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         foreground = true;
-        if (agentListener != null) { agent = AgentRendezvous.attach(this, web, agentListener, AgentSessionService.backgroundLifecycle()); agent.onForeground(); }
+        if (agentListener != null) { agent = AgentRendezvous.attach(this, web, agentListener, AgentSessionService.backgroundLifecycle()); agent.onForeground(); updateInvitationDetails(); }
         if (directViewer != null) directViewer.onForeground();
         consumeAgentLink();
         if (pairingOverlayRequested) { pairingOverlayRequested = false; requestPairingNotifications(); }
         if (pairingNotificationSettingsRequested) { pairingNotificationSettingsRequested = false; finishPairingPermissions(AgentSessionService.notificationsVisible(this)); }
         refreshJoltState();
         if (joltButton != null) joltButton.setAwake(true);
-        if (homeJolt != null) homeJolt.setAwake(hero.getVisibility() == View.VISIBLE);
+        if (homeJolt != null) homeJolt.setAwake(hero.getVisibility() == View.VISIBLE && !HarnessConnectionView.isVisibleState(agentState));
+        if (harnessConnection != null) harnessConnection.setActive(hero.getVisibility() == View.VISIBLE && HarnessConnectionView.isVisibleState(agentState));
         if (awaitingAppInfo) {
             awaitingAppInfo = false;
             getWindow().getDecorView().post(() -> {
@@ -772,7 +955,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    @Override protected void onPause() { foreground = false; if (agent != null) agent.detach(this); if (sharing != null) sharing.stop(); if (directViewer != null) directViewer.onBackground(); if (joltButton != null) joltButton.setAwake(false); if (homeJolt != null) homeJolt.setAwake(false); super.onPause(); }
+    @Override protected void onPause() { foreground = false; dismissAgentMenu(); if (agent != null) agent.detach(this); if (sharing != null) sharing.stop(); if (directViewer != null) directViewer.onBackground(); if (joltButton != null) joltButton.setAwake(false); if (homeJolt != null) homeJolt.setAwake(false); if (harnessConnection != null) harnessConnection.setActive(false); super.onPause(); }
     private void startJolt() { startForegroundService(new Intent(this, JoltService.class)); }
     private void setJoltActive(boolean active) {
         joltActive = active;

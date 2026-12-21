@@ -4,6 +4,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { readEnrollmentSeed } from './enrollment-key.mjs';
+import { harnessEnvironment } from './harness-profile.mjs';
 import { markRevocationPending, pairFileStatus, readPair, revokeStoredPair, verifyPairDirectory } from './pair-store.mjs';
 
 const joinScript = fileURLToPath(new URL('./agent-join.mjs', import.meta.url));
@@ -90,8 +91,8 @@ export class AgentPeerBridge {
   }
 
   launchResume(config) {
-    const { pairFile, stun } = config;
-    this.launch([joinScript, '--resume-persistent', pairFile, ...(stun ? [`--stun=${stun}`] : [])], true, true);
+    const { pairFile, stun, harness } = config;
+    this.launch([joinScript, '--resume-persistent', pairFile, ...(stun ? [`--stun=${stun}`] : [])], true, true, harness);
   }
 
   scheduleRevocation(path) {
@@ -104,25 +105,25 @@ export class AgentPeerBridge {
     }, delay);
   }
 
-  connect({ inviteFile, stun } = {}) {
+  connect({ inviteFile, stun, harness } = {}) {
     this.ensureAvailable();
     if (stun && !/^stun:[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/.test(stun)) throw new Error('Invalid STUN server');
     const args = [joinScript, ...(inviteFile ? ['--invite-file', inviteFile] : ['--clipboard']), ...(stun ? [`--stun=${stun}`] : [])];
-    this.launch(args);
+    this.launch(args, false, false, harness);
     return this.status();
   }
 
-  async createPersistentLink({ pairFile, stun } = {}) {
+  async createPersistentLink({ pairFile, stun, harness } = {}) {
     await verifyPairDirectory(pairFile);
     const state = await pairFileStatus(pairFile);
     if (state === 'revocation-pending') throw new Error('Persistent revocation pending');
     if (state !== 'missing') throw new Error('Pairing credential already exists; resume it');
     if (!process.env.TETHER_PAIR_ENROLLMENT_ID || !process.env.TETHER_PAIR_ENROLLMENT_KEY_FILE) throw new Error('Persistent pairing enrollment required');
     await readEnrollmentSeed(process.env.TETHER_PAIR_ENROLLMENT_KEY_FILE);
-    return this.createLink({ stun, pairFile });
+    return this.createLink({ stun, pairFile, harness });
   }
 
-  async resumePersistent({ pairFile, stun } = {}) {
+  async resumePersistent({ pairFile, stun, harness } = {}) {
     if (this.revocationFile === pairFile) return this.status();
     this.ensureAvailable();
     if (stun && !/^stun:[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/.test(stun)) throw new Error('Invalid STUN server');
@@ -133,7 +134,8 @@ export class AgentPeerBridge {
     }
     await readPair(pairFile);
     this.ensureAvailable();
-    this.persistentConfig = { pairFile, stun };
+    harnessEnvironment(harness);
+    this.persistentConfig = { pairFile, stun, harness };
     this.events = [];
     this.launchResume(this.persistentConfig);
     return this.status();
@@ -167,7 +169,7 @@ export class AgentPeerBridge {
     } finally { this.revocationInFlight = false; }
   }
 
-  async createLink({ stun, pairFile } = {}) {
+  async createLink({ stun, pairFile, harness } = {}) {
     this.ensureAvailable();
     if (stun && !/^stun:[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/.test(stun)) throw new Error('Invalid STUN server');
     return new Promise((resolve, reject) => {
@@ -177,16 +179,17 @@ export class AgentPeerBridge {
       this.linkPending = { resolve, reject, timer };
       try {
         const mode = pairFile ? ['--create-persistent-link', pairFile] : ['--create-link'];
-        if (pairFile) this.persistentConfig = { pairFile, stun };
-        this.launch([joinScript, ...mode, ...(stun ? [`--stun=${stun}`] : [])], Boolean(pairFile));
+        if (pairFile) this.persistentConfig = { pairFile, stun, harness };
+        this.launch([joinScript, ...mode, ...(stun ? [`--stun=${stun}`] : [])], Boolean(pairFile), false, harness);
       }
       catch (error) { this.cancelRecovery(); clearTimeout(timer); this.linkPending = null; reject(error); }
     });
   }
 
-  launch(args, persistent = false, preserveEvents = false) {
+  launch(args, persistent = false, preserveEvents = false, harness) {
+    const env = harnessEnvironment(harness);
     this.persistent = persistent;
-    const child = this.start(process.execPath, args, { stdio: ['pipe', 'pipe', 'ignore'], env: process.env });
+    const child = this.start(process.execPath, args, { stdio: ['pipe', 'pipe', 'ignore'], env });
     this.child = child;
     this.state = 'joining';
     this.path = null;

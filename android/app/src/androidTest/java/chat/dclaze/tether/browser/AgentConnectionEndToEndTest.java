@@ -60,15 +60,26 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             MainActivity activity = getActivity();
             instrumentation.runOnMainSync(() -> {
                 clipboard.clearPrimaryClip();
-                Button button = findButton(activity.getWindow().getDecorView(), "Connect agent");
+                Button button = findButton(activity.getWindow().getDecorView(), "+ Add agent");
                 assertNotNull(button);
                 assertTrue(button.performClick());
             });
+            awaitVisible("Invite assistant");
+            awaitContains("Anyone who sees the invitation may try to connect. You still approve.");
+            if (!destroy) capture("invite-ready");
             click("Copy invitation");
             for (int attempt = 0; attempt < 50 && !clipboard.hasPrimaryClip(); attempt++) SystemClock.sleep(100);
             assertTrue("Invitation was copied", clipboard.hasPrimaryClip());
             assertTrue("Clipboard marked sensitive", clipboard.getPrimaryClipDescription().getExtras().getBoolean(ClipDescription.EXTRA_IS_SENSITIVE));
             JSONObject pasted = new JSONObject(clipboard.getPrimaryClip().getItemAt(0).getText().toString());
+            awaitVisible("Waiting for assistant");
+            awaitVisible("Invitation copied. Paste in a trusted chat, then return here. Anyone who sees the invitation may try to connect. You still approve.");
+            awaitVisible("Cancel invitation");
+            Field expiryLabel = MainActivity.class.getDeclaredField("invitationExpiry");
+            expiryLabel.setAccessible(true);
+            android.widget.TextView expiryText = (android.widget.TextView) expiryLabel.get(activity);
+            assertTrue(expiryText.getText().toString().startsWith("Expires at "));
+            if (!destroy) capture("waiting");
 
             instrumentation.getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME);
             instrumentation.waitForIdleSync();
@@ -89,24 +100,157 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             }
             SystemClock.sleep(3000);
             JSONObject waiting = call("GET", "/v1/rooms/" + room + "/state?after=0", peerToken, null);
+            assertTrue(waiting.getBoolean("joined"));
+            assertFalse("Waiting room must remain unapproved", waiting.getBoolean("approved"));
             assertEquals("No offer before visible owner approval", 0, waiting.getJSONArray("messages").length());
             android.content.Intent launch = new android.content.Intent(app, MainActivity.class)
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
             if (destroy) setActivity((MainActivity) instrumentation.startActivitySync(launch));
             else app.startActivity(launch);
+            awaitVisible("Approve assistant?");
+            if (!destroy) {
+                capture("approval-dialog");
+                // Simulate the system removing the modal window without an owner decision.
+                // The pending review must still be accessible directly from the home action.
+                dismissPendingWindow(activity);
+                awaitVisible("Review connection");
+                capture("approval-pending");
+                assertFalse(call("GET", "/v1/rooms/" + room + "/state?after=0", peerToken, null).getBoolean("approved"));
+                click("Review connection");
+                awaitVisible("Approve assistant?");
+            }
             click("Ask each time");
             boolean offered = false;
             for (int attempt = 0; attempt < 45; attempt++) {
                 JSONObject state = call("GET", "/v1/rooms/" + room + "/state?after=0", peerToken, null);
-                if (state.getJSONArray("messages").length() > 0) { offered = true; break; }
+                if (state.getJSONArray("messages").length() > 0) {
+                    assertTrue("Offer requires broker approval", state.getBoolean("approved"));
+                    offered = true; break;
+                }
                 SystemClock.sleep(500);
             }
             assertTrue("Visible owner approval enables the signaling offer", offered);
-            click("Agent");
+            awaitVisible("Connecting assistant…");
+            if (!destroy) capture("connecting");
+            click("Connecting assistant…");
             click("Disconnect");
+            awaitVisible("Connection closed");
+            if (!destroy) capture("closed");
         } finally {
             HttpsURLConnection.setDefaultSSLSocketFactory(previous);
         }
+    }
+
+    public void testExpiredInvitationCanRetry() throws Exception {
+        assertEquals(ORIGIN, BuildConfig.AGENT_SIGNALING_ORIGIN);
+        SSLSocketFactory previous = HttpsURLConnection.getDefaultSSLSocketFactory();
+        Instrumentation instrumentation = getInstrumentation();
+        Context app = instrumentation.getTargetContext();
+        try {
+            trustFixtureCertificate();
+            app.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
+                .putBoolean("joltPromptShown", true).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
+            MainActivity activity = getActivity();
+            click("+ Add agent");
+            awaitVisible("Invite assistant");
+            click("Copy invitation");
+            awaitVisible("Waiting for assistant");
+            Field agentField = MainActivity.class.getDeclaredField("agent");
+            agentField.setAccessible(true);
+            AgentRendezvous connection = (AgentRendezvous) agentField.get(activity);
+            Field expiryField = AgentRendezvous.class.getDeclaredField("expires");
+            expiryField.setAccessible(true);
+            Field generationField = AgentRendezvous.class.getDeclaredField("generation");
+            generationField.setAccessible(true);
+            java.lang.reflect.Method poll = AgentRendezvous.class.getDeclaredMethod("poll", long.class);
+            poll.setAccessible(true);
+            // Deterministically exercise the local room deadline while the Activity is detached.
+            // The broker is still an actual isolated fixture and the expiry clock is synthetic.
+            instrumentation.getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME);
+            instrumentation.waitForIdleSync();
+            SystemClock.sleep(600);
+            instrumentation.runOnMainSync(() -> {
+                try {
+                    expiryField.setLong(connection, System.currentTimeMillis() - 1);
+                    poll.invoke(connection, generationField.getLong(connection));
+                } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
+            });
+            app.startActivity(new android.content.Intent(app, MainActivity.class)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP));
+            awaitVisible("Invitation expired. Add agent to try again.");
+            awaitVisible("+ Add agent");
+            capture("expired");
+            click("+ Add agent");
+            awaitVisible("Invite assistant");
+            click("Copy invitation");
+            awaitVisible("Waiting for assistant");
+            click("Cancel invitation");
+            awaitVisible("Connection closed");
+        } finally { HttpsURLConnection.setDefaultSSLSocketFactory(previous); }
+    }
+
+    public void testHarnessConsentDeny() throws Exception {
+        assertEquals(ORIGIN, BuildConfig.AGENT_SIGNALING_ORIGIN);
+        SSLSocketFactory previous = HttpsURLConnection.getDefaultSSLSocketFactory();
+        try {
+            trustFixtureCertificate();
+            Instrumentation instrumentation = getInstrumentation();
+            Context app = instrumentation.getTargetContext();
+            app.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
+                .putBoolean("joltPromptShown", true).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
+            MainActivity activity = getActivity();
+            ClipboardManager clipboard = app.getSystemService(ClipboardManager.class);
+            instrumentation.runOnMainSync(() -> {
+                clipboard.clearPrimaryClip();
+                Button button = findButton(activity.getWindow().getDecorView(), "+ Add agent");
+                assertNotNull(button);
+                assertTrue(button.performClick());
+            });
+            click("Copy invitation");
+            for (int attempt = 0; attempt < 50 && !clipboard.hasPrimaryClip(); attempt++) SystemClock.sleep(100);
+            JSONObject invitation = new JSONObject(clipboard.getPrimaryClip().getItemAt(0).getText().toString());
+            String id = invitation.getString("id"), key = invitation.getString("key");
+            long expires = invitation.getLong("expiresAt");
+            AgentSignalCrypto.Sealed harness = AgentSignalCrypto.seal(key, id, expires, "harness", HarnessConnectionViewTest.fixtureProfile().toString());
+            JSONObject metadata = new JSONObject().put("harness", new JSONObject().put("iv", harness.iv).put("ciphertext", harness.ciphertext));
+            String peerToken = call("POST", "/v1/rooms/" + id + "/join", invitation.getString("inviteToken"), metadata).getString("peerToken");
+            waitForHarness(activity, "Awaiting approval");
+            SystemClock.sleep(400);
+            captureHarness(activity, "harness-consent");
+            View consent = harnessConsentDecor(activity);
+            java.util.ArrayList<String> labels = new java.util.ArrayList<>();
+            instrumentation.runOnMainSync(() -> gatherLabels(consent, labels));
+            int askIndex = labels.indexOf("Ask each time"), grantIndex = labels.indexOf("Grant session");
+            assertTrue(askIndex >= 0 && grantIndex > askIndex);
+            assertTrue(labels.indexOf("Allow routine view and control of visible Tether and Jolt. Some sensitive actions still ask for approval.") >= 0);
+            assertTrue(labels.indexOf("Allow routine view and control of visible Tether and Jolt. Some sensitive actions still ask for approval.") < grantIndex);
+            assertTrue(labels.indexOf("Leaving disconnects unless background Jolt is separately enabled for a session grant. Page access pauses in the background. Disconnect ends access.") > askIndex);
+            assertTrue(labels.indexOf("Leaving disconnects unless background Jolt is separately enabled for a session grant. Page access pauses in the background. Disconnect ends access.") < grantIndex);
+            if (!BuildConfig.AGENT_STUN_SERVER.isEmpty()) {
+                int ipIndex = labels.indexOf("STUN can see your public IP.");
+                assertTrue(ipIndex >= 0 && ipIndex < askIndex);
+            }
+            instrumentation.runOnMainSync(() -> {
+                android.widget.ScrollView scroll = findConsentScroll(consent);
+                assertNotNull(scroll);
+                scroll.scrollTo(0, scroll.getChildAt(0).getHeight());
+                Button grant = findButton(consent, "Grant session");
+                assertNotNull(grant);
+                android.graphics.Rect visible = new android.graphics.Rect();
+                assertTrue("Grant is reachable after reviewing its terms", grant.getGlobalVisibleRect(visible) && visible.height() > 0);
+            });
+            SystemClock.sleep(300);
+            captureHarness(activity, "harness-consent-bottom");
+            click("Deny");
+            for (int attempt = 0; attempt < 50; attempt++) {
+                try {
+                    JSONObject pending = call("GET", "/v1/rooms/" + id + "/state?after=0", peerToken, null);
+                    assertFalse(pending.getBoolean("approved"));
+                } catch (java.io.FileNotFoundException denied) { return; }
+                SystemClock.sleep(100);
+            }
+            fail("Denied invitation remained available");
+        } finally { HttpsURLConnection.setDefaultSSLSocketFactory(previous); }
     }
 
     public void testAppInvitationApprovalAndOpenUiRoundTrip() throws Exception {
@@ -123,12 +267,14 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             MainActivity target = activity;
             Instrumentation instrumentation = getInstrumentation();
             instrumentation.runOnMainSync(() -> {
-                Button button = findButton(target.getWindow().getDecorView(), "Connect agent");
+                Button button = findButton(target.getWindow().getDecorView(), "+ Add agent");
                 assertNotNull(button);
                 assertTrue(button.performClick());
             });
             ClipboardManager clipboard = (ClipboardManager) app.getSystemService(Context.CLIPBOARD_SERVICE);
             instrumentation.runOnMainSync(clipboard::clearPrimaryClip);
+            awaitVisible("Invite assistant");
+            SystemClock.sleep(250);
             click("Copy invitation");
             for (int attempt = 0; attempt < 50 && !clipboard.hasPrimaryClip(); attempt++) SystemClock.sleep(100);
             assertTrue("Invitation was not copied", clipboard.hasPrimaryClip());
@@ -137,7 +283,13 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             assertEquals(ORIGIN, invitation.getString("origin"));
             String id = invitation.getString("id"), key = invitation.getString("key");
             long expires = invitation.getLong("expiresAt");
-            String peerToken = call("POST", "/v1/rooms/" + id + "/join", invitation.getString("inviteToken"), new JSONObject()).getString("peerToken");
+            AgentSignalCrypto.Sealed harness = AgentSignalCrypto.seal(key, id, expires, "harness", HarnessConnectionViewTest.fixtureProfile().toString());
+            JSONObject metadata = new JSONObject().put("harness", new JSONObject().put("iv", harness.iv).put("ciphertext", harness.ciphertext));
+            String peerToken = call("POST", "/v1/rooms/" + id + "/join", invitation.getString("inviteToken"), metadata).getString("peerToken");
+            waitForHarness(target, "Awaiting approval");
+            awaitVisible("Approve assistant?");
+            SystemClock.sleep(500);
+            captureHarness(target, "harness-consent");
             click("Ask each time");
             JSONObject message = null;
             long timeout = SystemClock.elapsedRealtime() + 20000;
@@ -168,6 +320,15 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             call("POST", "/v1/rooms/" + id + "/messages", peerToken, new JSONObject().put("type", "answer").put("iv", sealed.iv).put("ciphertext", sealed.ciphertext));
             assertEquals("open", awaitRemote("open", 15000));
             waitForAgentConnected(target);
+            assertTrue(app.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).getBoolean("assistantConnectedOnce", false));
+            Field welcomeField = MainActivity.class.getDeclaredField("homeWelcome");
+            welcomeField.setAccessible(true);
+            View welcome = (View) welcomeField.get(target);
+            instrumentation.runOnMainSync(() -> assertFalse("Welcome hides after the first verified connection", welcome.isShown()));
+            capture("connected");
+            waitForHarness(target, "Connected · Direct");
+            SystemClock.sleep(1300);
+            captureHarness(target, "harness-live-direct");
             Field browserField = MainActivity.class.getDeclaredField("web");
             browserField.setAccessible(true);
             WebView browser = (WebView) browserField.get(target);
@@ -267,7 +428,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             MainActivity activity = getActivity();
             Instrumentation instrumentation = getInstrumentation();
             instrumentation.runOnMainSync(() -> {
-                Button button = findButton(activity.getWindow().getDecorView(), "Connect agent");
+                Button button = findButton(activity.getWindow().getDecorView(), "+ Add agent");
                 assertNotNull(button);
                 assertTrue(button.performClick());
             });
@@ -308,7 +469,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             click("Send reply");
             instrumentation.getUiAutomation().executeShellCommand("appops set " + app.getPackageName() + " SYSTEM_ALERT_WINDOW allow").close();
             if (android.os.Build.VERSION.SDK_INT >= 33) instrumentation.getUiAutomation().executeShellCommand("pm grant " + app.getPackageName() + " android.permission.POST_NOTIFICATIONS").close();
-            click("Agent full"); click("Jolt settings"); click("Allow restore");
+            click("✓ Connected ›"); click("Jolt settings"); click("Allow restore");
             for (int attempt = 0; attempt < 40 && !activity.getPreferences(Context.MODE_PRIVATE).getBoolean("agentRestoreJolt", false); attempt++) SystemClock.sleep(100);
             assertTrue("Owner restore preference must be enabled", activity.getPreferences(Context.MODE_PRIVATE).getBoolean("agentRestoreJolt", false));
             // Exercise the actual overlay service attachment and owner dismissal lifecycle.
@@ -425,6 +586,67 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
         getInstrumentation().runOnMainSync(() -> assertEquals(expected, actions.isShown()));
     }
 
+    private View harnessConsentDecor(MainActivity activity) throws Exception {
+        Field agentField = MainActivity.class.getDeclaredField("agent");
+        agentField.setAccessible(true);
+        Field peerField = AgentRendezvous.class.getDeclaredField("peer");
+        peerField.setAccessible(true);
+        Field dialogField = AgentPeer.class.getDeclaredField("dialog");
+        dialogField.setAccessible(true);
+        android.app.AlertDialog pending = (android.app.AlertDialog) dialogField.get(peerField.get(agentField.get(activity)));
+        assertNotNull(pending);
+        return pending.getWindow().getDecorView();
+    }
+
+    private void gatherLabels(View view, java.util.List<String> labels) {
+        if (view instanceof android.widget.TextView) labels.add(((android.widget.TextView) view).getText().toString());
+        if (view instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) view).getChildCount(); i++) gatherLabels(((ViewGroup) view).getChildAt(i), labels);
+    }
+
+    private android.widget.ScrollView findConsentScroll(View view) {
+        if (view instanceof android.widget.ScrollView && view.getVisibility() == View.VISIBLE && findButton(view, "Grant session") != null) return (android.widget.ScrollView) view;
+        if (view instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) view).getChildCount(); i++) {
+            android.widget.ScrollView child = findConsentScroll(((ViewGroup) view).getChildAt(i));
+            if (child != null) return child;
+        }
+        return null;
+    }
+
+    private void captureHarness(MainActivity activity, String name) throws Exception {
+        View decor = activity.getWindow().getDecorView();
+        if (name.startsWith("harness-consent")) decor = harnessConsentDecor(activity);
+        View shown = decor;
+        AtomicReference<android.graphics.Bitmap> image = new AtomicReference<>();
+        getInstrumentation().runOnMainSync(() -> {
+            android.graphics.Bitmap rendered = android.graphics.Bitmap.createBitmap(shown.getWidth(), shown.getHeight(), android.graphics.Bitmap.Config.ARGB_8888);
+            shown.draw(new android.graphics.Canvas(rendered));
+            image.set(rendered);
+        });
+        try (java.io.FileOutputStream file = activity.openFileOutput(name + ".png", 0)) {
+            image.get().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, file);
+        }
+    }
+
+    private void waitForHarness(MainActivity activity, String expected) throws Exception {
+        Field field = MainActivity.class.getDeclaredField("harnessConnection");
+        field.setAccessible(true);
+        HarnessConnectionView connection = (HarnessConnectionView) field.get(activity);
+        AtomicReference<String> rendered = new AtomicReference<>();
+        for (int attempt = 0; attempt < 100; attempt++) {
+            getInstrumentation().runOnMainSync(() -> rendered.set(connection.getContentDescription().toString()));
+            if (rendered.get().contains("Demo harness") && rendered.get().contains(expected)) {
+                Field profileField = MainActivity.class.getDeclaredField("harnessProfile");
+                profileField.setAccessible(true);
+                HarnessProfile received = (HarnessProfile) profileField.get(activity);
+                assertNotNull(received.avatar);
+                assertEquals(android.graphics.Color.rgb(24, 121, 104), received.avatar.getPixel(32, 32));
+                return;
+            }
+            SystemClock.sleep(100);
+        }
+        fail("Expected harness status " + expected + "; observed " + rendered.get());
+    }
+
     private void assertAgentBubble(MainActivity activity, String expected) throws Exception {
         Field rowField = MainActivity.class.getDeclaredField("agentMessageRow"); rowField.setAccessible(true);
         Field messageField = MainActivity.class.getDeclaredField("agentMessage"); messageField.setAccessible(true);
@@ -512,6 +734,56 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
         } finally { connection.disconnect(); }
     }
 
+    private void awaitContains(String text) throws Exception {
+        for (int attempt = 0; attempt < 100; attempt++) {
+            AccessibilityNodeInfo root = getInstrumentation().getUiAutomation().getRootInActiveWindow();
+            if (root != null) for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByText(text)) {
+                if (node.isVisibleToUser() && node.getText() != null && node.getText().toString().contains(text)) return;
+            }
+            SystemClock.sleep(100);
+        }
+        throw new AssertionError("Missing visible warning " + text);
+    }
+
+    private void awaitVisible(String text) throws Exception {
+        for (int attempt = 0; attempt < 100; attempt++) {
+            AccessibilityNodeInfo root = getInstrumentation().getUiAutomation().getRootInActiveWindow();
+            if (root != null) for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByText(text)) {
+                if (node.isVisibleToUser() && text.contentEquals(node.getText())) return;
+            }
+            SystemClock.sleep(100);
+        }
+        throw new AssertionError("Missing visible state " + text);
+    }
+
+    private void capture(String name) throws Exception {
+        getInstrumentation().waitForIdleSync();
+        SystemClock.sleep(200);
+        android.graphics.Bitmap image = getInstrumentation().getUiAutomation().takeScreenshot();
+        assertNotNull(image);
+        java.io.File file = new java.io.File(getInstrumentation().getTargetContext().getFilesDir(), "connection-state-" + name + ".png");
+        try (java.io.FileOutputStream output = new java.io.FileOutputStream(file)) {
+            assertTrue(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output));
+        } finally { image.recycle(); }
+    }
+
+    private void dismissPendingWindow(MainActivity activity) throws Exception {
+        Field connectionField = MainActivity.class.getDeclaredField("agent");
+        connectionField.setAccessible(true);
+        Field peerField = AgentRendezvous.class.getDeclaredField("peer");
+        peerField.setAccessible(true);
+        AgentPeer peer = (AgentPeer) peerField.get(connectionField.get(activity));
+        Field dialogField = AgentPeer.class.getDeclaredField("dialog");
+        dialogField.setAccessible(true);
+        getInstrumentation().runOnMainSync(() -> {
+            try {
+                android.app.AlertDialog dialog = (android.app.AlertDialog) dialogField.get(peer);
+                assertNotNull(dialog);
+                dialog.dismiss();
+            } catch (IllegalAccessException error) { throw new AssertionError(error); }
+        });
+    }
+
     private void click(String text) throws Exception {
         for (int attempt = 0; attempt < 160; attempt++) {
             AccessibilityNodeInfo root = getInstrumentation().getUiAutomation().getRootInActiveWindow();
@@ -532,8 +804,14 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
     private void waitForAgentConnected(MainActivity activity) throws Exception {
         for (int attempt = 0; attempt < 320; attempt++) {
             AtomicReference<Button> button = new AtomicReference<>();
-            getInstrumentation().runOnMainSync(() -> { Button active = findButton(activity.getWindow().getDecorView(), "Agent full"); button.set(active == null ? findButton(activity.getWindow().getDecorView(), "Agent on") : active); });
-            if (button.get() != null) return;
+            getInstrumentation().runOnMainSync(() -> button.set(findButton(activity.getWindow().getDecorView(), "✓ Connected ›")));
+            if (button.get() != null) {
+                SystemClock.sleep(400);
+                int expanded = (int) (232 * activity.getResources().getDisplayMetrics().density + .5f);
+                assertTrue("Connected action collapses from its expanded width", button.get().getLayoutParams().width < expanded);
+                assertEquals("Assistant connected. Open connection details", button.get().getContentDescription().toString());
+                return;
+            }
             SystemClock.sleep(100);
         }
         throw new AssertionError("Agent connection state was not displayed");

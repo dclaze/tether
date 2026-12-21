@@ -37,12 +37,28 @@ test('login-service configuration persists paths and public identifiers, not key
   const seedPath = join(directory, 'machine.key');
   const pairPath = join(directory, 'pair.json');
   const { enrollmentId } = await generateEnrollmentKey('0-fixture', seedPath);
-  const { label, plist } = await makeLaunchAgent('fixture', pairPath, { TETHER_PAIR_ENROLLMENT_ID: enrollmentId, TETHER_PAIR_ENROLLMENT_KEY_FILE: seedPath });
+  const avatarPath = join(directory, 'avatar & fixture.png');
+  const imageMarker = 'DISTINCT-AVATAR-FILE-CONTENT';
+  await writeFile(avatarPath, imageMarker);
+  const { label, plist } = await makeLaunchAgent('fixture', pairPath, {
+    TETHER_PAIR_ENROLLMENT_ID: enrollmentId, TETHER_PAIR_ENROLLMENT_KEY_FILE: seedPath,
+    TETHER_HARNESS_NAME: 'Fixture Agent', TETHER_HARNESS_AVATAR_FILE: avatarPath,
+    TETHER_HARNESS_AVATAR_PNG: 'INLINE-IMAGE-MUST-NOT-PERSIST', PRIVATE_SECRET: 'SECRET-MUST-NOT-PERSIST'
+  });
   assert.equal(label, 'org.tether.agent.fixture');
   assert.ok(plist.includes(pairPath));
   assert.ok(plist.includes(seedPath));
   assert.ok(plist.includes('<key>RunAtLoad</key><true/>'));
   assert.ok(!plist.includes(await readEnrollmentSeed(seedPath)));
+  assert.ok(plist.includes('<key>TETHER_HARNESS_NAME</key><string>Fixture Agent</string>'));
+  assert.ok(plist.includes('<key>TETHER_HARNESS_AVATAR_FILE</key>'));
+  assert.ok(plist.includes('avatar &amp; fixture.png'));
+  assert.ok(!plist.includes(imageMarker));
+  assert.ok(!plist.includes('INLINE-IMAGE-MUST-NOT-PERSIST'));
+  assert.ok(!plist.includes('SECRET-MUST-NOT-PERSIST'));
+  const invalid = await makeLaunchAgent('fixture', pairPath, { TETHER_HARNESS_NAME: 'unsafe\u202e', TETHER_HARNESS_AVATAR_FILE: 'https://example.test/avatar.png' });
+  assert.ok(!invalid.plist.includes('TETHER_HARNESS_NAME'));
+  assert.ok(!invalid.plist.includes('TETHER_HARNESS_AVATAR_FILE'));
   const path = join(directory, 'fixture.plist');
   await writeFile(path, plist, { mode: 0o600 });
   if (process.platform === 'darwin') {
