@@ -15,11 +15,13 @@
     "./tether-agent": "./webrtc-proof/durable-client.mjs"
   },
   "scripts": {
-    "test": "node --test test.mjs site.test.mjs pairing.test.mjs browser/*.test.mjs webrtc-proof/mcp.test.mjs webrtc-proof/mcp-console.test.mjs webrtc-proof/durable-agent.test.mjs webrtc-proof/pair-store.test.mjs webrtc-proof/reconnect-policy.test.mjs webrtc-proof/harness-profile.test.mjs",
+    "test": "node --test test.mjs site.test.mjs pairing.test.mjs browser/*.test.mjs webrtc-proof/agent-invitation.test.mjs webrtc-proof/mcp.test.mjs webrtc-proof/mcp-console.test.mjs webrtc-proof/durable-agent.test.mjs webrtc-proof/pair-store.test.mjs webrtc-proof/reconnect-policy.test.mjs webrtc-proof/harness-profile.test.mjs",
     "start": "node example.mjs",
     "mcp": "node browser/mcp.mjs",
     "mcp:agent": "node webrtc-proof/mcp.mjs",
-    "bundle": "sh browser/pack.sh"
+    "bundle": "sh browser/pack.sh",
+    "test:device": "node webrtc-proof/device-local-e2e.mjs",
+    "test:device:hosted": "node webrtc-proof/device-preview-e2e.mjs"
   },
   "engines": {
     "node": ">=22.13"

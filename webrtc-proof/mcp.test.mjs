@@ -153,6 +153,59 @@ test('an unanswered request expires without repeating the action', async t => {
   assert.equal(commands, 1);
 });
 
+test('a claimed invitation retains safe closure diagnostics after approval never arrives', async t => {
+  const child = new FakeChild();
+  const bridge = new AgentPeerBridge({ start: () => child });
+  t.after(() => bridge.close());
+  bridge.connect();
+  child.send({ type: 'stage', stage: 'awaiting-owner-approval' });
+  child.send({ type: 'awaiting-owner-approval' });
+  await waitFor(() => bridge.status().state === 'awaiting-owner-approval');
+  child.send({ type: 'failed', reason: 'signaling-http', httpStatus: 404, message: 'private invitation excluded' });
+  await waitFor(() => bridge.status().state === 'closed');
+  assert.deepEqual(bridge.status(), {
+    state: 'closed', path: null, lastFailureStage: 'awaiting-owner-approval',
+    lastFailureReason: 'signaling-http', lastFailureHttpStatus: 404
+  });
+});
+
+test('closure diagnostics reject arbitrary helper values and reset when a new connection begins', async t => {
+  const bridge = new AgentPeerBridge({ start: () => new FakeChild() });
+  t.after(() => bridge.close());
+  bridge.connect();
+  bridge.child.send({ type: 'stage', stage: 'awaiting-owner-approval' });
+  bridge.child.send({ type: 'failed', reason: 'private', httpStatus: 'private', stage: 'private' });
+  await waitFor(() => bridge.status().state === 'closed');
+  assert.equal(bridge.status().lastFailureReason, 'helper-failed');
+  assert.equal(bridge.status().lastFailureStage, 'awaiting-owner-approval');
+  assert.ok(!JSON.stringify(bridge.status()).includes('private'));
+  assert.equal(bridge.connect().lastFailureReason, undefined);
+  bridge.child.send({ type: 'stage', stage: 'awaiting-owner-approval' });
+  bridge.child.send({ type: 'failed', reason: 'invitation-expired' });
+  await waitFor(() => bridge.status().state === 'closed');
+  assert.equal(bridge.status().lastFailureReason, 'invitation-expired');
+  assert.equal(bridge.status().lastFailureHttpStatus, undefined);
+});
+
+test('persistent invitation closure preserves the initial attempt failure through recovery', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'tether-failure-recovery-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const child = new FakeChild();
+  const bridge = new AgentPeerBridge({ start: () => child, recoveryBase: 10 });
+  t.after(() => bridge.close());
+  const invitation = bridge.createLink({ pairFile: join(directory, 'pair.json') });
+  child.send({ type: 'invitation', link: 'https://fixture.invalid/connect#invite=AAAA', expiresAt: Date.now() + 10000 });
+  await invitation;
+  child.send({ type: 'stage', stage: 'awaiting-owner-approval' });
+  child.send({ type: 'attempt-failed', reason: 'invitation-expired' });
+  child.send({ type: 'reconnecting' });
+  await waitFor(() => bridge.status().state === 'reconnecting');
+  child.send({ type: 'closed' });
+  await waitFor(() => bridge.status().state === 'closed');
+  assert.equal(bridge.status().lastFailureStage, 'awaiting-owner-approval');
+  assert.equal(bridge.status().lastFailureReason, 'invitation-expired');
+});
+
 test('persistent helper death resumes the same credential without replaying a pending action', async context => {
   const { randomBytes } = await import('node:crypto');
   const { storePair, pairFileStatus } = await import('./pair-store.mjs');

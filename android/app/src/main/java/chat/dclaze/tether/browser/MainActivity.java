@@ -417,13 +417,13 @@ public final class MainActivity extends Activity {
                 return true;
             case "jolt_react":
                 joltButton.react();
-                if (hero.isShown()) homeJolt.react();
+                reactVisibleHomeJolt();
                 if (joltActive) JoltOverlayControl.react(this);
                 return true;
             case "jolt_sound":
                 boolean enabled = getPreferences(MODE_PRIVATE).getBoolean("joltSoundEnabled", true);
                 boolean played = joltSound.play(JoltSound.Cue.ATTENTION, enabled);
-                if (played) { joltButton.react(); if (hero.isShown()) homeJolt.react(); if (joltActive) JoltOverlayControl.react(this); }
+                if (played) { joltButton.react(); reactVisibleHomeJolt(); if (joltActive) JoltOverlayControl.react(this); }
                 return played;
             case "show_jolt":
                 if (!Settings.canDrawOverlays(this) || !getPreferences(MODE_PRIVATE).getBoolean("agentRestoreJolt", false)) return false;
@@ -442,6 +442,12 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void reactVisibleHomeJolt() {
+        if (!hero.isShown()) return;
+        if (harnessConnection.isShown()) harnessConnection.react();
+        else if (homeJolt.isShown()) homeJolt.react();
+    }
+
     private void showAgentBubble(String message, boolean authored, boolean showFloating) {
         if (authored) authoredAgentMessage = message;
         agentActivityShown = !authored;
@@ -452,7 +458,7 @@ public final class MainActivity extends Activity {
         agentReplyActions.setVisibility(authoredAgentMessage == null ? View.GONE : View.VISIBLE);
         agentMessageRow.setVisibility(View.VISIBLE);
         joltButton.react();
-        if (hero.isShown()) homeJolt.react();
+        reactVisibleHomeJolt();
         if (showFloating && joltActive) {
             if (authored && interactiveSurface == null) JoltOverlayControl.showAgentMessage(this, message);
             else {
@@ -513,7 +519,7 @@ public final class MainActivity extends Activity {
                     getPreferences(MODE_PRIVATE).edit().putBoolean("joltSoundEnabled", !soundEnabled).apply();
                     showJoltSettings();
                 } else if (which == 2) {
-                    homeJolt.react();
+                    reactVisibleHomeJolt();
                     if (soundEnabled && Settings.canDrawOverlays(this)) {
                         startForegroundService(new Intent(this, JoltService.class).setAction(JoltService.SIGNAL).putExtra("soundEnabled", true));
                     } else if (!joltSound.play(JoltSound.Cue.ATTENTION, soundEnabled)) {

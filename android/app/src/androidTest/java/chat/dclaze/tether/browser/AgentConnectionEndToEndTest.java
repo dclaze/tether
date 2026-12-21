@@ -47,6 +47,18 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
         verifyCopiedInvitationAfterLeaving(true);
     }
 
+    private JSONObject copiedInvitation(ClipboardManager clipboard) throws Exception {
+        String copied = clipboard.getPrimaryClip().getItemAt(0).getText().toString();
+        String prefix = AgentRendezvous.INVITATION_PROMPT + "\n\n";
+        assertTrue("Clipboard includes connection prompt", copied.startsWith(prefix));
+        assertTrue("Clipboard includes owner approval reminder", copied.contains("Wait for my approval in Tether"));
+        assertTrue("Clipboard includes privacy reminder", copied.contains("Keep this invitation private"));
+        JSONObject invitation = new JSONObject(copied.substring(prefix.length()));
+        assertEquals(5, invitation.length());
+        assertTrue("Invitation is still time-limited", invitation.getLong("expiresAt") > System.currentTimeMillis());
+        return invitation;
+    }
+
     private void verifyCopiedInvitationAfterLeaving(boolean destroy) throws Exception {
         assertEquals(ORIGIN, BuildConfig.AGENT_SIGNALING_ORIGIN);
         SSLSocketFactory previous = HttpsURLConnection.getDefaultSSLSocketFactory();
@@ -71,7 +83,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             for (int attempt = 0; attempt < 50 && !clipboard.hasPrimaryClip(); attempt++) SystemClock.sleep(100);
             assertTrue("Invitation was copied", clipboard.hasPrimaryClip());
             assertTrue("Clipboard marked sensitive", clipboard.getPrimaryClipDescription().getExtras().getBoolean(ClipDescription.EXTRA_IS_SENSITIVE));
-            JSONObject pasted = new JSONObject(clipboard.getPrimaryClip().getItemAt(0).getText().toString());
+            JSONObject pasted = copiedInvitation(clipboard);
             awaitVisible("Waiting for assistant");
             awaitVisible("Invitation copied. Paste in a trusted chat, then return here. Anyone who sees the invitation may try to connect. You still approve.");
             awaitVisible("Cancel invitation");
@@ -208,7 +220,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             });
             click("Copy invitation");
             for (int attempt = 0; attempt < 50 && !clipboard.hasPrimaryClip(); attempt++) SystemClock.sleep(100);
-            JSONObject invitation = new JSONObject(clipboard.getPrimaryClip().getItemAt(0).getText().toString());
+            JSONObject invitation = copiedInvitation(clipboard);
             String id = invitation.getString("id"), key = invitation.getString("key");
             long expires = invitation.getLong("expiresAt");
             AgentSignalCrypto.Sealed harness = AgentSignalCrypto.seal(key, id, expires, "harness", HarnessConnectionViewTest.fixtureProfile().toString());
@@ -279,7 +291,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             for (int attempt = 0; attempt < 50 && !clipboard.hasPrimaryClip(); attempt++) SystemClock.sleep(100);
             assertTrue("Invitation was not copied", clipboard.hasPrimaryClip());
             assertTrue(clipboard.getPrimaryClipDescription().getExtras().getBoolean(ClipDescription.EXTRA_IS_SENSITIVE));
-            JSONObject invitation = new JSONObject(clipboard.getPrimaryClip().getItemAt(0).getText().toString());
+            JSONObject invitation = copiedInvitation(clipboard);
             assertEquals(ORIGIN, invitation.getString("origin"));
             String id = invitation.getString("id"), key = invitation.getString("key");
             long expires = invitation.getLong("expiresAt");

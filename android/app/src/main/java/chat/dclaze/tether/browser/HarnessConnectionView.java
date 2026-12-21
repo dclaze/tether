@@ -168,6 +168,8 @@ final class HarnessConnectionView extends LinearLayout {
         canvas.drawLine(x, y, x - direction * 5, y + 4, paint);
     }
 
+    void react() { jolt.react(); }
+
     void setActive(boolean active) {
         this.active = active;
         topology.invalidate();

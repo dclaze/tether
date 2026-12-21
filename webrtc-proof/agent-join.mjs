@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { openSignal, sealSignal } from './signal-crypto.mjs';
 import { makePairEnrollmentProof, sealPairOffer } from './pair-crypto.mjs';
 import { readEnrollmentSeed } from './enrollment-key.mjs';
+import { parseInvite } from './agent-invitation.mjs';
 import { readHarnessProfile, sealHarnessProfile } from './harness-profile.mjs';
 import { markRevocationPending, pairFileStatus, pairRequest, readPair, removePair, revokeStoredPair, storePair, validatePairCreation, verifyPairDirectory } from './pair-store.mjs';
 
@@ -30,6 +31,16 @@ const transportAuthorized = () => pairTransportAuthorized({
 });
 const sleep = ms => delay(ms, undefined, { signal: abort.signal }).catch(() => {});
 const stage = stage => emit({ type: 'stage', stage });
+
+function reportFailure(type, error) {
+  if (stopped) return;
+  const httpStatus = error?.status;
+  if (Number.isInteger(httpStatus) && httpStatus >= 400 && httpStatus <= 599) {
+    emit({ type, reason: 'signaling-http', httpStatus });
+  } else {
+    emit({ type, reason: error?.invitationExpired === true ? 'invitation-expired' : 'helper-failed' });
+  }
+}
 
 async function deleteRoom() {
   if (!ownedRoom) return;
@@ -72,16 +83,6 @@ async function readInvite() {
     if (!info.isFile() || info.mode & 0o077 || info.size > 4096 || (process.getuid && info.uid !== process.getuid())) throw new Error('Private invite file required');
     return await file.readFile('utf8');
   } finally { await file.close(); }
-}
-
-function parseInvite(raw) {
-  if (raw.length > 4096) throw new Error('Invalid invitation');
-  const value = JSON.parse(raw);
-  if (!value || Object.keys(value).sort().join(',') !== 'expiresAt,id,inviteToken,key,origin' || !/^[A-Za-z0-9_-]{22}$/.test(value.id) || !/^[A-Za-z0-9_-]{43}$/.test(value.inviteToken) || !/^[A-Za-z0-9_-]{43}$/.test(value.key) || !Number.isSafeInteger(value.expiresAt) || value.expiresAt <= Date.now() || value.expiresAt > Date.now() + 125000) throw new Error('Invalid invitation');
-  const origin = new URL(value.origin);
-  if (origin.protocol !== 'https:' || origin.username || origin.password || origin.search || origin.hash || !/^(?:\/[A-Za-z0-9._~-]+)*\/?$/.test(origin.pathname)) throw new Error('Invalid endpoint');
-  value.origin = origin.toString().replace(/\/$/, '');
-  return value;
 }
 
 async function request(invite, method, suffix, token, body, collection = 'rooms') {
@@ -226,7 +227,9 @@ async function runRoom(invitation, stun, mode, failures = 0) {
     }
     await sleep(mode === 'resume' ? roomPollInterval(failures) : 2000);
   }
-  if (!received || stopped) throw new Error('Invitation expired');
+  if (!received || stopped) throw Object.assign(new Error('Invitation ended'), {
+    invitationExpired: Date.now() >= invitation.expiresAt
+  });
   stage('negotiating-webrtc');
   const answer = await page.evaluate(({ offer, stunUrl }) => window.proof.answerOffer(offer, stunUrl), { offer: received, stunUrl: stun || null });
   await request(invitation, 'POST', `/${invitation.id}/messages`, joined.peerToken, await sealSignal(invitation.key, answer));
@@ -289,7 +292,10 @@ async function resumeLoop(stun) {
       try {
         await ensureBrowser();
         connected = await runRoom(await createRoom(pair.origin), stun, 'resume', failures) === true;
-      } catch { /* Fresh room is bounded; never replay an action. */ }
+      } catch (error) {
+        // Fresh room is bounded; never replay an action.
+        reportFailure('attempt-failed', error);
+      }
       if (page) { await page.close().catch(() => {}); page = null; }
       await deleteRoom();
     }
@@ -348,6 +354,7 @@ async function main() {
     try { await runRoom(await createRoom(configuredOrigin()), stun, createPersistent ? 'create-persistent' : 'create'); }
     catch (error) {
       if (!createPersistent || !pair) throw error;
+      reportFailure('attempt-failed', error);
     }
     if (!createPersistent) return;
   } else if (!resume) {
@@ -362,4 +369,7 @@ async function main() {
 }
 
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => void shutdown());
-main().catch(async () => { if (!stopped) emit({ type: 'failed' }); await shutdown(); });
+main().catch(async error => {
+  reportFailure('failed', error);
+  await shutdown();
+});
