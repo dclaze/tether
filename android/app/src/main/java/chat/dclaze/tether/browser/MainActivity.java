@@ -588,6 +588,11 @@ public final class MainActivity extends Activity {
         super.onRequestPermissionsResult(requestCode, permissions, results);
         if (requestCode == 492) finishPairingPermissions(results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
         if (requestCode == 491 && directViewer != null) directViewer.notificationsResult(results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
+        if (requestCode == 493 && results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            connectionNoticeText = "Invitation copied. Tether can notify you when your assistant requests approval.";
+            connectionNotice.setText(connectionNoticeText);
+            connectionNotice.setVisibility(View.VISIBLE);
+        }
         if (requestCode == 490 && results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             getPreferences(MODE_PRIVATE).edit().putBoolean("agentRestoreJolt", true).putBoolean("agentBackgroundAttention", true).apply();
             Toast.makeText(this, "Background Jolt attention starts with your next approved connection.", Toast.LENGTH_LONG).show();
@@ -716,7 +721,21 @@ public final class MainActivity extends Activity {
                 .setNegativeButton("Cancel connection", (dialog, which) -> agent.stopByOwner())
                 .setNeutralButton("Jolt settings", (dialog, which) -> new Handler(Looper.getMainLooper()).post(this::agentJoltSettings))
                 .setPositiveButton("Copy invitation", (dialog, which) -> {
-                    if (agent.copyInvite()) Toast.makeText(this, "Invitation copied", Toast.LENGTH_SHORT).show();
+                    if (agent.copyInvite()) {
+                        boolean canAlert = agent.pendingBackgroundWatchStarted() && ((Settings.canDrawOverlays(this) && PendingAgentRequestService.joltPreparationStarted(agent))
+                            || AgentSessionService.notificationsVisible(this, "agent-invitation-alert"));
+                        if (!canAlert) {
+                            connectionNoticeText = "Invitation copied. Open Tether to review requests; enable notifications or floating Jolt for alerts outside Tether.";
+                            connectionNotice.setText(connectionNoticeText);
+                            connectionNotice.setVisibility(View.VISIBLE);
+                            if (agent.pendingBackgroundWatchStarted() && !Settings.canDrawOverlays(this)
+                                && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                                != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 493);
+                        }
+                        Toast.makeText(this, canAlert ? "Invitation copied" : "Invitation copied. Enable notifications or floating Jolt to see requests outside Tether.",
+                            canAlert ? Toast.LENGTH_SHORT : Toast.LENGTH_LONG).show();
+                    }
                     else Toast.makeText(this, "Invitation unavailable", Toast.LENGTH_SHORT).show();
                 }).show();
             return;

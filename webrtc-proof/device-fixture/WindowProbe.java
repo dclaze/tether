@@ -12,6 +12,7 @@ import android.view.accessibility.AccessibilityWindowInfo;
 /** Inspect interactive windows, including the non-focused floating Jolt overlay. */
 public final class WindowProbe extends Instrumentation {
     private String expected;
+    private String bounds;
     @Override public void onCreate(Bundle arguments) {
         expected = arguments.getString("expected");
         start();
@@ -32,6 +33,7 @@ public final class WindowProbe extends Instrumentation {
         }
         Bundle result = new Bundle();
         result.putString("visible", Boolean.toString(found));
+        if (bounds != null) result.putString("bounds", bounds);
         finish(found ? Activity.RESULT_OK : Activity.RESULT_CANCELED, result);
     }
 
@@ -39,7 +41,12 @@ public final class WindowProbe extends Instrumentation {
         if (node == null || expected == null) return false;
         CharSequence text = node.getText(), description = node.getContentDescription();
         if (node.isVisibleToUser() && node.getPackageName() != null && "chat.dclaze.tether.browser.jolt2".contentEquals(node.getPackageName())
-            && (expected.contentEquals(text == null ? "" : text) || (description != null && description.toString().contains(expected)))) return true;
+            && (expected.contentEquals(text == null ? "" : text) || (description != null && description.toString().contains(expected)))) {
+            android.graphics.Rect rectangle = new android.graphics.Rect();
+            node.getBoundsInScreen(rectangle);
+            bounds = rectangle.left + "," + rectangle.top + "," + rectangle.right + "," + rectangle.bottom;
+            return true;
+        }
         for (int index = 0; index < node.getChildCount(); index++) if (contains(node.getChild(index))) return true;
         return false;
     }

@@ -35,6 +35,11 @@ public final class JoltService extends Service implements SensorEventListener {
     static final String QUERY_STATE = "chat.dclaze.tether.browser.QUERY_JOLT_STATE";
     static final String STATE_CHANGED = "chat.dclaze.tether.browser.JOLT_STATE_CHANGED";
     static final String SIGNAL = "chat.dclaze.tether.browser.SIGNAL_JOLT";
+    static final String PREPARE_PENDING_AGENT = "chat.dclaze.tether.browser.PREPARE_PENDING_AGENT";
+    static final String SHOW_PENDING_AGENT = "chat.dclaze.tether.browser.SHOW_PENDING_AGENT";
+    static final String HIDE_PENDING_AGENT = "chat.dclaze.tether.browser.HIDE_PENDING_AGENT";
+    static final String CLEAR_PENDING_AGENT = "chat.dclaze.tether.browser.CLEAR_PENDING_AGENT";
+    static final String PENDING_AGENT_DEADLINE = "pendingAgentDeadline";
     static final String HOLD_AGENT = "hold-agent";
     static final String HOLD_TOKEN = "agentHold";
     static final int RESTORE_AGENT = 100, RELEASE_AGENT = 101, AGENT_RESULT = 102, REGISTER_AGENT = 103, AGENT_MESSAGE = 104, AGENT_REACT = 105, AGENT_SOUND = 106;
@@ -49,9 +54,11 @@ public final class JoltService extends Service implements SensorEventListener {
     private JoltDismissGeometry dismissGeometry;
     private JoltSpeechBubble speechBubble;
     private boolean agentBubble;
+    private boolean pendingAgentBubble, pendingInvitePrepared, pendingAgentAlert, pendingOverlayCreated;
     private WindowManager.LayoutParams bubbleLayout;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable expireBubble = this::clearBubble;
+    private final Runnable expirePendingAgent = this::clearPendingAgent;
     private final Messenger presentation = new Messenger(new Handler(Looper.getMainLooper(), message -> {
         if (message.sendingUid == android.os.Process.myUid()
             && (message.what == RESTORE_AGENT || message.what == RELEASE_AGENT || message.what == REGISTER_AGENT
@@ -142,6 +149,7 @@ public final class JoltService extends Service implements SensorEventListener {
         @Override public void onReceive(Context c, Intent intent) {
             if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) { cancelDrag(); setAwake(false); }
             if (Intent.ACTION_SCREEN_ON.equals(intent.getAction())) refreshAwake();
+            if (Intent.ACTION_SCREEN_ON.equals(intent.getAction()) || Intent.ACTION_USER_PRESENT.equals(intent.getAction())) showPendingAgent();
         }
     };
 
@@ -174,7 +182,7 @@ public final class JoltService extends Service implements SensorEventListener {
         jolt.setOnClickListener(view -> openBrowser());
         jolt.setOnLongClickListener(view -> { dismissOverlay(); return true; });
         jolt.setOnTouchListener((view, event) -> handleTouch(event));
-        IntentFilter filter = new IntentFilter(); filter.addAction(Intent.ACTION_SCREEN_ON); filter.addAction(Intent.ACTION_SCREEN_OFF);
+        IntentFilter filter = new IntentFilter(); filter.addAction(Intent.ACTION_SCREEN_ON); filter.addAction(Intent.ACTION_SCREEN_OFF); filter.addAction(Intent.ACTION_USER_PRESENT);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(screen, filter, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(screen, filter);
         registered = true;
@@ -242,7 +250,7 @@ public final class JoltService extends Service implements SensorEventListener {
     }
 
     private void dismissOverlay() {
-        if (agentHold == null) { stopSelf(); return; }
+        if (agentHold == null && !pendingInvitePrepared) { stopSelf(); return; }
         cancelDrag();
         clearBubble();
         setAwake(false);
@@ -261,8 +269,8 @@ public final class JoltService extends Service implements SensorEventListener {
         boolean held = agentHold != null;
         Notification notification = new Notification.Builder(this, "jolt")
             .setSmallIcon(android.R.drawable.ic_menu_view)
-            .setContentTitle(held ? "Tether agent connected" : "Jolt is floating")
-            .setContentText(held ? "Agent attention active. Tap Stop to disconnect." : "Tap Jolt to open tether, or drag it down to dismiss.")
+            .setContentTitle(held ? "Tether agent connected" : pendingInvitePrepared && !isFloating() ? "Waiting for your assistant" : "Jolt is floating")
+            .setContentText(held ? "Agent attention active. Tap Stop to disconnect." : pendingInvitePrepared && !isFloating() ? "Jolt will appear when a connection request arrives." : "Tap Jolt to open tether, or drag it down to dismiss.")
             .setContentIntent(open).setOngoing(true)
             .addAction(new Notification.Action.Builder(null, held ? "Stop" : "Dismiss", stop).build()).build();
         startForeground(41, notification);
@@ -274,8 +282,37 @@ public final class JoltService extends Service implements SensorEventListener {
             if (agentHold != null) {
                 Intent stop = new Intent(this, AgentSessionService.class).setAction(STOP);
                 try { startService(stop); } catch (RuntimeException ignored) { }
+            } else if (pendingInvitePrepared) {
+                dismissOverlay();
+                return START_NOT_STICKY;
             }
             stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (PREPARE_PENDING_AGENT.equals(intent.getAction())) {
+            long deadline = intent.getLongExtra(PENDING_AGENT_DEADLINE, 0);
+            if (deadline <= System.currentTimeMillis() || deadline > System.currentTimeMillis() + 125000) {
+                clearPendingAgent();
+                return START_NOT_STICKY;
+            }
+            pendingInvitePrepared = true;
+            main.removeCallbacks(expirePendingAgent);
+            main.postDelayed(expirePendingAgent, deadline - System.currentTimeMillis());
+            updateNotification();
+            showPendingAgent();
+            return START_NOT_STICKY;
+        }
+        if (SHOW_PENDING_AGENT.equals(intent.getAction())) {
+            pendingAgentAlert = true;
+            showPendingAgent();
+            return START_NOT_STICKY;
+        }
+        if (CLEAR_PENDING_AGENT.equals(intent.getAction())) {
+            clearPendingAgent();
+            return START_NOT_STICKY;
+        }
+        if (HIDE_PENDING_AGENT.equals(intent.getAction())) {
+            hidePendingAgent();
             return START_NOT_STICKY;
         }
         if (HOLD_AGENT.equals(intent.getAction())) {
@@ -303,6 +340,41 @@ public final class JoltService extends Service implements SensorEventListener {
             if (reply != null) reply.send(played ? 1 : 0, null);
         }
         return START_NOT_STICKY;
+    }
+
+    private void showPendingAgent() {
+        if (!pendingAgentAlert || !pendingInvitePrepared || !Settings.canDrawOverlays(this)
+            || !getSystemService(PowerManager.class).isInteractive()
+            || getSystemService(android.app.KeyguardManager.class).isDeviceLocked()) return;
+        boolean wasFloating = isFloating();
+        if (!showOverlay()) return;
+        if (!wasFloating) pendingOverlayCreated = true;
+        pendingAgentAlert = false;
+        try {
+            showBubble(JoltPrompt.CONNECTION_REVIEW);
+            pendingAgentBubble = true;
+            jolt.react();
+        } catch (RuntimeException denied) { clearBubble(); }
+    }
+
+    private void hidePendingAgent() {
+        pendingAgentAlert = false;
+        if (pendingAgentBubble) clearBubble();
+        if (pendingOverlayCreated && agentHold == null) {
+            pendingOverlayCreated = false;
+            cancelDrag();
+            setAwake(false);
+            if (jolt != null && jolt.getParent() != null) window.removeView(jolt);
+            announceState(false);
+            updateNotification();
+        }
+    }
+
+    private void clearPendingAgent() {
+        main.removeCallbacks(expirePendingAgent);
+        hidePendingAgent();
+        pendingInvitePrepared = pendingAgentAlert = false;
+        if (!isFloating() && agentHold == null) stopSelf(); else updateNotification();
     }
 
     private void setAwake(boolean awake) {
@@ -446,7 +518,7 @@ public final class JoltService extends Service implements SensorEventListener {
     private void clearBubble() {
         main.removeCallbacks(expireBubble);
         if (window != null && speechBubble != null) window.removeView(speechBubble);
-        speechBubble = null; bubbleLayout = null; agentBubble = false;
+        speechBubble = null; bubbleLayout = null; agentBubble = false; pendingAgentBubble = false;
     }
 
     private void openBrowser() { startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)); }
@@ -456,6 +528,7 @@ public final class JoltService extends Service implements SensorEventListener {
     }
 
     @Override public void onDestroy() {
+        main.removeCallbacks(expirePendingAgent);
         clearAgentClient();
         agentHold = null;
         cancelDrag();
