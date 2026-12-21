@@ -85,6 +85,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     private boolean pairPollInFlight;
     private boolean pairApprovalPending;
     private boolean recoveringCopiedInvitation;
+    private boolean pendingBackgroundWatch;
     private final PendingAgentInvitationStore pendingInvitationStore;
     private final Runnable pairPoll = () -> pollPairing(pairingEpoch);
     private final Runnable leaseWatchdog = this::checkPairLease;
@@ -217,6 +218,23 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         return null;
     }
 
+    static AgentRendezvous restorePendingFromService(Context context, BackgroundLifecycle background) {
+        requireMain();
+        if (shared == null || shared.closed) shared = new AgentRendezvous(context, background);
+        if (!shared.hasPendingInvitation()) shared.restoreCopiedInvitation();
+        return shared.hasPendingInvitation() ? shared : null;
+    }
+
+    boolean hasPendingInvitation() {
+        return !viewerMode && room != null && !approved && (waitingForPeer || pendingPeer)
+            && System.currentTimeMillis() < expires;
+    }
+
+    long pendingInvitationDeadline() { return hasPendingInvitation() ? expires : 0; }
+    boolean pendingNeedsBackgroundAlert() { return hasPendingInvitation() && pendingPeer && !foreground; }
+    boolean pendingBackgroundWatchStarted() { return pendingBackgroundWatch; }
+    void expirePendingInvitation() { if (unapprovedInviteExpired()) stopWithState("invite-expired"); }
+
     void beginPairingResume() {
         requireMain();
         if (pairing != null) {
@@ -267,6 +285,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         if (!hasHarnessConnectionState(state) && !"pairing-connecting".equals(state)) updateHarnessProfile(null);
         currentState = state;
         if (listener != null) listener.onState(state);
+        if ("approval-pending".equals(state) && !foreground && pendingPeer) PendingAgentRequestService.alert(this);
     }
 
     @Override public boolean prepareBackgroundRestore() {
@@ -399,7 +418,10 @@ public final class AgentRendezvous implements AgentPeer.Listener {
             clip.getDescription().setExtras(extras);
             ClipboardManager clipboard = (ClipboardManager) attachedActivity.getSystemService(Context.CLIPBOARD_SERVICE);
             clipboard.setPrimaryClip(clip);
-            if (!viewerMode) publishState("invite-copied");
+            if (!viewerMode) {
+                publishState("invite-copied");
+                pendingBackgroundWatch = PendingAgentRequestService.start(attachedActivity, this);
+            }
             return true;
         } catch (Exception unavailable) {
             if (!viewerMode) pendingInvitationStore.clear();
@@ -465,6 +487,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         requireMain();
         diagnostic("foreground");
         foreground = true;
+        PendingAgentRequestService.clearAlert(this);
         peer.onForeground();
         if (hasPendingRevocation()) {
             background.retryRevocation(context);
@@ -509,6 +532,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
 
     private void stopWithState(String terminalState) {
         requireMain();
+        PendingAgentRequestService.release(this);
         diagnostic("stopped");
         JSONObject revoked = pairing;
         if (!viewerMode && revoked != null) AgentSelfUpdate.cancelOnRevocation(context);
@@ -691,6 +715,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     @Override public void onHostApproved() {
         requireMain();
         if (room == null || !pendingPeer || System.currentTimeMillis() >= expires) { stop(); return; }
+        PendingAgentRequestService.release(this);
         if (!viewerMode) pendingInvitationStore.clear();
         approved = true;
         if (!viewerMode) publishState("connecting");

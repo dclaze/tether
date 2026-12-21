@@ -23,6 +23,7 @@ const avatarPng = 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAa0lEQVR4nO3Ws
 const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 const screenshotDirectory = process.env.TETHER_TEST_EVIDENCE;
 const display = `${app}/chat.dclaze.tether.browser.MainActivity`;
+const backgroundAlert = process.env.TETHER_TEST_BACKGROUND_ALERT || '';
 const uiPath = `/data/local/tmp/tether-${process.pid}.xml`;
 let stage = 'preflight';
 let started = false;
@@ -83,6 +84,10 @@ async function evidence(name) {
   if (!screenshotDirectory) return;
   const { stdout } = await exec(adb, ['-s', serial, 'exec-out', 'screencap', '-p'], { encoding: 'buffer', maxBuffer: 8 * 1024 * 1024 });
   await writeFile(join(screenshotDirectory, `${name}.png`), stdout, { mode: 0o600 });
+}
+
+async function otherAppInForeground() {
+  return /topResumedActivity=ActivityRecord\{[^\n]*com\.android\.chrome/.test(await device('shell', 'dumpsys', 'activity', 'activities'));
 }
 
 async function rawScreen() {
@@ -172,6 +177,11 @@ async function run() {
   await device('install', join(directory, 'receiver.apk'));
   await device('install', '-r', apk);
   await device('shell', 'pm', 'clear', app);
+  if (backgroundAlert) {
+    assert.ok(['overlay', 'notification', 'jolt-killed', 'disabled'].includes(backgroundAlert));
+    await device('shell', 'pm', backgroundAlert === 'disabled' ? 'revoke' : 'grant', app, 'android.permission.POST_NOTIFICATIONS');
+    await device('shell', 'appops', 'set', app, 'SYSTEM_ALERT_WINDOW', ['notification', 'disabled'].includes(backgroundAlert) ? 'deny' : 'allow');
+  }
   await device('shell', 'am', 'start', '-W', '-n', display);
   // An already-granted overlay permission suppresses the first-use prompt.
   if (await visible('Later', 3500).catch(() => null)) await tap('Later');
@@ -206,6 +216,11 @@ async function run() {
   await visible('Copy invitation');
   await evidence('02-invite-ready');
   await tap('Copy invitation');
+  if (backgroundAlert === 'disabled') {
+    await tap(/Don.t allow/);
+    await visible(/Invitation copied\. Open Tether to review requests/);
+    await evidence('03-alerts-disabled');
+  }
   await visible('Waiting for assistant');
   await evidence('03-waiting');
   stage = 'open private clipboard receiver';
@@ -219,6 +234,22 @@ async function run() {
   await device('shell', 'run-as', receiver, 'rm', 'files/invitation');
   const coldProcess = process.env.TETHER_TEST_COLD_PROCESS === '1';
   await visible('Tether isolated clipboard receiver');
+  if (backgroundAlert) {
+    await device('shell', 'am', 'start', '-W', '-a', 'android.intent.action.VIEW', '-d', 'https://example.com/', '-p', 'com.android.chrome');
+    await waitFor('Chrome foreground', otherAppInForeground, 15000);
+  }
+  if (backgroundAlert === 'jolt-killed') {
+    stage = 'kill prepared Jolt while keeping the phone waiting service';
+    const joltPid = (await device('shell', 'pidof', `${app}:jolt`)).trim();
+    assert.match(joltPid, /^\d+$/, 'Prepared Jolt was not running');
+    await device('shell', 'run-as', app, 'kill', '-9', joltPid);
+    await waitFor('prepared Jolt process stopped', async () => !(await device('shell', 'pidof', `${app}:jolt`).catch(() => '')).trim(), 10000);
+  }
+  if (backgroundAlert === 'overlay' && process.env.TETHER_TEST_DISMISS_PENDING === '1') {
+    stage = 'dismiss prepared Jolt before a request arrives';
+    await waitFor('prepared Jolt foreground service', async () => /^\d+$/.test((await device('shell', 'pidof', `${app}:jolt`).catch(() => '')).trim()), 10000);
+    await device('shell', 'run-as', app, 'am', 'startservice', '--user', '0', '-n', `${app}/chat.dclaze.tether.browser.JoltService`, '-a', 'chat.dclaze.tether.browser.STOP_JOLT');
+  }
   const oldPid = (await device('shell', 'pidof', app)).trim();
   if (coldProcess) {
     stage = 'kill background synthetic Tether process';
@@ -226,7 +257,14 @@ async function run() {
     // An emulator app UID can signal only its own debuggable test APK. Unlike
     // force-stop, SIGKILL exercises lost process memory without marking the app stopped.
     await device('shell', 'run-as', app, 'kill', '-9', oldPid);
-    await waitFor('cached Tether process killed', async () => !(await device('shell', 'pidof', app).catch(() => '')).trim(), 10000);
+    if (backgroundAlert) {
+      await waitFor('pending foreground service restarted in a new process', async () => {
+        const next = (await device('shell', 'pidof', app).catch(() => '')).trim();
+        return /^\d+$/.test(next) && next !== oldPid;
+      }, 30000);
+    } else {
+      await waitFor('cached Tether process killed', async () => !(await device('shell', 'pidof', app).catch(() => '')).trim(), 10000);
+    }
   }
   const inviteFile = join(directory, 'invite.json');
   await writeFile(inviteFile, raw, { mode: 0o600 });
@@ -242,8 +280,46 @@ async function run() {
     console.log(`PASS hosted phone pairing diagnostic codes observed: ${status.pairingDiagnostics.join(', ')}`);
   }
   assert.notEqual(await state(), 'connected', 'Assistant connected while Tether was absent');
-  stage = 'cold or warm return for explicit owner approval';
-  await device('shell', 'am', 'start', '-W', '-n', display);
+  if (backgroundAlert) {
+    await waitFor('background phone observed pending request', async () => {
+      const status = await call('status');
+      return status.pairingDiagnostics?.includes('pending');
+    }, 30000);
+  }
+  if (backgroundAlert === 'overlay') {
+    stage = 'Jolt appears over the other app and opens approval on tap';
+    assert.ok(await otherAppInForeground(), 'The other app must remain foreground before the alert');
+    let result;
+    try {
+      result = await waitFor('background Jolt approval bubble', async () => {
+        await evidence('04-background-jolt');
+        const observed = await device('shell', 'am', 'instrument', '-w', '-r', '-e', 'expected', '"Review connection request?"', `${receiver}/.WindowProbe`).catch(() => '');
+        return observed.includes('visible=true') && observed.includes('INSTRUMENTATION_CODE: -1') ? observed : null;
+      }, 20000);
+    } finally { await evidence('04-background-jolt-final'); }
+    assert.ok(result.includes('visible=true') && result.includes('INSTRUMENTATION_CODE: -1'), 'Jolt approval bubble not visible over other app');
+    assert.ok(await otherAppInForeground(), 'Jolt must appear without bringing Tether to the foreground');
+    const bounds = result.match(/bounds=(\d+),(\d+),(\d+),(\d+)/);
+    assert.ok(bounds, 'Jolt bubble bounds missing');
+    await device('shell', 'input', 'tap', String(Math.round((Number(bounds[1]) + Number(bounds[3])) / 2)), String(Math.round((Number(bounds[2]) + Number(bounds[4])) / 2)));
+  } else if (backgroundAlert === 'notification' || backgroundAlert === 'jolt-killed') {
+    stage = 'notification fallback opens approval on tap';
+    assert.ok(await otherAppInForeground(), 'The other app must remain foreground before the notification');
+    await device('shell', 'cmd', 'statusbar', 'expand-notifications');
+    await visible('Assistant request');
+    await evidence('04-background-notification');
+    await tap('Assistant request');
+  } else if (backgroundAlert === 'disabled') {
+    stage = 'disabled permissions leave request pending until manual review';
+    assert.ok(await otherAppInForeground());
+    assert.equal((await device('shell', 'pidof', `${app}:jolt`).catch(() => '')).trim(), '', 'Jolt started without overlay permission');
+    assert.notEqual(await state(), 'connected', 'Disabled alerts must not approve an invitation');
+    await evidence('04-no-alert-permissions');
+    await device('shell', 'am', 'start', '-W', '-n', display);
+  } else {
+    stage = 'cold or warm return for explicit owner approval';
+    await device('shell', 'am', 'start', '-W', '-n', display);
+  }
   if (coldProcess) {
     await waitFor('new Tether process after cold start', async () => {
       const newPid = (await device('shell', 'pidof', app).catch(() => '')).trim();
@@ -315,9 +391,22 @@ async function expireCopiedInvitation() {
   const pid = (await device('shell', 'pidof', app).catch(() => '')).trim();
   assert.match(pid, /^\d+$/);
   await device('shell', 'run-as', app, 'kill', '-9', pid);
-  await waitFor('second Tether process gone', async () => !(await device('shell', 'pidof', app).catch(() => '')).trim(), 10000);
+  if (backgroundAlert) {
+    await waitFor('second waiting service restarted in a new process', async () => {
+      const next = (await device('shell', 'pidof', app).catch(() => '')).trim();
+      return /^\d+$/.test(next) && next !== pid;
+    }, 30000);
+  } else {
+    await waitFor('second Tether process gone', async () => !(await device('shell', 'pidof', app).catch(() => '')).trim(), 10000);
+  }
   stage = 'original broker invitation deadline elapses';
   await pause(Math.max(0, deadline - Date.now()) + 500);
+  if (backgroundAlert) {
+    await waitFor('expired foreground watcher removed', async () =>
+      !(await device('shell', 'dumpsys', 'activity', 'services', app)).includes('PendingAgentRequestService'), 15000);
+    const notifications = await device('shell', 'dumpsys', 'notification');
+    assert.ok(!notifications.includes('Assistant request') && !notifications.includes('Waiting for your assistant'), 'Expired invitation notification remains');
+  }
   await device('shell', 'am', 'start', '-n', display);
   stage = 'expired invitation cannot restore';
   await visible('Invitation expired. Add agent to try again.');
@@ -474,7 +563,7 @@ async function checkedCleanup(label, action) {
 }
 
 try { await run(); }
-catch (error) { console.error(`FAIL during ${stage}${error.message.startsWith("Timed out:") ? ` (${error.message})` : ""}`); process.exitCode = 1; }
+catch (error) { console.error(`FAIL during ${stage}${error.message.startsWith("Timed out:") || (backgroundAlert && error.code === 'ERR_ASSERTION') ? ` (${error.message})` : ""}`); process.exitCode = 1; }
 finally {
   const stopped = !serviceAttempted || await checkedCleanup('machine service', async () => {
     if (started) await call('disconnect').catch(() => {});
