@@ -178,9 +178,9 @@ async function run() {
   await device('install', '-r', apk);
   await device('shell', 'pm', 'clear', app);
   if (backgroundAlert) {
-    assert.ok(['overlay', 'notification', 'jolt-killed'].includes(backgroundAlert));
-    await device('shell', 'pm', 'grant', app, 'android.permission.POST_NOTIFICATIONS');
-    await device('shell', 'appops', 'set', app, 'SYSTEM_ALERT_WINDOW', backgroundAlert === 'notification' ? 'deny' : 'allow');
+    assert.ok(['overlay', 'notification', 'jolt-killed', 'disabled'].includes(backgroundAlert));
+    await device('shell', 'pm', backgroundAlert === 'disabled' ? 'revoke' : 'grant', app, 'android.permission.POST_NOTIFICATIONS');
+    await device('shell', 'appops', 'set', app, 'SYSTEM_ALERT_WINDOW', ['notification', 'disabled'].includes(backgroundAlert) ? 'deny' : 'allow');
   }
   await device('shell', 'am', 'start', '-W', '-n', display);
   // An already-granted overlay permission suppresses the first-use prompt.
@@ -216,6 +216,11 @@ async function run() {
   await visible('Copy invitation');
   await evidence('02-invite-ready');
   await tap('Copy invitation');
+  if (backgroundAlert === 'disabled') {
+    await tap(/Don.t allow/);
+    await visible(/Invitation copied\. Open Tether to review requests/);
+    await evidence('03-alerts-disabled');
+  }
   await visible('Waiting for assistant');
   await evidence('03-waiting');
   stage = 'open private clipboard receiver';
@@ -304,6 +309,13 @@ async function run() {
     await visible('Assistant requests access');
     await evidence('04-background-notification');
     await tap('Assistant requests access');
+  } else if (backgroundAlert === 'disabled') {
+    stage = 'disabled permissions leave request pending until manual review';
+    assert.ok(await otherAppInForeground());
+    assert.equal((await device('shell', 'pidof', `${app}:jolt`).catch(() => '')).trim(), '', 'Jolt started without overlay permission');
+    assert.notEqual(await state(), 'connected', 'Disabled alerts must not approve an invitation');
+    await evidence('04-no-alert-permissions');
+    await device('shell', 'am', 'start', '-W', '-n', display);
   } else {
     stage = 'cold or warm return for explicit owner approval';
     await device('shell', 'am', 'start', '-W', '-n', display);
