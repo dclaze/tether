@@ -295,9 +295,11 @@ async function expireCopiedInvitation() {
   await visible('Waiting for assistant');
   stage = 'switch to private clipboard receiver for expiry';
   await device('shell', 'am', 'start', '-n', `${receiver}/.ClipboardReceiver`);
+  stage = 'read private expiry invitation';
   const raw = await waitFor('private clipboard read', async () => {
-    try { return await device('exec-out', 'run-as', receiver, 'cat', 'files/invitation'); } catch { return false; }
+    try { await device('shell', 'run-as', receiver, 'test', '-f', 'files/invitation'); return await device('exec-out', 'run-as', receiver, 'cat', 'files/invitation'); } catch { return false; }
   }, 10000);
+  stage = 'validate original expiry invitation deadline';
   const deadline = copiedInvitation(raw).expiresAt;
   stage = 'kill isolated Tether process for expiry';
   await device('shell', 'run-as', receiver, 'rm', 'files/invitation');
