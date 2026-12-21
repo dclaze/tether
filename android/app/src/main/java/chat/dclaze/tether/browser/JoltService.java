@@ -54,7 +54,7 @@ public final class JoltService extends Service implements SensorEventListener {
     private JoltDismissGeometry dismissGeometry;
     private JoltSpeechBubble speechBubble;
     private boolean agentBubble;
-    private boolean pendingAgentBubble, pendingInvitePrepared, pendingAgentAlert, pendingOverlayCreated;
+    private boolean pendingAgentBubble, pendingInvitePrepared, pendingAgentAlert, pendingOverlayCreated, placingPendingBubble;
     private WindowManager.LayoutParams bubbleLayout;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable expireBubble = this::clearBubble;
@@ -354,10 +354,12 @@ public final class JoltService extends Service implements SensorEventListener {
         if (!wasFloating) pendingOverlayCreated = true;
         pendingAgentAlert = false;
         try {
+            placingPendingBubble = true;
             showBubble(JoltPrompt.CONNECTION_REVIEW);
             pendingAgentBubble = true;
             jolt.react();
         } catch (RuntimeException denied) { clearBubble(); }
+        finally { placingPendingBubble = false; }
     }
 
     private void hidePendingAgent() {
@@ -512,7 +514,9 @@ public final class JoltService extends Service implements SensorEventListener {
             bubbleLayout.x = left; bubbleLayout.y = layout.y + (layout.height - bubbleHeight) / 2;
         } else {
             bubbleLayout.x = layout.x + (layout.width - bubbleLayout.width) / 2;
-            bubbleLayout.y = layout.y >= bubbleHeight + margin ? layout.y - bubbleHeight - margin : layout.y + layout.height + margin;
+            bubbleLayout.y = (pendingAgentBubble || placingPendingBubble) && layout.y < dp(250)
+                ? layout.y + layout.height + margin
+                : layout.y >= bubbleHeight + margin ? layout.y - bubbleHeight - margin : layout.y + layout.height + margin;
         }
         bubbleLayout.x = Math.max(0, Math.min(bubbleLayout.x, screenWidth - bubbleLayout.width));
         bubbleLayout.y = Math.max(0, Math.min(bubbleLayout.y, screenHeight - bubbleHeight));

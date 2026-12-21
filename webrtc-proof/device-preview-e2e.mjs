@@ -86,6 +86,10 @@ async function evidence(name) {
   await writeFile(join(screenshotDirectory, `${name}.png`), stdout, { mode: 0o600 });
 }
 
+async function otherAppInForeground() {
+  return /topResumedActivity=ActivityRecord\{[^\n]*com\.android\.chrome/.test(await device('shell', 'dumpsys', 'activity', 'activities'));
+}
+
 async function rawScreen() {
   const { stdout: pixels } = await exec(adb, ['-s', serial, 'exec-out', 'screencap'], { encoding: 'buffer', maxBuffer: 16 * 1024 * 1024 });
   const width = pixels.readUInt32LE(0), height = pixels.readUInt32LE(4);
@@ -174,9 +178,9 @@ async function run() {
   await device('install', '-r', apk);
   await device('shell', 'pm', 'clear', app);
   if (backgroundAlert) {
-    assert.ok(['overlay', 'notification'].includes(backgroundAlert));
+    assert.ok(['overlay', 'notification', 'jolt-killed'].includes(backgroundAlert));
     await device('shell', 'pm', 'grant', app, 'android.permission.POST_NOTIFICATIONS');
-    await device('shell', 'appops', 'set', app, 'SYSTEM_ALERT_WINDOW', backgroundAlert === 'overlay' ? 'allow' : 'deny');
+    await device('shell', 'appops', 'set', app, 'SYSTEM_ALERT_WINDOW', backgroundAlert === 'notification' ? 'deny' : 'allow');
   }
   await device('shell', 'am', 'start', '-W', '-n', display);
   // An already-granted overlay permission suppresses the first-use prompt.
@@ -225,8 +229,20 @@ async function run() {
   await device('shell', 'run-as', receiver, 'rm', 'files/invitation');
   const coldProcess = process.env.TETHER_TEST_COLD_PROCESS === '1';
   await visible('Tether isolated clipboard receiver');
+  if (backgroundAlert) {
+    await device('shell', 'am', 'start', '-W', '-a', 'android.intent.action.VIEW', '-d', 'https://example.com/', '-p', 'com.android.chrome');
+    await waitFor('Chrome foreground', otherAppInForeground, 15000);
+  }
+  if (backgroundAlert === 'jolt-killed') {
+    stage = 'kill prepared Jolt while keeping the phone waiting service';
+    const joltPid = (await device('shell', 'pidof', `${app}:jolt`)).trim();
+    assert.match(joltPid, /^\d+$/, 'Prepared Jolt was not running');
+    await device('shell', 'run-as', app, 'kill', '-9', joltPid);
+    await waitFor('prepared Jolt process stopped', async () => !(await device('shell', 'pidof', `${app}:jolt`).catch(() => '')).trim(), 10000);
+  }
   if (backgroundAlert === 'overlay' && process.env.TETHER_TEST_DISMISS_PENDING === '1') {
     stage = 'dismiss prepared Jolt before a request arrives';
+    await waitFor('prepared Jolt foreground service', async () => /^\d+$/.test((await device('shell', 'pidof', `${app}:jolt`).catch(() => '')).trim()), 10000);
     await device('shell', 'run-as', app, 'am', 'startservice', '--user', '0', '-n', `${app}/chat.dclaze.tether.browser.JoltService`, '-a', 'chat.dclaze.tether.browser.STOP_JOLT');
   }
   const oldPid = (await device('shell', 'pidof', app)).trim();
@@ -267,19 +283,23 @@ async function run() {
   }
   if (backgroundAlert === 'overlay') {
     stage = 'Jolt appears over the other app and opens approval on tap';
-    await visible('Tether isolated clipboard receiver');
-    const result = await waitFor('background Jolt approval bubble', async () => {
-      const observed = await device('shell', 'am', 'instrument', '-w', '-r', '-e', 'expected', '"Review connection request?"', `${receiver}/.WindowProbe`).catch(() => '');
-      return observed.includes('visible=true') && observed.includes('INSTRUMENTATION_CODE: -1') ? observed : null;
-    }, 20000);
-    await evidence('04-background-jolt');
+    assert.ok(await otherAppInForeground(), 'The other app must remain foreground before the alert');
+    let result;
+    try {
+      result = await waitFor('background Jolt approval bubble', async () => {
+        await evidence('04-background-jolt');
+        const observed = await device('shell', 'am', 'instrument', '-w', '-r', '-e', 'expected', '"Review connection request?"', `${receiver}/.WindowProbe`).catch(() => '');
+        return observed.includes('visible=true') && observed.includes('INSTRUMENTATION_CODE: -1') ? observed : null;
+      }, 20000);
+    } finally { await evidence('04-background-jolt-final'); }
     assert.ok(result.includes('visible=true') && result.includes('INSTRUMENTATION_CODE: -1'), 'Jolt approval bubble not visible over other app');
+    assert.ok(await otherAppInForeground(), 'Jolt must appear without bringing Tether to the foreground');
     const bounds = result.match(/bounds=(\d+),(\d+),(\d+),(\d+)/);
     assert.ok(bounds, 'Jolt bubble bounds missing');
     await device('shell', 'input', 'tap', String(Math.round((Number(bounds[1]) + Number(bounds[3])) / 2)), String(Math.round((Number(bounds[2]) + Number(bounds[4])) / 2)));
-  } else if (backgroundAlert === 'notification') {
+  } else if (backgroundAlert === 'notification' || backgroundAlert === 'jolt-killed') {
     stage = 'notification fallback opens approval on tap';
-    await visible('Tether isolated clipboard receiver');
+    assert.ok(await otherAppInForeground(), 'The other app must remain foreground before the notification');
     await device('shell', 'cmd', 'statusbar', 'expand-notifications');
     await visible('Your assistant wants to connect');
     await evidence('04-background-notification');
