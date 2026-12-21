@@ -250,6 +250,7 @@ public final class MainActivity extends Activity {
         connectionNotice.setTextSize(14);
         connectionNotice.setTextColor(Color.rgb(66, 39, 83));
         connectionNotice.setGravity(Gravity.CENTER);
+        connectionNotice.setPadding(dp(16), 0, dp(16), 0);
         connectionNotice.setVisibility(View.GONE);
         connectionNotice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         homeContent.addView(connectionNotice, new LinearLayout.LayoutParams(-1, -2));
