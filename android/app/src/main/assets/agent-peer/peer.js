@@ -1,8 +1,9 @@
 (() => {
-  let peer, channel, timer, session, expires;
+  let peer, channel, timer, pathTimer, session, expires;
   const notify = value => window.agentNative.postMessage(JSON.stringify(value));
   const stop = () => {
     clearTimeout(timer);
+    clearInterval(pathTimer);
     if (channel) channel.close();
     if (peer) peer.close();
     channel = peer = null;
@@ -11,9 +12,11 @@
     const stats = await peer.getStats();
     let pair;
     for (const report of stats.values()) if (report.type === 'transport' && report.selectedCandidatePairId) pair = stats.get(report.selectedCandidatePairId);
-    if (!pair) for (const report of stats.values()) if (report.type === 'candidate-pair' && report.nominated && report.state === 'succeeded') pair = report;
-    const local = pair && stats.get(pair.localCandidateId), remote = pair && stats.get(pair.remoteCandidateId);
-    return !local || !remote ? 'unknown' : local.candidateType === 'relay' || remote.candidateType === 'relay' ? 'relay' : 'direct';
+    if (!pair) pair = [...stats.values()].find(report => report.type === 'candidate-pair' && report.selected === true && report.state === 'succeeded');
+    if (pair?.state !== 'succeeded') return 'unknown';
+    const local = stats.get(pair.localCandidateId), remote = stats.get(pair.remoteCandidateId);
+    const types = ['host', 'srflx', 'prflx', 'relay'];
+    return !local || !remote || !types.includes(local.candidateType) || !types.includes(remote.candidateType) ? 'unknown' : local.candidateType === 'relay' || remote.candidateType === 'relay' ? 'relay' : 'direct';
   };
   const gather = connection => new Promise((resolve, reject) => {
     if (connection.iceGatheringState === 'complete') return resolve();
@@ -27,8 +30,15 @@
     channel.onopen = async () => {
       if (active !== peer || Date.now() >= expires) return;
       clearTimeout(timer);
-      const path = await selectedPath().catch(() => 'unknown');
-      if (active === peer) notify({ type: 'open', session, path });
+      let path = await selectedPath().catch(() => 'unknown');
+      if (active !== peer || channel.readyState !== 'open') return;
+      notify({ type: 'open', session, path });
+      pathTimer = setInterval(async () => {
+        const next = await selectedPath().catch(() => 'unknown');
+        if (active !== peer || channel.readyState !== 'open' || next === path) return;
+        path = next;
+        notify({ type: 'path', session, path });
+      }, 3000);
     };
     channel.onmessage = event => {
       if (active !== peer || typeof event.data !== 'string' || event.data.length > 100000) return;

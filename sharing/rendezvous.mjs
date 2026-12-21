@@ -209,7 +209,13 @@ export function createRendezvous({ db, rateKey, clock = Date.now, maxRooms = 64 
         let status = 200;
         let remove = false;
         if (request.method === 'POST' && action === 'join') {
-          if (role !== 'invite' || !onlyKeys(body, [])) fail(403, 'Invalid invitation');
+          if (role !== 'invite' || (!onlyKeys(body, []) && !onlyKeys(body, ['harness']))) fail(403, 'Invalid invitation');
+          if (body.harness !== undefined) {
+            const profile = body.harness;
+            if (!onlyKeys(profile, ['iv', 'ciphertext']) || typeof profile.iv !== 'string' || !/^[A-Za-z0-9_-]{16}$/.test(profile.iv) ||
+                typeof profile.ciphertext !== 'string' || !/^[A-Za-z0-9_-]{22,11500}$/.test(profile.ciphertext)) fail(400, 'Invalid harness');
+            state.harness = profile;
+          }
           state.invite = null;
           state.peer = peerDigest;
           result = { peerToken };
@@ -219,6 +225,7 @@ export function createRendezvous({ db, rateKey, clock = Date.now, maxRooms = 64 
           if (!onlyKeys(body, [])) fail(400, 'Invalid request');
           if (!state.peer) fail(409, 'Peer has not joined');
           state.approved = true;
+          delete state.harness;
           result = { approved: true };
         } else if (request.method === 'POST' && action === 'messages') {
           if (!state.approved) fail(403, 'Approval required');
@@ -241,7 +248,8 @@ export function createRendezvous({ db, rateKey, clock = Date.now, maxRooms = 64 
             state.deliveries[message.seq] = count;
           }
           result = { joined: Boolean(state.peer), approved: state.approved, expiresAt: row.expires_at,
-            messages: messages.map(({ sender, ...message }) => message) };
+            messages: messages.map(({ sender, ...message }) => message),
+            ...(role === 'host' && !state.approved && state.harness ? { harness: state.harness } : {}) };
         } else if (request.method === 'DELETE' && !action) {
           if (role !== 'host') fail(403, 'Host only');
           remove = true;

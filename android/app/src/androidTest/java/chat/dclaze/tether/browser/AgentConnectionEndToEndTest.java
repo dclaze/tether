@@ -72,7 +72,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             assertTrue("Clipboard marked sensitive", clipboard.getPrimaryClipDescription().getExtras().getBoolean(ClipDescription.EXTRA_IS_SENSITIVE));
             JSONObject pasted = new JSONObject(clipboard.getPrimaryClip().getItemAt(0).getText().toString());
             awaitVisible("Waiting for assistant");
-            awaitVisible("Invitation copied. Return here to approve.");
+            awaitVisible("Invitation copied. Paste in a trusted chat, then return here.");
             if (!destroy) capture("waiting");
 
             instrumentation.getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME);
@@ -165,9 +165,13 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             assertEquals(ORIGIN, invitation.getString("origin"));
             String id = invitation.getString("id"), key = invitation.getString("key");
             long expires = invitation.getLong("expiresAt");
-            String peerToken = call("POST", "/v1/rooms/" + id + "/join", invitation.getString("inviteToken"), new JSONObject()).getString("peerToken");
+            AgentSignalCrypto.Sealed harness = AgentSignalCrypto.seal(key, id, expires, "harness", HarnessConnectionViewTest.fixtureProfile().toString());
+            JSONObject metadata = new JSONObject().put("harness", new JSONObject().put("iv", harness.iv).put("ciphertext", harness.ciphertext));
+            String peerToken = call("POST", "/v1/rooms/" + id + "/join", invitation.getString("inviteToken"), metadata).getString("peerToken");
+            waitForHarness(target, "Awaiting approval");
             awaitVisible("Approve assistant?");
-            SystemClock.sleep(250); // Wait for the newly visible Android dialog to finish entering.
+            SystemClock.sleep(500);
+            captureHarness(target, "harness-consent");
             click("Ask each time");
             JSONObject message = null;
             long timeout = SystemClock.elapsedRealtime() + 20000;
@@ -204,6 +208,9 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             View welcome = (View) welcomeField.get(target);
             instrumentation.runOnMainSync(() -> assertFalse("Welcome hides after the first verified connection", welcome.isShown()));
             capture("connected");
+            waitForHarness(target, "Connected · Direct");
+            SystemClock.sleep(1300);
+            captureHarness(target, "harness-live-direct");
             Field browserField = MainActivity.class.getDeclaredField("web");
             browserField.setAccessible(true);
             WebView browser = (WebView) browserField.get(target);
@@ -459,6 +466,51 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
         Field field = MainActivity.class.getDeclaredField("agentReplyActions"); field.setAccessible(true);
         View actions = (View) field.get(activity);
         getInstrumentation().runOnMainSync(() -> assertEquals(expected, actions.isShown()));
+    }
+
+    private void captureHarness(MainActivity activity, String name) throws Exception {
+        View decor = activity.getWindow().getDecorView();
+        if (name.equals("harness-consent")) {
+            Field agentField = MainActivity.class.getDeclaredField("agent");
+            agentField.setAccessible(true);
+            Field peerField = AgentRendezvous.class.getDeclaredField("peer");
+            peerField.setAccessible(true);
+            Field dialogField = AgentPeer.class.getDeclaredField("dialog");
+            dialogField.setAccessible(true);
+            android.app.AlertDialog pending = (android.app.AlertDialog) dialogField.get(peerField.get(agentField.get(activity)));
+            assertNotNull(pending);
+            decor = pending.getWindow().getDecorView();
+        }
+        View shown = decor;
+        AtomicReference<android.graphics.Bitmap> image = new AtomicReference<>();
+        getInstrumentation().runOnMainSync(() -> {
+            android.graphics.Bitmap rendered = android.graphics.Bitmap.createBitmap(shown.getWidth(), shown.getHeight(), android.graphics.Bitmap.Config.ARGB_8888);
+            shown.draw(new android.graphics.Canvas(rendered));
+            image.set(rendered);
+        });
+        try (java.io.FileOutputStream file = activity.openFileOutput(name + ".png", 0)) {
+            image.get().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, file);
+        }
+    }
+
+    private void waitForHarness(MainActivity activity, String expected) throws Exception {
+        Field field = MainActivity.class.getDeclaredField("harnessConnection");
+        field.setAccessible(true);
+        HarnessConnectionView connection = (HarnessConnectionView) field.get(activity);
+        AtomicReference<String> rendered = new AtomicReference<>();
+        for (int attempt = 0; attempt < 100; attempt++) {
+            getInstrumentation().runOnMainSync(() -> rendered.set(connection.getContentDescription().toString()));
+            if (rendered.get().contains("Demo harness") && rendered.get().contains(expected)) {
+                Field profileField = MainActivity.class.getDeclaredField("harnessProfile");
+                profileField.setAccessible(true);
+                HarnessProfile received = (HarnessProfile) profileField.get(activity);
+                assertNotNull(received.avatar);
+                assertEquals(android.graphics.Color.rgb(24, 121, 104), received.avatar.getPixel(32, 32));
+                return;
+            }
+            SystemClock.sleep(100);
+        }
+        fail("Expected harness status " + expected + "; observed " + rendered.get());
     }
 
     private void assertAgentBubble(MainActivity activity, String expected) throws Exception {
