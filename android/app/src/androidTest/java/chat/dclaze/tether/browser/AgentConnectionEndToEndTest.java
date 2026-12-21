@@ -73,6 +73,11 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             JSONObject pasted = new JSONObject(clipboard.getPrimaryClip().getItemAt(0).getText().toString());
             awaitVisible("Waiting for assistant");
             awaitVisible("Invitation copied. Paste in a trusted chat, then return here.");
+            awaitVisible("Cancel invitation");
+            Field expiryLabel = MainActivity.class.getDeclaredField("invitationExpiry");
+            expiryLabel.setAccessible(true);
+            android.widget.TextView expiryText = (android.widget.TextView) expiryLabel.get(activity);
+            assertTrue(expiryText.getText().toString().startsWith("Expires at "));
             if (!destroy) capture("waiting");
 
             instrumentation.getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME);
@@ -133,6 +138,49 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
         } finally {
             HttpsURLConnection.setDefaultSSLSocketFactory(previous);
         }
+    }
+
+    public void testExpiredInvitationCanRetry() throws Exception {
+        assertEquals(ORIGIN, BuildConfig.AGENT_SIGNALING_ORIGIN);
+        SSLSocketFactory previous = HttpsURLConnection.getDefaultSSLSocketFactory();
+        Instrumentation instrumentation = getInstrumentation();
+        Context app = instrumentation.getTargetContext();
+        try {
+            trustFixtureCertificate();
+            app.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
+                .putBoolean("joltPromptShown", true).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
+            MainActivity activity = getActivity();
+            click("+ Add agent");
+            awaitVisible("Invite assistant");
+            click("Copy invitation");
+            awaitVisible("Waiting for assistant");
+            Field agentField = MainActivity.class.getDeclaredField("agent");
+            agentField.setAccessible(true);
+            AgentRendezvous connection = (AgentRendezvous) agentField.get(activity);
+            Field expiryField = AgentRendezvous.class.getDeclaredField("expires");
+            expiryField.setAccessible(true);
+            Field generationField = AgentRendezvous.class.getDeclaredField("generation");
+            generationField.setAccessible(true);
+            java.lang.reflect.Method poll = AgentRendezvous.class.getDeclaredMethod("poll", long.class);
+            poll.setAccessible(true);
+            // Deterministically exercise the local room deadline without a two-minute test sleep.
+            // The broker is still an actual isolated fixture and the expiry clock is synthetic.
+            instrumentation.runOnMainSync(() -> {
+                try {
+                    expiryField.setLong(connection, System.currentTimeMillis() - 1);
+                    poll.invoke(connection, generationField.getLong(connection));
+                } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
+            });
+            awaitVisible("Invitation expired. Add agent to try again.");
+            awaitVisible("+ Add agent");
+            capture("expired");
+            click("+ Add agent");
+            awaitVisible("Invite assistant");
+            click("Copy invitation");
+            awaitVisible("Waiting for assistant");
+            click("Cancel invitation");
+            awaitVisible("Connection closed");
+        } finally { HttpsURLConnection.setDefaultSSLSocketFactory(previous); }
     }
 
     public void testHarnessConsentDeny() throws Exception {
@@ -391,7 +439,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             click("Send reply");
             instrumentation.getUiAutomation().executeShellCommand("appops set " + app.getPackageName() + " SYSTEM_ALERT_WINDOW allow").close();
             if (android.os.Build.VERSION.SDK_INT >= 33) instrumentation.getUiAutomation().executeShellCommand("pm grant " + app.getPackageName() + " android.permission.POST_NOTIFICATIONS").close();
-            click("✓ Connected"); click("Jolt settings"); click("Allow restore");
+            click("✓ Connected ›"); click("Jolt settings"); click("Allow restore");
             for (int attempt = 0; attempt < 40 && !activity.getPreferences(Context.MODE_PRIVATE).getBoolean("agentRestoreJolt", false); attempt++) SystemClock.sleep(100);
             assertTrue("Owner restore preference must be enabled", activity.getPreferences(Context.MODE_PRIVATE).getBoolean("agentRestoreJolt", false));
             // Exercise the actual overlay service attachment and owner dismissal lifecycle.
@@ -699,12 +747,12 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
     private void waitForAgentConnected(MainActivity activity) throws Exception {
         for (int attempt = 0; attempt < 320; attempt++) {
             AtomicReference<Button> button = new AtomicReference<>();
-            getInstrumentation().runOnMainSync(() -> button.set(findButton(activity.getWindow().getDecorView(), "✓ Connected")));
+            getInstrumentation().runOnMainSync(() -> button.set(findButton(activity.getWindow().getDecorView(), "✓ Connected ›")));
             if (button.get() != null) {
                 SystemClock.sleep(400);
                 int expanded = (int) (232 * activity.getResources().getDisplayMetrics().density + .5f);
                 assertTrue("Connected action collapses from its expanded width", button.get().getLayoutParams().width < expanded);
-                assertEquals("Assistant connected. Connection controls", button.get().getContentDescription().toString());
+                assertEquals("Assistant connected. Open connection details", button.get().getContentDescription().toString());
                 return;
             }
             SystemClock.sleep(100);

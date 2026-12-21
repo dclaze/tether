@@ -188,7 +188,7 @@ public final class AgentPairingTest extends ActivityInstrumentationTestCase2<Mai
             waitFor(() -> state(activity).startsWith("connected:"), "Background reconnection is still active", 30_000);
             assertNotNull(store.read());
 
-            click("✓ Connected");
+            click("✓ Connected ›");
             click("Disconnect");
             waitFor(() -> "pairing-revoking".equals(state(activity)), "Owner revoked locally while broker unavailable", 30_000);
             assertNull("Local pair cannot authorize reconnection", store.read());

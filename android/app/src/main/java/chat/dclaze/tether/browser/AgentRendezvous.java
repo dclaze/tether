@@ -491,8 +491,17 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         if (origin != null && id != null && token != null) deleteRoom(origin, id, token);
     }
 
+    private boolean unapprovedInviteExpired() {
+        return !viewerMode && pairing == null && !approved && (waitingForPeer || pendingPeer)
+            && expires > 0 && System.currentTimeMillis() >= expires;
+    }
+
     private void transportFailed() {
-        if (pairing == null || pairApprovalPending) { stop(); return; }
+        if (pairing == null || pairApprovalPending) {
+            if (unapprovedInviteExpired()) publishState("invite-expired");
+            stop();
+            return;
+        }
         resetTransport();
         publishState("pairing-waiting");
         schedulePairPoll(0);
@@ -717,7 +726,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
                     if (joined && waitingForPeer) {
                         waitingForPeer = false; pendingPeer = true; inviteToken = null;
                         updateHarnessProfile(profile);
-                        if (!peer.requestHostConnection(id, deadline, stunServer)) { stop(); return; }
+                        if (!peer.requestHostConnection(id, deadline, stunServer)) { transportFailed(); return; }
                     }
                     if (finalAnswer != null && !peer.applyAnswer(finalAnswer)) { transportFailed(); return; }
                     viewerBackoff = 3500;
@@ -732,7 +741,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     }
 
     private void fail(long current) {
-        main.post(() -> { if (generation == current) { if (pairApprovalPending) { stop(); } else { publishState("failed"); transportFailed(); } } });
+        main.post(() -> { if (generation == current) { if (pairApprovalPending) { stop(); } else { if (!unapprovedInviteExpired()) publishState("failed"); transportFailed(); } } });
     }
 
     private void deleteRoom(String origin, String id, String token) {
