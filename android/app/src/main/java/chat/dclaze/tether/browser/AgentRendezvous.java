@@ -82,6 +82,8 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     private String attemptedRoom;
     private boolean pairPollInFlight;
     private boolean pairApprovalPending;
+    private boolean recoveringCopiedInvitation;
+    private final PendingAgentInvitationStore pendingInvitationStore;
     private final Runnable pairPoll = () -> pollPairing(pairingEpoch);
     private final Runnable leaseWatchdog = this::checkPairLease;
     private static final long PAIR_LEASE_MS = 45_000;
@@ -94,6 +96,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         this.viewerMode = viewerMode;
         peer = new AgentPeer(context, this, viewerMode);
         pairingStore = new AgentPairingStore(context);
+        pendingInvitationStore = new PendingAgentInvitationStore(context);
     }
 
     public AgentRendezvous(Activity activity, WebView browser, Listener listener) {
@@ -377,6 +380,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         try {
             String invitation = viewerMode ? viewerLink() : privateInvitation();
             if (invitation == null) return false;
+            if (!viewerMode && !pendingInvitationStore.write(new JSONObject(invitation).put("hostToken", hostToken))) return false;
             String copied = viewerMode ? invitation : INVITATION_PROMPT + "\n\n" + invitation;
             ClipData clip = ClipData.newPlainText(viewerMode ? "Tether viewer invitation" : "Tether invitation", copied);
             PersistableBundle extras = new PersistableBundle();
@@ -386,7 +390,42 @@ public final class AgentRendezvous implements AgentPeer.Listener {
             clipboard.setPrimaryClip(clip);
             if (!viewerMode) publishState("invite-copied");
             return true;
-        } catch (Exception unavailable) { return false; }
+        } catch (Exception unavailable) {
+            if (!viewerMode) pendingInvitationStore.clear();
+            return false;
+        }
+    }
+
+    private void restoreCopiedInvitation() {
+        // Only the foreground owner may resume reviewing. This record can never
+        // authorize WebRTC and expires at the original broker room deadline.
+        JSONObject saved = pendingInvitationStore.read();
+        if (saved == null) return;
+        String origin = BuildConfig.AGENT_SIGNALING_ORIGIN.replaceFirst("/$", "");
+        String id = saved.optString("id"), host = saved.optString("hostToken");
+        String invite = saved.optString("inviteToken"), signalKey = saved.optString("key");
+        long deadline = saved.optLong("expiresAt");
+        long now = System.currentTimeMillis();
+        if (saved.length() != 6 || origin.isEmpty() || !origin.equals(saved.optString("origin"))
+            || !id.matches("[A-Za-z0-9_-]{22}") || !host.matches("[A-Za-z0-9_-]{43}")
+            || !invite.matches("[A-Za-z0-9_-]{43}") || !signalKey.matches("[A-Za-z0-9_-]{43}")
+            || deadline <= 0 || deadline > now + 125000) {
+            pendingInvitationStore.clear();
+            return;
+        }
+        if (deadline <= now) {
+            pendingInvitationStore.clear();
+            publishState("invite-expired");
+            return;
+        }
+        String stun = BuildConfig.AGENT_STUN_SERVER.isEmpty() ? null : BuildConfig.AGENT_STUN_SERVER;
+        if (!AgentPeer.validStun(stun)) { pendingInvitationStore.clear(); return; }
+        base = origin; room = id; hostToken = host; inviteToken = invite; key = signalKey; expires = deadline;
+        stunServer = stun;
+        recoveringCopiedInvitation = true;
+        waitingForPeer = true;
+        publishState("invite-copied");
+        poll(++generation);
     }
 
     String viewerLink() {
@@ -418,7 +457,9 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         if (hasPendingRevocation()) {
             background.retryRevocation(context);
             if ("stopped".equals(currentState)) publishState("pairing-revoking");
-        } else if (!viewerMode && pairing == null && "stopped".equals(currentState) && attachedActivity != null) loadPairing();
+        } else if (!viewerMode && pairing == null && "stopped".equals(currentState) && attachedActivity != null) {
+            if (!loadPairing() && base == null && "stopped".equals(currentState)) restoreCopiedInvitation();
+        }
         if (pairing != null) {
             if (!pairingPermissions()) stop();
             else if (background.held(this)) schedulePairPoll(0);
@@ -488,11 +529,12 @@ public final class AgentRendezvous implements AgentPeer.Listener {
 
     private void resetTransport() {
         ++generation;
+        if (!viewerMode) pendingInvitationStore.clear();
         String origin = base, id = room, token = hostToken;
         base = room = hostToken = inviteToken = key = null;
         stunServer = null;
         expires = cursor = 0;
-        waitingForPeer = pendingPeer = approved = networkApproved = false;
+        waitingForPeer = pendingPeer = approved = networkApproved = recoveringCopiedInvitation = false;
         pendingAttentionMessage = null;
         peer.stop();
         if (origin != null && id != null && token != null) deleteRoom(origin, id, token);
@@ -635,6 +677,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     @Override public void onHostApproved() {
         requireMain();
         if (room == null || !pendingPeer || System.currentTimeMillis() >= expires) { stop(); return; }
+        if (!viewerMode) pendingInvitationStore.clear();
         approved = true;
         if (!viewerMode) publishState("connecting");
         long current = generation;
@@ -707,12 +750,16 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         if (System.currentTimeMillis() >= expires) { transportFailed(); return; }
         String origin = base, id = room, token = hostToken, signalKey = key;
         long deadline = expires, after = cursor;
+        boolean verifyingCopiedInvitation = recoveringCopiedInvitation;
         network.execute(() -> {
             try {
                 JSONObject state = pacedRequest(origin, "GET", "/v1/rooms/" + id + "/state?after=" + after, token, null);
                 if (state.getLong("expiresAt") != deadline) throw new IllegalStateException("Expiry mismatch");
                 boolean joined = state.getBoolean("joined");
                 JSONArray messages = state.getJSONArray("messages");
+                if (verifyingCopiedInvitation && (state.getBoolean("approved") || messages.length() != 0)) {
+                    throw new IllegalStateException("Restored invitation is no longer unapproved");
+                }
                 if (messages.length() > 1) throw new IllegalStateException("Unexpected messages");
                 String answer = null;
                 long next = after;
@@ -728,6 +775,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
                 long nextCursor = next;
                 main.post(() -> {
                     if (current != generation) return;
+                    recoveringCopiedInvitation = false;
                     cursor = nextCursor;
                     if (joined && waitingForPeer) {
                         waitingForPeer = false; pendingPeer = true; inviteToken = null;
