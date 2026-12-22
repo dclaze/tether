@@ -144,7 +144,7 @@ public final class HarnessConnectionViewTest extends ActivityInstrumentationTest
                 assertEquals(View.GONE, action.getVisibility());
                 view.update("connected:direct", profile);
                 assertEquals(View.VISIBLE, action.getVisibility());
-                assertTrue(action.getMinimumHeight() >= Math.round(48 * activity.getResources().getDisplayMetrics().density));
+                assertTrue(((android.widget.TextView) action).getMinHeight() >= Math.round(48 * activity.getResources().getDisplayMetrics().density));
                 view.update("stopped", profile);
                 assertEquals(View.GONE, action.getVisibility());
                 view.update("connected:direct", null);
