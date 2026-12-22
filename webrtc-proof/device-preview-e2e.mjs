@@ -24,6 +24,7 @@ const pause = milliseconds => new Promise(resolve => setTimeout(resolve, millise
 const screenshotDirectory = process.env.TETHER_TEST_EVIDENCE;
 const display = `${app}/chat.dclaze.tether.browser.MainActivity`;
 const backgroundAlert = process.env.TETHER_TEST_BACKGROUND_ALERT || '';
+const fullJourney = process.env.TETHER_TEST_FULL_JOURNEY === '1';
 const uiPath = `/data/local/tmp/tether-${process.pid}.xml`;
 let stage = 'preflight';
 let started = false;
@@ -157,6 +158,14 @@ function copiedInvitation(raw) {
 
 async function run() {
   assert.match(serial || '', /^emulator-\d+$/, 'Explicit isolated emulator serial required');
+  if (fullJourney) {
+    assert.equal(backgroundAlert, 'overlay', 'Full journey requires the background Jolt overlay');
+    assert.equal(process.env.TETHER_TEST_COLD_PROCESS, '1', 'Full journey requires process death during invitation');
+    assert.equal(process.env.TETHER_TEST_DIAGNOSTICS, '1', 'Full journey requires temporary connection diagnostics');
+    assert.ok(process.env.TETHER_TEST_PERSISTENT_ENROLLMENT_ID && process.env.TETHER_TEST_PERSISTENT_KEY_FILE, 'Full journey requires an isolated persistent enrollment');
+    assert.notEqual(process.env.TETHER_TEST_PERSISTENT_ONLY, '1', 'Full journey must test the copied invitation');
+    assert.notEqual(process.env.TETHER_TEST_COLD_PROCESS_EXPIRY_ONLY, '1', 'Full journey must test the copied invitation');
+  }
   assert.equal(await device('shell', 'getprop', 'ro.kernel.qemu').then(s => s.trim()), '1', 'Refusing non-emulator device');
   initialReverse = await device('reverse', '--list');
   assert.ok(apk && /^[a-f0-9]{64}$/.test(expectedHash || ''), 'Exact APK path and SHA-256 required');
@@ -326,11 +335,13 @@ async function run() {
       return /^\d+$/.test(newPid) && newPid !== oldPid;
     }, 10000);
   }
+  stage = 'explicit owner consent';
   await visible('Approve assistant?');
   await visible(new RegExp(harnessName));
   assert.notEqual(await state(), 'connected', 'Assistant connected before approval');
   await evidence('05-consent');
   await tap('Grant session');
+  stage = 'connect after explicit approval';
   await waitFor('machine connected', async () => await state() === 'connected', 60000);
   const status = await call('status');
   assert.ok(['direct', 'relay', 'unknown'].includes(status.path), 'Missing negotiated path');
@@ -475,6 +486,26 @@ async function persistent() {
   await verifyFloatingMessage("Synthetic persistent Jolt message");
   await evidence('13-background-jolt');
   assert.equal((await call('view_canvas')).allowed, false);
+  if (fullJourney) {
+    stage = 'phone process death and persistent recovery';
+    const phonePid = (await device('shell', 'pidof', app)).trim();
+    assert.match(phonePid, /^\d+$/, 'Expected one approved Tether process');
+    await device('shell', 'run-as', app, 'kill', '-9', phonePid);
+    await waitFor('phone service restarted after process death', async () => {
+      const next = (await device('shell', 'pidof', app).catch(() => '')).trim();
+      return /^\d+$/.test(next) && next !== phonePid;
+    }, 60000);
+    await waitFor('machine observes phone disconnection', async () => await state() !== 'connected', 90000);
+    await waitFor('persisted phone reconnect without approval', async () => await state() === 'connected', 120000);
+    assert.equal((await call('jolt_message', { text: 'Synthetic phone recovery message' })).allowed, true);
+    await waitFor('recovered floating Jolt message', async () => {
+      try { await verifyFloatingMessage('Synthetic phone recovery message'); return true; }
+      catch { return false; }
+    }, 30000);
+    await evidence('13-phone-recovered');
+    console.log('PASS approved phone process death, persistent reconnection and floating Jolt message');
+  }
+  stage = 'machine restart and persistent recovery';
   await stopMachine();
   assert.equal((await startTether(service, { env })).ok, true);
   started = true;
@@ -563,7 +594,22 @@ async function checkedCleanup(label, action) {
 }
 
 try { await run(); }
-catch (error) { console.error(`FAIL during ${stage}${error.message.startsWith("Timed out:") || (backgroundAlert && error.code === 'ERR_ASSERTION') ? ` (${error.message})` : ""}`); process.exitCode = 1; }
+catch (error) {
+  const safeCode = error.code === 'ERR_ASSERTION' ? 'assertion' :
+    error.message.startsWith('Timed out:') ? 'timeout' : 'error';
+  console.error(`FAIL during ${stage} (${safeCode})`);
+  if (started) {
+    try {
+      const status = await call('status');
+      const knownStates = ['closed', 'connecting', 'connected', 'awaiting-owner-approval', 'reconnecting', 'invitation-expired'];
+      const knownCodes = ['ready', 'copied', 'foreground', 'background', 'pending', 'connecting', 'failed', 'stopped'];
+      const safeState = knownStates.includes(status.state) ? status.state : 'other';
+      const codes = Array.isArray(status.pairingDiagnostics) ? status.pairingDiagnostics.filter(code => knownCodes.includes(code)) : [];
+      console.error(`Last machine state: ${safeState}; pairing events: ${codes.join(', ') || 'none'}`);
+    } catch { console.error('Last machine state unavailable'); }
+  }
+  process.exitCode = 1;
+}
 finally {
   const stopped = !serviceAttempted || await checkedCleanup('machine service', async () => {
     if (started) await call('disconnect').catch(() => {});
