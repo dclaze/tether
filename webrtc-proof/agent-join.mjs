@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { createRequire } from 'node:module';
-import { constants, existsSync } from 'node:fs';
+import { constants, existsSync, createReadStream } from 'node:fs';
 import { mkdtemp, open, readFile, writeFile, rm, unlink } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -77,6 +77,16 @@ async function shutdown(revoke = false) {
 
 async function readInvite() {
   if (process.argv[2] === '--clipboard') return (await promisify(execFile)('pbpaste', [], { maxBuffer: 4096 })).stdout;
+  if (process.argv[2] === '--invite-fd') {
+    const stream = createReadStream(null, { fd: 3, autoClose: true });
+    const chunks = []; let size = 0;
+    for await (const chunk of stream) {
+      size += chunk.length;
+      if (size > 4096) throw new Error('Invalid invitation');
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks).toString('utf8');
+  }
   if (process.argv[2] !== '--invite-file' || !process.argv[3]) throw new Error('Private invite required');
   const file = await open(process.argv[3], constants.O_RDONLY | constants.O_NOFOLLOW);
   try {

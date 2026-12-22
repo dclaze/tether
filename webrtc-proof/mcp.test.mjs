@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
+import { spawn } from 'node:child_process';
 import { PassThrough } from 'node:stream';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -28,6 +29,52 @@ async function waitFor(predicate) {
   }
   assert.fail('Timed out waiting for fixture');
 }
+
+test('private invitation is snapshotted before return and survives immediate unlink', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'tether-invitation-race-'));
+  const invitation = JSON.stringify({ origin: 'https://fixture.invalid', id: 'a'.repeat(22), inviteToken: 'b'.repeat(43), key: 'c'.repeat(43), expiresAt: Date.now()+90000 });
+  const path = join(directory, 'invitation');
+  await writeFile(path, invitation, { mode: 0o600 });
+  const fixture = `import { createReadStream } from 'node:fs';
+    await new Promise(resolve => setTimeout(resolve, 250));
+    const chunks = [];
+    for await (const chunk of createReadStream(null, { fd: 3 })) chunks.push(chunk);
+    const invite = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (invite.id !== 'aaaaaaaaaaaaaaaaaaaaaa') process.exit(2);
+    process.stdout.write(JSON.stringify({type:'stage', stage:'awaiting-owner-approval'}) + '\\n');
+    setTimeout(() => {}, 10000);`;
+  let launch;
+  const bridge = new AgentPeerBridge({ start: (cmd, args, options) => {
+    launch = { args, env: options.env };
+    return spawn(process.execPath, ['--input-type=module', '-e', fixture], options);
+  } });
+  t.after(async () => { await bridge.close(); await rm(directory, { recursive: true, force: true }); });
+  assert.equal(bridge.connect({ inviteFile: path }).state, 'joining');
+  await unlink(path);
+  await waitFor(() => bridge.status().stage === 'awaiting-owner-approval');
+  assert.ok(!JSON.stringify(launch).includes(invitation));
+  assert.ok(!JSON.stringify(launch.args).includes(path));
+  assert.ok(!JSON.stringify(bridge.status()).includes('bbbbbbbb'));
+});
+
+test('private invitation rejects unsafe modes, symlinks and malformed content before launch', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'tether-invitation-privacy-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'invite');
+  const raw = JSON.stringify({ origin: 'https://fixture.invalid', id: 'a'.repeat(22), inviteToken: 'b'.repeat(43), key: 'c'.repeat(43), expiresAt: Date.now()+90000 });
+  await writeFile(path, raw, { mode: 0o600 });
+  const bridge = new AgentPeerBridge({ start: () => assert.fail('Must reject before helper launch') });
+  await chmod(path, 0o644);
+  assert.throws(() => bridge.connect({ inviteFile: path }));
+  await chmod(path, 0o600);
+  const link = join(directory, 'link');
+  await symlink(path, link);
+  assert.throws(() => bridge.connect({ inviteFile: link }));
+  await writeFile(path, 'invalid');
+  assert.throws(() => bridge.connect({ inviteFile: path }));
+  await writeFile(path, 'x'.repeat(4097));
+  assert.throws(() => bridge.connect({ inviteFile: path }));
+});
 
 test('temporary diagnostics outlive room expiry briefly, reject arbitrary data, and expire', async t => {
   let child = new FakeChild();

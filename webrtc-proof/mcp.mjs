@@ -23,7 +23,7 @@ export function createServer(peer = new AgentPeerBridge()) {
     sessionUrl: z.string().max(100).refine(value => !!harnessSessionUrl(value)).optional()
   }).strict().refine(value => value.name !== undefined || value.avatarPng !== undefined || value.sessionUrl !== undefined).optional();
   server.registerTool('tether_connect', {
-    description: 'Start joining a phone invitation from the local clipboard or an owner-private file. Both the entire copied Tether prompt with its invitation and a bare invitation JSON object are accepted. The phone owner must separately approve. Google STUN is used by default and can see the agent host public IP; set stun to an empty string to disable it. Optional harness name, PNG avatar, and sessionUrl are unverified display metadata; provide sessionUrl only if the actual originating conversation URL is known.',
+    description: 'Start joining a phone invitation from the local clipboard or an owner-private file. The file is read before this call returns and can then be deleted. Both the entire copied Tether prompt with its invitation and a bare invitation JSON object are accepted. The phone owner must separately approve. Google STUN is used by default and can see the agent host public IP; set stun to an empty string to disable it. Optional harness name, PNG avatar, and sessionUrl are unverified display metadata; provide sessionUrl only if the actual originating conversation URL is known.',
     inputSchema: { harness, inviteFile: z.string().min(1).max(4096).optional(), stun: z.string().max(255).default('stun:stun.l.google.com:19302') }, annotations: { ...read, readOnlyHint: false }
   }, safe(async input => reply(peer.connect(input))));
   server.registerTool('tether_connect_link', {
