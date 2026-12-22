@@ -244,6 +244,7 @@ async function run() {
   }, 10000);
   stage = 'validate private invitation';
   const invite = copiedInvitation(raw);
+  if (nearExpiry) assert.ok(invite.expiresAt - Date.now() < 180000, 'Near-expiry test requires an isolated short-lived fixture');
   await device('shell', 'run-as', receiver, 'rm', 'files/invitation');
   const coldProcess = process.env.TETHER_TEST_COLD_PROCESS === '1';
   await visible('Tether isolated clipboard receiver');
@@ -372,14 +373,17 @@ async function run() {
       console.log('PASS synthetic back dismisses pending approval and closes session before the deadline');
     } else {
       if (clockAhead) {
-        stage = 'phone clock skew closes invitation before broker deadline';
-        await waitFor('skewed phone closes room', async () => await state() === 'closed', 30000);
-        const remaining = invite.expiresAt - Date.now();
-        const phoneTime = Number((await device('shell', 'date', '+%s')).trim());
-        const hostTime = Math.floor(Date.now() / 1000);
-        assert.ok(remaining > 1000 && remaining < 10000, 'Closure did not occur before broker deadline');
-        await visible(/Invitation expired/, 15000);
-        console.log(`PASS skewed phone closed invitation ${remaining}ms before broker deadline (phone=${phoneTime}, host=${hostTime})`);
+        stage = 'phone clock skew preserves pending approval';
+        await pause(Math.max(0, invite.expiresAt - Date.now() - 4000));
+        assert.ok(Date.now() < invite.expiresAt - 1500, 'Near-deadline observation ran too late');
+        assert.equal(await state(), 'awaiting-owner-approval', 'Skewed phone closed an unexpired broker room');
+        await visible('Approve assistant?', 1500);
+        console.log('PASS skewed phone keeps approval pending after its local clock passes broker expiry');
+        stage = 'broker expires unapproved skewed invitation';
+        await waitFor('broker closes expired room', async () => await state() === 'closed', 30000);
+        assert.ok(Date.now() >= invite.expiresAt - 1000, 'Room closed before broker deadline');
+        await visible(/Invitation expired|Connection closed/, 15000);
+        console.log('PASS broker closes unapproved skewed invitation at its deadline');
       } else {
         stage = 'foreground remains pending near deadline';
         await pause(Math.max(0, invite.expiresAt - Date.now() - 6500));
