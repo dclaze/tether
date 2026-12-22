@@ -29,26 +29,61 @@ async function waitFor(predicate) {
   assert.fail('Timed out waiting for fixture');
 }
 
-test('temporary pairing diagnostics expose only fixed codes and clear for a new connection', async t => {
+test('temporary diagnostics outlive room expiry briefly, reject arbitrary data, and expire', async t => {
   let child = new FakeChild();
-  const bridge = new AgentPeerBridge({ start: () => child });
+  const bridge = new AgentPeerBridge({ start: () => child, diagnosticRetention: 200 });
   t.after(() => bridge.child && bridge.fail(bridge.child));
   bridge.connect();
-  child.send({type:'pairing-diagnostics', events:['ready','background'], expiresAt:Date.now()+120000});
+  const expiresAt = Date.now()+100;
+  child.send({type:'pairing-diagnostics', events:['ready','background'], expiresAt});
   await waitFor(() => bridge.status().pairingDiagnostics?.length === 2);
   assert.deepEqual(bridge.status().pairingDiagnostics, ['ready','background']);
-  child.send({type:'pairing-diagnostics', events:['private URL'], expiresAt:Date.now()+120000});
+  bridge.status().pairingDiagnostics.push('private');
+  assert.deepEqual(bridge.status().pairingDiagnostics, ['ready','background']);
+  child.send({type:'pairing-diagnostics', events:['private URL'], expiresAt});
+  child.send({type:'pairing-diagnostics', events:Array(17).fill('ready'), expiresAt});
+  child.send({type:'pairing-diagnostics', events:['failed'], expiresAt:Date.now()+120000});
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.deepEqual(bridge.status().pairingDiagnostics, ['ready','background']);
-  child.send({type:'pairing-diagnostics', events:['failed'], expiresAt:Date.now()+80});
-  await waitFor(() => bridge.status().pairingDiagnostics?.[0] === 'failed');
+  await new Promise(resolve => setTimeout(resolve, 120));
+  assert.deepEqual(bridge.status().pairingDiagnostics, ['ready','background']);
+  child.send({type:'pairing-diagnostics', events:['failed'], expiresAt});
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(bridge.status().pairingDiagnostics, ['ready','background']);
   await waitFor(() => bridge.status().pairingDiagnostics === undefined);
-  child.send({type:'pairing-diagnostics', events:['background'], expiresAt:Date.now()+120000});
+});
+
+test('a new connection resets old diagnostics and old events cannot corrupt it', async t => {
+  let child = new FakeChild();
+  const bridge = new AgentPeerBridge({ start: () => child, diagnosticRetention: 160 });
+  t.after(() => bridge.child && bridge.fail(bridge.child));
+  bridge.connect();
+  const old = child;
+  child.send({type:'pairing-diagnostics', events:['background'], expiresAt:Date.now()+80});
   await waitFor(() => bridge.status().pairingDiagnostics?.length === 1);
   bridge.fail(child);
   child = new FakeChild();
   bridge.connect();
   assert.equal(bridge.status().pairingDiagnostics, undefined);
+  child.send({type:'pairing-diagnostics', events:['ready'], expiresAt:Date.now()+400});
+  await waitFor(() => bridge.status().pairingDiagnostics?.[0] === 'ready');
+  await bridge.receive(JSON.stringify({type:'pairing-diagnostics', events:['failed'], expiresAt:Date.now()+120000}), old);
+  await new Promise(resolve => setTimeout(resolve, 270));
+  assert.deepEqual(bridge.status().pairingDiagnostics, ['ready']);
+});
+
+test('closure failure metadata is retained briefly and does not leak arbitrary values', async t => {
+  const child = new FakeChild();
+  const bridge = new AgentPeerBridge({ start: () => child, diagnosticRetention: 200 });
+  t.after(() => bridge.child && bridge.fail(bridge.child));
+  bridge.connect();
+  child.send({type:'stage', stage:'awaiting-owner-approval'});
+  child.send({type:'failed', reason:'private URL', extra:'private invitation'});
+  await waitFor(() => bridge.status().state === 'closed');
+  assert.equal(bridge.status().lastFailureStage, 'awaiting-owner-approval');
+  assert.equal(bridge.status().lastFailureReason, 'helper-failed');
+  assert.ok(!JSON.stringify(bridge.status()).includes('private'));
+  await waitFor(() => bridge.status().lastFailureReason === undefined);
 });
 
 test('MCP exposes only implemented phone actions and preserves approval', async t => {

@@ -11,10 +11,13 @@ const joinScript = fileURLToPath(new URL('./agent-join.mjs', import.meta.url));
 const safeStages = new Set(['starting-helper', 'starting-browser', 'creating-room', 'opening-local-page',
   'joining-room', 'enrolling-pair', 'storing-pair', 'awaiting-owner-approval', 'negotiating-webrtc']);
 const diagnosticEvents = new Set(['ready', 'copied', 'foreground', 'background', 'pending', 'connecting', 'failed', 'stopped']);
+const maximumDiagnosticRetention = 10 * 60 * 1000;
 
 export class AgentPeerBridge {
   constructor({ start = spawn, responseTimeout = 60000, recoveryBase = 1000, revocationBase = 15000,
-    revokePair = revokeStoredPair, invitationTimeout = 45000, terminationGrace = 5000 } = {}) {
+    revokePair = revokeStoredPair, invitationTimeout = 45000, terminationGrace = 5000,
+    diagnosticRetention = maximumDiagnosticRetention } = {}) {
+    if (!Number.isSafeInteger(diagnosticRetention) || diagnosticRetention < 0 || diagnosticRetention > maximumDiagnosticRetention) throw new Error('Invalid diagnostic retention');
     this.start = start;
     this.responseTimeout = responseTimeout;
     this.state = 'closed';
@@ -45,14 +48,17 @@ export class AgentPeerBridge {
     this.lastFailureStage = null;
     this.lastFailureReason = null;
     this.lastFailureHttpStatus = null;
+    this.lastFailureTimer = null;
     this.pairingDiagnostics = null;
     this.pairingDiagnosticsTimer = null;
+    this.pairingDiagnosticsExpiry = null;
+    this.diagnosticRetention = diagnosticRetention;
   }
 
   status() {
     return {
       state: this.state, path: this.path,
-      ...(this.pairingDiagnostics ? { pairingDiagnostics: this.pairingDiagnostics } : {}),
+      ...(this.pairingDiagnostics ? { pairingDiagnostics: this.pairingDiagnostics.slice() } : {}),
       ...(this.stage && ['joining', 'awaiting-owner-approval', 'answer-sent', 'reconnecting'].includes(this.state) ? { stage: this.stage } : {}),
       ...(this.lastFailureStage && this.state !== 'connected' ? {
         lastFailureStage: this.lastFailureStage,
@@ -204,10 +210,12 @@ export class AgentPeerBridge {
     this.state = 'joining';
     this.path = null;
     this.stage = 'starting-helper';
+    this.pairingDiagnostics = null;
+    this.pairingDiagnosticsExpiry = null;
+    clearTimeout(this.pairingDiagnosticsTimer);
     if (!preserveEvents) {
       this.lastFailureStage = this.lastFailureReason = this.lastFailureHttpStatus = null;
-      this.pairingDiagnostics = null;
-      clearTimeout(this.pairingDiagnosticsTimer);
+      clearTimeout(this.lastFailureTimer);
     }
     if (!preserveEvents) this.events = [];
     const lines = createInterface({ input: child.stdout });
@@ -222,13 +230,16 @@ export class AgentPeerBridge {
   async receive(line, child) {
     if (this.child !== child || line.length > 4096) return;
     const event = JSON.parse(line);
+    const now = Date.now();
     if (event.type === 'pairing-diagnostics' && Number.isSafeInteger(event.expiresAt)
-        && event.expiresAt > Date.now() && event.expiresAt <= Date.now() + 125000
+        && event.expiresAt > now && event.expiresAt <= now + 125000
+        && (this.pairingDiagnosticsExpiry === null || this.pairingDiagnosticsExpiry === event.expiresAt)
         && Array.isArray(event.events) && event.events.length <= 16
         && event.events.every(value => diagnosticEvents.has(value))) {
       this.pairingDiagnostics = event.events.slice();
+      this.pairingDiagnosticsExpiry = event.expiresAt;
       clearTimeout(this.pairingDiagnosticsTimer);
-      this.pairingDiagnosticsTimer = setTimeout(() => { this.pairingDiagnostics = null; }, event.expiresAt - Date.now());
+      this.pairingDiagnosticsTimer = setTimeout(() => { this.pairingDiagnostics = null; }, event.expiresAt - now + this.diagnosticRetention);
       this.pairingDiagnosticsTimer.unref();
       return;
     }
@@ -258,6 +269,7 @@ export class AgentPeerBridge {
       this.state = 'connected';
       this.stage = null;
       this.lastFailureStage = this.lastFailureReason = this.lastFailureHttpStatus = null;
+      clearTimeout(this.lastFailureTimer);
       this.recoveryDelay = this.recoveryBase;
       this.path = ['direct', 'relay', 'unknown'].includes(event.path) ? event.path : 'unknown';
     } else if (event.type === 'message' && typeof event.path === 'string') {
@@ -294,6 +306,11 @@ export class AgentPeerBridge {
       this.lastFailureReason = 'signaling-http';
       this.lastFailureHttpStatus = failure.httpStatus;
     }
+    clearTimeout(this.lastFailureTimer);
+    this.lastFailureTimer = setTimeout(() => {
+      this.lastFailureStage = this.lastFailureReason = this.lastFailureHttpStatus = null;
+    }, this.diagnosticRetention);
+    this.lastFailureTimer.unref();
   }
 
   fail(child, timedOut = false, failure = null) {

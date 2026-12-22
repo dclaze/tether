@@ -12,9 +12,15 @@ reads the codes in room state. No event is a pairing approval. At most 16 codes
 are sent and the broker retains at most 16 in its existing room record; each
 record becomes inaccessible on room deletion or at the original two-minute
 room expiry and is removed by the existing cleanup mechanism. The machine
-retains the last observed codes in its process status until room expiry, another
-connection starts, or it exits. With the app killed before transmission, no event is
-recovered; errors after room deletion cannot be diagnosed with this mechanism.
+retains only the last observed allowlisted codes in memory for up to ten minutes
+after room expiry, until another connection starts, or until the process exits.
+The helper's sanitized failure stage, reason and HTTP status are retained in
+memory for up to ten minutes after failure, until a new explicit attempt starts,
+successful connection, or process exit. Automatic retries preserve that failure
+briefly but clear the previous attempt's phone event list.
+This does not keep the room, invitation, or a device connection alive, and it
+does not write diagnostics to disk. With the app killed before transmission, no
+event is recovered; errors after room deletion cannot be diagnosed with this mechanism.
 The same existing room and per-IP rate limits apply. Disable the build flag in
 subsequent builds after debugging.
 

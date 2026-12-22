@@ -320,8 +320,8 @@ public final class MainActivity extends Activity {
                     if ("failed".equals(state)) connectionNoticeText = "Connection failed. Try again.";
                     else if ("invite-expired".equals(state)) connectionNoticeText = "Invitation expired. Add agent to try again.";
                     else if ("stopped".equals(state)) {
-                        if (!"failed".equals(agentState) && !"invite-expired".equals(agentState)) connectionNoticeText = "Connection closed";
-                    } else if ("invite-copied".equals(state)) connectionNoticeText = "Invitation copied. Paste in a trusted chat, then return here. " + INVITATION_WARNING;
+                        if (!"failed".equals(agentState) && !"invite-expired".equals(agentState)) connectionNoticeText = "Connection closed. Tap Add agent to try again.";
+                    } else if ("invite-copied".equals(state)) connectionNoticeText = "Invitation copied. Paste in a trusted chat and approve the request in Tether. " + INVITATION_WARNING;
                     else connectionNoticeText = null;
                 }
                 boolean newlyConnected = state.startsWith("connected:") && !agentState.startsWith("connected:");
@@ -717,7 +717,7 @@ public final class MainActivity extends Activity {
             String expiry = invitationExpiryLabel();
             if (!expiry.isEmpty()) expiry = "\n\n" + expiry + ".";
             agentMenu = new AlertDialog.Builder(this).setTitle(copied ? "Waiting for assistant" : "Invite assistant")
-                .setMessage((copied ? "Invitation copied. Paste it in a trusted chat, then return here." : "Copy the private invitation and paste it in a trusted chat. Return to Tether before it expires.") + " " + INVITATION_WARNING + expiry)
+                .setMessage((copied ? "Invitation copied. Paste it in a trusted chat and approve the request in Tether." : "Copy the private invitation and paste it in a trusted chat. Approve the request in Tether before it expires.") + " " + INVITATION_WARNING + expiry)
                 .setNegativeButton("Cancel connection", (dialog, which) -> agent.stopByOwner())
                 .setNeutralButton("Jolt settings", (dialog, which) -> new Handler(Looper.getMainLooper()).post(this::agentJoltSettings))
                 .setPositiveButton("Copy invitation", (dialog, which) -> {
