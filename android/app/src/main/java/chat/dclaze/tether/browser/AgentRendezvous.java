@@ -547,7 +547,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         attemptedRoom = null;
         nextPairPollAt = 0;
         if (revoked != null && !pairingStore.markRevocationPending(revoked)) pairingStore.failClosedRevocation(revoked);
-        String reason = !viewerMode && !approved ? ("invite-expired".equals(terminalState) ? "expired" : pendingCloseReason) : null;
+        String reason = PairingClosePolicy.reason(BuildConfig.TEMPORARY_PAIRING_DIAGNOSTICS, viewerMode, approved, terminalState, pendingCloseReason);
         pendingCloseReason = null;
         resetTransport(reason);
         background.release(this);

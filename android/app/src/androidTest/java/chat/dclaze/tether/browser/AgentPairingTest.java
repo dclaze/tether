@@ -23,6 +23,18 @@ import javax.net.ssl.TrustManagerFactory;
 public final class AgentPairingTest extends ActivityInstrumentationTestCase2<MainActivity> {
     public AgentPairingTest() { super(MainActivity.class); }
 
+    public void testTemporaryCloseReceiptPolicy() {
+        assertNull(PairingClosePolicy.reason(false, false, false, "stopped", "denied"));
+        assertNull(PairingClosePolicy.reason(true, true, false, "stopped", "denied"));
+        assertNull(PairingClosePolicy.reason(true, false, true, "stopped", "denied"));
+        assertEquals("denied", PairingClosePolicy.reason(true, false, false, "stopped", "denied"));
+        assertEquals("cancelled", PairingClosePolicy.reason(true, false, false, "stopped", "cancelled"));
+        assertEquals("error", PairingClosePolicy.reason(true, false, false, "stopped", "error"));
+        assertEquals("expired", PairingClosePolicy.reason(true, false, false, "invite-expired", null));
+        assertEquals("ended", PairingClosePolicy.reason(true, false, false, "stopped", null));
+        assertEquals("ended", PairingClosePolicy.reason(true, false, false, "stopped", "private text"));
+    }
+
     public void testEncryptedStoreAndRevocation() throws Exception {
         Context context = getInstrumentation().getTargetContext();
         AgentPairingStore store = new AgentPairingStore(context);

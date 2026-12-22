@@ -1,6 +1,8 @@
 # Pairing close receipts
 
-When the phone is still waiting for approval, it can close the room with a
+Only a build explicitly configured with `-PtemporaryPairingDiagnostics=true`
+sends a receipt; ordinary builds keep immediate DELETE. When the diagnostic
+phone is still waiting for approval, it can close the room with a
 host-capability-authenticated request and one fixed category: `denied`,
 `cancelled`, `expired`, `error`, or `ended`. `expired` means the phone's clock
 judged the invitation expired; the machine's own `invitation-expired` is a
