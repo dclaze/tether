@@ -24,6 +24,11 @@ async function device(...args) {
   return (await exec(adb, ['-s', serial, ...args], { timeout: 20000 })).stdout;
 }
 
+async function resetFixtureApp() {
+  await device('shell', 'pm', 'clear', app);
+  await device('shell', 'pm', 'grant', app, 'android.permission.POST_NOTIFICATIONS');
+}
+
 function child(command, args) {
   const proc = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
   children.add(proc);
@@ -53,6 +58,10 @@ function instrument(method) {
 async function passed(test, count) {
   const result = await test.done;
   assert.equal(result.code, 0, 'Instrumentation process failed');
+  if (!new RegExp(`OK \\(${count} tests?\\)`).test(result.output)) {
+    const location = result.output.match(/AgentConnectionEndToEndTest\.java:\d+/)?.[0];
+    if (location) console.error(`Instrumented assertion location: ${location}`);
+  }
   assert.match(result.output, new RegExp(`OK \\(${count} tests?\\)`), 'Instrumentation assertion failed');
 }
 
@@ -64,21 +73,28 @@ async function run() {
   await device('install', '-r', process.env.TETHER_FIXTURE_APK || path('../android/app/build/outputs/apk/debug/app-debug.apk'));
   installed = true;
   await device('install', '-r', process.env.TETHER_FIXTURE_TEST_APK || path('../android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk'));
-  await device('shell', 'pm', 'clear', app);
+  await resetFixtureApp();
   await device('reverse', 'tcp:28765', 'tcp:28765');
   reversed = true;
   stage = 'connected Jolt rendering';
-  await passed(instrument('HarnessConnectionViewTest'), 2);
+  await passed(instrument('HarnessConnectionViewTest'), 3);
   console.log('PASS connected Jolt animation and rendered harness profile/path');
   stage = 'local TLS copy, background return and full agent SDK';
   const broker = child(process.execPath, [path('./android-fixture/rendezvous-server.mjs')]);
   for (let count = 0; count < 50 && !broker.output().includes('fixture ready'); count++) await sleep(100);
   assert.ok(broker.output().includes('fixture ready'), 'Local TLS broker failed to start');
-  await device('shell', 'pm', 'clear', app);
+  await resetFixtureApp();
+  stage = 'copied invitation background return';
   await passed(instrument('AgentConnectionEndToEndTest#testCopiedInvitationSurvivesHome'), 1);
-  await device('shell', 'pm', 'clear', app);
+  await resetFixtureApp();
+  stage = 'copied invitation activity destruction';
   await passed(instrument('AgentConnectionEndToEndTest#testCopiedInvitationSurvivesActivityDestruction'), 1);
-  await device('shell', 'pm', 'clear', app);
+  await resetFixtureApp();
+  stage = 'background cancellation receipt';
+  await passed(instrument('AgentConnectionEndToEndTest#testBackClosesWithReceipt'), 1);
+  console.log('PASS synthetic Back cancellation receipt and denied host/invitation access');
+  await resetFixtureApp();
+  stage = 'direct agent SDK';
   const phone = instrument('AgentConnectionEndToEndTest#testExternalMcpControlsBrowser');
   const machine = child(process.execPath, [path('./mcp-android-e2e.mjs')]);
   await Promise.all([passed(phone, 1), machine.done.then(result => assert.equal(result.code, 0, 'Agent SDK failed'))]);
@@ -86,7 +102,7 @@ async function run() {
   await broker.done;
   console.log('PASS copied invitation, lifecycle, direct SDK, Jolt message/reply, browser control and decision');
   stage = 'local durable pairing/reconnect/revocation';
-  await device('shell', 'pm', 'clear', app);
+  await resetFixtureApp();
   const pairedPhone = instrument('AgentPairingTest#testPersistentPairing');
   const pairedMachine = child(process.execPath, [path('./mcp-android-pairing-e2e.mjs')]);
   pairingService = `pairing-${pairedMachine.proc.pid}`;

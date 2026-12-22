@@ -55,6 +55,7 @@ public final class AgentPeer {
         default void onOffer(String privateOfferJson) { }
         default void onViewerMessage(String packet) { }
         default HarnessProfile harnessProfile() { return null; }
+        default void onConnectionRejected(String reason) { }
     }
 
     private static final String ORIGIN = "https://tether-peer.invalid";
@@ -151,7 +152,7 @@ public final class AgentPeer {
             long deadline = offer.getLong("expires");
             long now = System.currentTimeMillis();
             String sdp = offer.getString("sdp");
-            if (offer.getInt("version") != 1 || !"offer".equals(offer.getString("type")) || !expectedSession.equals(offer.getString("session")) || deadline <= now || deadline > now + 125000 || !sdp.startsWith("v=0")) return false;
+            if (offer.getInt("version") != 1 || !"offer".equals(offer.getString("type")) || !expectedSession.equals(offer.getString("session")) || !BrokerDeadline.plausible(deadline, now, 605000) || !sdp.startsWith("v=0")) return false;
         } catch (Exception invalid) { return false; }
         session = expectedSession;
         stunServer = stunUrl;
@@ -160,7 +161,7 @@ public final class AgentPeer {
         long requestGeneration = ++generation;
         listener.onState("approval-pending");
         if (foreground) showPendingOffer(requestGeneration);
-        handler.postDelayed(() -> { if (generation == requestGeneration && !connected) stop(); }, Math.min(120000, Math.max(0, expires - System.currentTimeMillis())));
+        handler.postDelayed(() -> { if (generation == requestGeneration && !connected) stop(); }, Math.min(600000 + BrokerDeadline.SKEW_GRACE_MS, BrokerDeadline.remaining(expires)));
         return true;
     }
 
@@ -170,7 +171,7 @@ public final class AgentPeer {
 
     public boolean requestHostConnection(String roomId, long expiresAt, String stunUrl) {
         requireMainThread();
-        if ((activity != null && (activity.isFinishing() || activity.isDestroyed())) || pendingOffer != null || transport != null || dialog != null || !validStun(stunUrl) || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) || roomId == null || !roomId.matches("[A-Za-z0-9_-]{22}") || expiresAt <= System.currentTimeMillis() || expiresAt > System.currentTimeMillis() + 125000) return false;
+        if ((activity != null && (activity.isFinishing() || activity.isDestroyed())) || pendingOffer != null || transport != null || dialog != null || !validStun(stunUrl) || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) || roomId == null || !roomId.matches("[A-Za-z0-9_-]{22}") || !BrokerDeadline.plausible(expiresAt, System.currentTimeMillis(), 605000)) return false;
         session = roomId;
         stunServer = stunUrl;
         expires = expiresAt;
@@ -179,14 +180,14 @@ public final class AgentPeer {
         long requestGeneration = ++generation;
         listener.onState("approval-pending");
         if (foreground) showPendingOffer(requestGeneration);
-        handler.postDelayed(() -> { if (generation == requestGeneration && !connected) stop(); }, Math.min(120000, Math.max(0, expires - System.currentTimeMillis())));
+        handler.postDelayed(() -> { if (generation == requestGeneration && !connected) stop(); }, Math.min(600000 + BrokerDeadline.SKEW_GRACE_MS, BrokerDeadline.remaining(expires)));
         return true;
     }
 
     public boolean applyAnswer(String privateAnswerJson) {
         requireMainThread();
         try {
-            if (transport == null || (!foreground && !retainsBackground()) || session == null || System.currentTimeMillis() >= expires || privateAnswerJson == null || privateAnswerJson.length() > 100000) return false;
+            if (transport == null || (!foreground && !retainsBackground()) || session == null || !BrokerDeadline.live(expires) || privateAnswerJson == null || privateAnswerJson.length() > 100000) return false;
             JSONObject answer = new JSONObject(privateAnswerJson);
             if (answer.getInt("version") != 1 || !"answer".equals(answer.getString("type")) || !session.equals(answer.getString("session")) || expires != answer.getLong("expires") || !answer.getString("sdp").startsWith("v=0")) return false;
             transport.evaluateJavascript("window.tetherAgent.applyAnswer(" + answer.toString() + ")", null);
@@ -256,8 +257,8 @@ public final class AgentPeer {
         }
         dialog = consent.setTitle("Approve assistant?")
             .setView(scroll)
-            .setNegativeButton("Deny", (ignored, which) -> stop())
-            .setOnCancelListener(ignored -> stop()).create();
+            .setNegativeButton("Deny", (ignored, which) -> { listener.onConnectionRejected("denied"); stop(); })
+            .setOnCancelListener(ignored -> { listener.onConnectionRejected("cancelled"); stop(); }).create();
         dialog.show();
     }
 
@@ -354,7 +355,7 @@ public final class AgentPeer {
         if (viewerMode || pendingOffer != null || transport != null || dialog != null
             || !validStun(stunUrl) || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
             || roomId == null || !roomId.matches("[A-Za-z0-9_-]{22}")
-            || expiresAt <= System.currentTimeMillis() || expiresAt > System.currentTimeMillis() + 125000) return false;
+            || !BrokerDeadline.plausible(expiresAt, System.currentTimeMillis(), 605000)) return false;
         session = roomId;
         stunServer = stunUrl;
         expires = expiresAt;
@@ -363,7 +364,7 @@ public final class AgentPeer {
         listener.onHostApproved();
         startTransport(new JSONObject(), requestGeneration);
         handler.postDelayed(() -> { if (generation == requestGeneration && !connected) stop(); },
-            Math.min(120000, Math.max(0, expires - System.currentTimeMillis())));
+            Math.min(600000 + BrokerDeadline.SKEW_GRACE_MS, BrokerDeadline.remaining(expires)));
         return transport != null;
     }
 
@@ -753,7 +754,7 @@ public final class AgentPeer {
     }
 
     private boolean sessionActive(long expectedGeneration) {
-        return generation == expectedGeneration && listener.authorizationActive() && (connected || System.currentTimeMillis() < expires);
+        return generation == expectedGeneration && listener.authorizationActive() && (connected || BrokerDeadline.live(expires));
     }
 
     private boolean uiActive(long expectedGeneration, long expectedUiEpoch) {

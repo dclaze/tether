@@ -14,6 +14,7 @@ import { makePairEnrollmentProof, sealPairOffer } from './pair-crypto.mjs';
 import { readEnrollmentSeed } from './enrollment-key.mjs';
 import { parseInvite } from './agent-invitation.mjs';
 import { readHarnessProfile, sealHarnessProfile } from './harness-profile.mjs';
+import { readCloseReceipt } from './close-receipt.mjs';
 import { markRevocationPending, pairFileStatus, pairRequest, readPair, removePair, revokeStoredPair, storePair, validatePairCreation, verifyPairDirectory } from './pair-store.mjs';
 
 import { pairLeaseMilliseconds, pairTransportAuthorized, reconnectDelay, roomPollInterval } from './reconnect-policy.mjs';
@@ -36,7 +37,9 @@ const diagnosticEvents = new Set(['ready', 'copied', 'foreground', 'background',
 function reportFailure(type, error) {
   if (stopped) return;
   const httpStatus = error?.status;
-  if (Number.isInteger(httpStatus) && httpStatus >= 400 && httpStatus <= 599) {
+  if (['denied', 'cancelled', 'expired', 'error', 'ended'].includes(error?.closeReason)) {
+    emit({ type, reason: `phone-${error.closeReason}` });
+  } else if (Number.isInteger(httpStatus) && httpStatus >= 400 && httpStatus <= 599) {
     emit({ type, reason: 'signaling-http', httpStatus });
   } else {
     emit({ type, reason: error?.invitationExpired === true ? 'invitation-expired' : 'helper-failed' });
@@ -125,7 +128,14 @@ function configuredOrigin() {
 
 async function createRoom(origin) {
   stage('creating-room');
-  const created = await request({ origin }, 'POST', '', null, {});
+  let created;
+  try { created = await request({ origin }, 'POST', '', null, { lifetimeSeconds: 600 }); }
+  catch (error) {
+    // Older brokers reject this option before creating a room. Only a clear
+    // validation response can be retried without risking duplicate rooms.
+    if (error.status !== 400) throw error;
+    created = await request({ origin }, 'POST', '', null, {});
+  }
   if (!/^[A-Za-z0-9_-]{43}$/.test(created.hostToken)) throw new Error('Invalid room');
   const key = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
   const invitation = parseInvite(JSON.stringify({ origin, id: created.id, inviteToken: created.inviteToken, key, expiresAt: created.expiresAt }));
@@ -228,9 +238,20 @@ async function runRoom(invitation, stun, mode, failures = 0) {
   emit({ type: 'awaiting-owner-approval' });
   let received;
   let lastDiagnostics = '';
-  while (!stopped && !lost && Date.now() < invitation.expiresAt && !received) {
-    const state = await request(invitation, 'GET', `/${invitation.id}/state?after=0`, joined.peerToken);
+  // A phone may close just before the deadline while the next poll races it.
+  // Briefly read the peer-only receipt after the deadline without extending any
+  // phone approval or transport authorization.
+  while (!stopped && !lost && Date.now() < invitation.expiresAt + 6000 && !received) {
+    let state;
+    try { state = await request(invitation, 'GET', `/${invitation.id}/state?after=0`, joined.peerToken); }
+    catch (error) {
+      if (error.status === 404 && Date.now() >= invitation.expiresAt) { await sleep(1000); continue; }
+      throw error;
+    }
     if (state.expiresAt !== invitation.expiresAt || !Array.isArray(state.messages) || state.messages.length > 1) throw new Error('Invalid room state');
+    const closeReason = readCloseReceipt(state, invitation.expiresAt);
+    if (closeReason) throw Object.assign(new Error('Phone ended invitation'), { closeReason });
+    if (Date.now() >= invitation.expiresAt) { await sleep(1000); continue; }
     if (Array.isArray(state.diagnostics) && state.diagnostics.length <= 16 && state.diagnostics.every(event => diagnosticEvents.has(event))) {
       const encoded = JSON.stringify(state.diagnostics);
       if (encoded !== lastDiagnostics) { lastDiagnostics = encoded; emit({ type: 'pairing-diagnostics', events: state.diagnostics, expiresAt: invitation.expiresAt }); }

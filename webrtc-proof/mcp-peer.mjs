@@ -261,7 +261,7 @@ export class AgentPeerBridge {
     const event = JSON.parse(line);
     const now = Date.now();
     if (event.type === 'pairing-diagnostics' && Number.isSafeInteger(event.expiresAt)
-        && event.expiresAt > now && event.expiresAt <= now + 125000
+        && event.expiresAt > now && event.expiresAt <= now + 605000
         && (this.pairingDiagnosticsExpiry === null || this.pairingDiagnosticsExpiry === event.expiresAt)
         && Array.isArray(event.events) && event.events.length <= 16
         && event.events.every(value => diagnosticEvents.has(value))) {
@@ -280,7 +280,7 @@ export class AgentPeerBridge {
     if (event.type === 'invitation' && this.linkPending) {
       const url = new URL(event.link);
       if (url.protocol !== 'https:' || url.search || !url.pathname.endsWith('/connect') || !/^#invite=[A-Za-z0-9_-]+$/.test(url.hash)
-          || !Number.isSafeInteger(event.expiresAt) || event.expiresAt <= Date.now() || event.expiresAt > Date.now() + 125000) throw new Error('Invalid link');
+          || !Number.isSafeInteger(event.expiresAt) || event.expiresAt <= Date.now() || event.expiresAt > Date.now() + 605000) throw new Error('Invalid link');
       const pending = this.linkPending; this.linkPending = null;
       clearTimeout(pending.timer);
       this.state = 'awaiting-owner-approval';
@@ -330,6 +330,7 @@ export class AgentPeerBridge {
     this.lastFailureReason = timedOut ? 'invitation-timeout' : 'helper-failed';
     this.lastFailureHttpStatus = null;
     if (failure?.reason === 'invitation-expired') this.lastFailureReason = 'invitation-expired';
+    if (['phone-denied', 'phone-cancelled', 'phone-expired', 'phone-error', 'phone-ended'].includes(failure?.reason)) this.lastFailureReason = failure.reason;
     if (failure?.reason === 'signaling-http' && Number.isInteger(failure.httpStatus)
       && failure.httpStatus >= 400 && failure.httpStatus <= 599) {
       this.lastFailureReason = 'signaling-http';

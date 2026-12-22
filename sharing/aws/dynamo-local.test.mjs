@@ -133,3 +133,44 @@ test('DynamoDB Local persists only authorized pair grants and revokes them atomi
   await removeEnrollment(client, table, enrollmentId);
   assert.equal((await send('/v1/pairs', 'POST', peerToken, body, '203.0.113.4')).status, 403);
 });
+
+test('DynamoDB Local retains only an authenticated bounded close receipt', { skip: !endpoint, timeout: 30_000 }, async t => {
+  const address = new URL(endpoint);
+  if (address.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(address.hostname)) throw new Error('Local DynamoDB endpoint required');
+  const client = new dynamo.DynamoDBClient({ endpoint, region: 'us-east-1', credentials: { accessKeyId: 'local', secretAccessKey: 'local' } });
+  const table = `tether-test-${crypto.randomUUID()}`;
+  await client.send(new dynamo.CreateTableCommand({ TableName: table, BillingMode: 'PAY_PER_REQUEST',
+    AttributeDefinitions: [{ AttributeName: 'pk', AttributeType: 'S' }], KeySchema: [{ AttributeName: 'pk', KeyType: 'HASH' }] }));
+  t.after(async () => { await client.send(new dynamo.DeleteTableCommand({ TableName: table })); client.destroy(); });
+  let now = Date.now();
+  const DB = createDynamoD1({ client, commands: dynamo, table, clock: () => now });
+  await DB.prepare("INSERT INTO rendezvous_maintenance (id, completed_at) VALUES ('cleanup', ?)").bind(now).run();
+  const handle = createRendezvous({ db: DB, rateKey: 'r'.repeat(43), clock: () => now });
+  const send = async (path, method = 'GET', token, body) => {
+    const response = await handle(new Request(`https://signal.test${path}`, { method, headers: { 'CF-Connecting-IP': '203.0.113.9',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}) }));
+    return { status: response.status, body: await response.json() };
+  };
+  const room = (await send('/v1/rooms', 'POST', null, { lifetimeSeconds: 600 })).body;
+  assert.equal(room.expiresAt - now, 600000);
+  const base = `/v1/rooms/${room.id}`;
+  const peer = (await send(`${base}/join`, 'POST', room.inviteToken, {})).body.peerToken;
+  now = room.expiresAt - 5000;
+  assert.equal((await send(`${base}/close`, 'POST', room.hostToken, { reason: 'cancelled' })).status, 200);
+  assert.equal((await send(`${base}/state`, 'GET', room.hostToken)).status, 403);
+  assert.equal((await send(`${base}/join`, 'POST', room.inviteToken, {})).status, 403);
+  now = room.expiresAt + 1000;
+  const result = await send(`${base}/state`, 'GET', peer);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.closeReason, 'cancelled');
+  assert.equal(result.body.approved, false);
+  const items = (await client.send(new dynamo.ScanCommand({ TableName: table }))).Items;
+  const slot = items.find(item => item.pk.S.startsWith('room#'));
+  const stored = JSON.parse(slot.state.S);
+  assert.deepEqual(Object.keys(stored).sort(), ['closed','deadline','limits','peer']);
+  now = room.expiresAt - 5000 + 120001;
+  await DB.prepare('DELETE FROM rendezvous_rooms WHERE expires_at <= ?').bind(now).run();
+  const remaining = (await client.send(new dynamo.ScanCommand({ TableName: table }))).Items;
+  assert.ok(remaining.every(item => !['room#','route#'].some(prefix => item.pk.S.startsWith(prefix))));
+});

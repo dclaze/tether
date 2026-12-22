@@ -133,6 +133,19 @@ test('closure failure metadata is retained briefly and does not leak arbitrary v
   await waitFor(() => bridge.status().lastFailureReason === undefined);
 });
 
+test('phone closure categories are bounded, attributable and retained without arbitrary content', async t => {
+  for (const reason of ['phone-denied', 'phone-cancelled', 'phone-expired', 'phone-error', 'phone-ended']) {
+    const child = new FakeChild();
+    const bridge = new AgentPeerBridge({ start: () => child });
+    bridge.connect();
+    child.send({type:'stage', stage:'awaiting-owner-approval'});
+    child.send({type:'failed', reason, extra:'private text'});
+    await waitFor(() => bridge.status().state === 'closed');
+    assert.equal(bridge.status().lastFailureReason, reason);
+    assert.ok(!JSON.stringify(bridge.status()).includes('private'));
+  }
+});
+
 test('MCP exposes only implemented phone actions and preserves approval', async t => {
   const calls = [];
   const peer = {

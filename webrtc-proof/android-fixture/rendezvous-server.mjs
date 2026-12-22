@@ -22,6 +22,7 @@ if (process.env.TETHER_FIXTURE_PAIR_ENROLLMENT) {
   db.prepare('INSERT INTO rendezvous_enrollments(slot,id,public_key) VALUES (?,?,?)').run(slot, enrollmentId, publicKey);
 }
 const handle = createRendezvous({ db: DB, rateKey: 'f'.repeat(43) });
+const port = Number(process.env.TETHER_FIXTURE_PORT || 28765);
 const server = createServer({ key: readFileSync(new URL('./app/build/fixture-tls.key', import.meta.url)), cert: readFileSync(new URL('./app/build/generated/fixture-res/raw/tether_fixture_ca.pem', import.meta.url)) }, async (incoming, outgoing) => {
   if (!incoming.url.startsWith('/teststage/')) return outgoing.writeHead(404).end();
   // Test-only outage injection. This is checked on every request, including
@@ -30,13 +31,23 @@ const server = createServer({ key: readFileSync(new URL('./app/build/fixture-tls
       incoming.method === 'DELETE' && /^\/teststage\/v1\/pairs\/[A-Za-z0-9_-]{22}$/.test(incoming.url)) {
     return outgoing.writeHead(503, { 'Content-Type': 'application/json' }).end('{"error":"Fixture revoke unavailable"}');
   }
+  let body;
+  if (process.env.TETHER_FIXTURE_LEGACY_ROOMS === '1' && incoming.method === 'POST' && incoming.url === '/teststage/v1/rooms') {
+    const chunks = [];
+    for await (const chunk of incoming) chunks.push(chunk);
+    const payload = Buffer.concat(chunks);
+    if (Object.keys(JSON.parse(payload.toString('utf8'))).length) {
+      return outgoing.writeHead(400, { 'Content-Type': 'application/json' }).end('{"error":"Invalid request"}');
+    }
+    body = Readable.toWeb(Readable.from([payload]));
+  } else body = ['GET', 'HEAD'].includes(incoming.method) ? undefined : Readable.toWeb(incoming);
   const headers = new Headers(incoming.headers);
   headers.set('CF-Connecting-IP', '203.0.113.8');
-  const response = await handle(new Request(`https://localhost:28765${incoming.url.slice('/teststage'.length)}`, {
-    method: incoming.method, headers, body: ['GET', 'HEAD'].includes(incoming.method) ? undefined : Readable.toWeb(incoming), duplex: 'half'
+  const response = await handle(new Request(`https://localhost:${port}${incoming.url.slice('/teststage'.length)}`, {
+    method: incoming.method, headers, body, duplex: 'half'
   }));
   const route = incoming.url.replace(/\/v1\/rooms\/[A-Za-z0-9_-]{22}/, '/v1/rooms/:room');
   process.stdout.write(`${incoming.method} ${route} ${response.status}\n`);
   outgoing.writeHead(response.status, Object.fromEntries(response.headers)).end(Buffer.from(await response.arrayBuffer()));
 });
-server.listen(28765, '127.0.0.1', () => process.stdout.write('fixture ready\n'));
+server.listen(port, '127.0.0.1', () => process.stdout.write('fixture ready\n'));

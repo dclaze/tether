@@ -294,7 +294,7 @@ public final class JoltService extends Service implements SensorEventListener {
         }
         if (PREPARE_PENDING_AGENT.equals(intent.getAction())) {
             long deadline = intent.getLongExtra(PENDING_AGENT_DEADLINE, 0);
-            if (deadline <= System.currentTimeMillis() || deadline > System.currentTimeMillis() + 125000) {
+            if (deadline <= System.currentTimeMillis() || deadline > System.currentTimeMillis() + 605000 + 2 * BrokerDeadline.SKEW_GRACE_MS) {
                 clearPendingAgent();
                 return START_NOT_STICKY;
             }

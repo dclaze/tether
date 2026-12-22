@@ -14,7 +14,7 @@ async function keyFrom(secret) {
 function validate(pairId, payload) {
   if (!idPattern.test(pairId) || !payload || Object.keys(payload).sort().join(',') !== 'expiresAt,hostToken,id,key,origin,role' ||
       payload.role !== 'agent-host' || !idPattern.test(payload.id) || !keyPattern.test(payload.hostToken) || !keyPattern.test(payload.key) ||
-      !Number.isSafeInteger(payload.expiresAt) || payload.expiresAt <= Date.now() || payload.expiresAt > Date.now() + 125_000) throw new Error('Invalid pair invitation');
+      !Number.isSafeInteger(payload.expiresAt) || payload.expiresAt <= Date.now() || payload.expiresAt > Date.now() + 605_000) throw new Error('Invalid pair invitation');
   const url = new URL(payload.origin);
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash ||
       !/^(?:\/[A-Za-z0-9._~-]+)*\/?$/.test(url.pathname)) throw new Error('Invalid endpoint');

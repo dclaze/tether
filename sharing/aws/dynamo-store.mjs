@@ -64,6 +64,27 @@ export function createDynamoD1({ client, commands, table, clock = Date.now }) {
     } catch (error) { if (conditional(error)) return 0; throw error; }
   }
 
+  async function closeRoom(state, expires, id, version) {
+    const slot = await locate(id);
+    if (!slot) return 0;
+    try {
+      await send('TransactWriteItemsCommand', { TransactItems: [
+        { Update: { TableName: table, Key: { pk: slot.pk },
+          UpdateExpression: 'SET #state = :state, #version = :next, expires_at = :expires, #ttl = :ttl',
+          ConditionExpression: 'id = :id AND #version = :version AND expires_at > :now',
+          ExpressionAttributeNames: { '#state': 'state', '#version': 'version', '#ttl': 'ttl' },
+          ExpressionAttributeValues: { ':state': attr(state), ':next': num(version + 1), ':expires': num(expires), ':ttl': ttl(expires),
+            ':id': attr(id), ':version': num(version), ':now': num(clock()) } } },
+        { Update: { TableName: table, Key: { pk: attr(`route#${id}`) },
+          UpdateExpression: 'SET expires_at = :expires, #ttl = :ttl',
+          ConditionExpression: 'slot = :slot AND expires_at > :now',
+          ExpressionAttributeNames: { '#ttl': 'ttl' },
+          ExpressionAttributeValues: { ':expires': num(expires), ':ttl': ttl(expires), ':slot': slot.pk, ':now': num(clock()) } } }
+      ] });
+      return 1;
+    } catch (error) { if (conditional(error)) return 0; throw error; }
+  }
+
   async function deleteRoom(id, version) {
     const slot = await locate(id);
     if (!slot) return 0;
@@ -157,6 +178,7 @@ export function createDynamoD1({ client, commands, table, clock = Date.now }) {
       async run() {
         let changes;
         if (query.startsWith('INSERT INTO rendezvous_rooms')) changes = await createRoom(...values);
+        else if (query.startsWith('UPDATE rendezvous_rooms SET state = ?, expires_at = ?')) changes = await closeRoom(...values);
         else if (query.startsWith('UPDATE rendezvous_rooms')) changes = await updateRoom(...values);
         else if (query.startsWith('DELETE FROM rendezvous_rooms WHERE id =')) changes = await deleteRoom(...values);
         else if (query.startsWith('INSERT INTO rendezvous_pairs')) changes = await createPair(...values);

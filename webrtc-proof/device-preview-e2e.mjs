@@ -25,6 +25,10 @@ const screenshotDirectory = process.env.TETHER_TEST_EVIDENCE;
 const display = `${app}/chat.dclaze.tether.browser.MainActivity`;
 const backgroundAlert = process.env.TETHER_TEST_BACKGROUND_ALERT || '';
 const fullJourney = process.env.TETHER_TEST_FULL_JOURNEY === '1';
+const nearExpiry = process.env.TETHER_TEST_NEAR_EXPIRY || '';
+const clockAhead = Number(process.env.TETHER_TEST_CLOCK_AHEAD_SECONDS || '0');
+let originalAutoTime;
+let clockTouched = false;
 const uiPath = `/data/local/tmp/tether-${process.pid}.xml`;
 let stage = 'preflight';
 let started = false;
@@ -239,7 +243,8 @@ async function run() {
     try { await device('shell', 'run-as', receiver, 'test', '-f', 'files/invitation'); return await device('exec-out', 'run-as', receiver, 'cat', 'files/invitation'); } catch { return false; }
   }, 10000);
   stage = 'validate private invitation';
-  copiedInvitation(raw);
+  const invite = copiedInvitation(raw);
+  if (nearExpiry) assert.ok(invite.expiresAt - Date.now() < 180000, 'Near-expiry test requires an isolated short-lived fixture');
   await device('shell', 'run-as', receiver, 'rm', 'files/invitation');
   const coldProcess = process.env.TETHER_TEST_COLD_PROCESS === '1';
   await visible('Tether isolated clipboard receiver');
@@ -295,7 +300,26 @@ async function run() {
       return status.pairingDiagnostics?.includes('pending');
     }, 30000);
   }
-  if (backgroundAlert === 'overlay') {
+  if (nearExpiry) {
+    assert.ok(['foreground', 'back'].includes(nearExpiry), 'Unknown near-expiry scenario');
+    assert.ok(clockAhead === 0 || (clockAhead === 6 && nearExpiry === 'foreground'), 'Unsupported test clock offset');
+    if (clockAhead) {
+      stage = 'advance isolated emulator clock';
+      originalAutoTime = (await device('shell', 'settings', 'get', 'global', 'auto_time')).trim();
+      assert.ok(['0', '1'].includes(originalAutoTime), 'Unknown emulator auto time setting');
+      clockTouched = true;
+      await device('shell', 'settings', 'put', 'global', 'auto_time', '0');
+      await device('shell', 'su', '0', 'date', '-s', `@${Math.floor(Date.now() / 1000) + clockAhead}`);
+      const phoneTime = Number((await device('shell', 'date', '+%s')).trim());
+      const hostTime = Math.floor(Date.now() / 1000);
+      assert.ok(phoneTime - hostTime >= 4 && phoneTime - hostTime <= 7, 'Emulator clock offset not established');
+      console.log(`PASS isolated emulator clock advanced (phone=${phoneTime}, host=${hostTime}, ahead=${phoneTime - hostTime}s)`);
+    }
+    stage = 'wait for near-expiry foreground return';
+    if (nearExpiry !== 'back') await pause(Math.max(0, invite.expiresAt - Date.now() - 20000));
+    assert.ok(invite.expiresAt - Date.now() > 10000, 'Insufficient time for foreground review');
+    await device('shell', 'am', 'start', '-W', '-n', display);
+  } else if (backgroundAlert === 'overlay') {
     stage = 'Jolt appears over the other app and opens approval on tap';
     assert.ok(await otherAppInForeground(), 'The other app must remain foreground before the alert');
     let result;
@@ -340,6 +364,41 @@ async function run() {
   await visible(new RegExp(harnessName));
   assert.notEqual(await state(), 'connected', 'Assistant connected before approval');
   await evidence('05-consent');
+  if (nearExpiry) {
+    if (nearExpiry === 'back') {
+      stage = 'back cancels pending approval';
+      await device('shell', 'input', 'keyevent', '4');
+      await waitFor('machine observes canceled approval', async () => await state() === 'closed', 15000);
+      await visible(/Connection closed|Invitation expired/);
+      console.log('PASS synthetic back dismisses pending approval and closes session before the deadline');
+    } else {
+      if (clockAhead) {
+        stage = 'phone clock skew preserves pending approval';
+        await pause(Math.max(0, invite.expiresAt - Date.now() - 4000));
+        assert.ok(Date.now() < invite.expiresAt - 1500, 'Near-deadline observation ran too late');
+        assert.equal(await state(), 'awaiting-owner-approval', 'Skewed phone closed an unexpired broker room');
+        await visible('Approve assistant?', 1500);
+        console.log('PASS skewed phone keeps approval pending after its local clock passes broker expiry');
+        stage = 'broker expires unapproved skewed invitation';
+        await waitFor('broker closes expired room', async () => await state() === 'closed', 30000);
+        assert.ok(Date.now() >= invite.expiresAt - 1000, 'Room closed before broker deadline');
+        await visible(/Invitation expired|Connection closed/, 15000);
+        console.log('PASS broker closes unapproved skewed invitation at its deadline');
+      } else {
+        stage = 'foreground remains pending near deadline';
+        await pause(Math.max(0, invite.expiresAt - Date.now() - 6500));
+        assert.ok(Date.now() < invite.expiresAt - 3500, 'Near-deadline observation ran too late');
+        assert.equal(await state(), 'awaiting-owner-approval', 'Foreground review unexpectedly closed before the deadline');
+        await visible('Approve assistant?', 2000);
+        console.log('PASS synthetic foreground keeps approval pending approximately six seconds before the broker deadline');
+        stage = 'unapproved invitation expires after foreground return';
+        await waitFor('unapproved invitation closes at deadline', async () => await state() === 'closed', 30000);
+        await visible(/Invitation expired/, 15000);
+        console.log('PASS unapproved near-expiry invitation closes and displays expired state');
+      }
+    }
+    return;
+  }
   await tap('Grant session');
   stage = 'connect after explicit approval';
   await waitFor('machine connected', async () => await state() === 'connected', 60000);
@@ -625,6 +684,15 @@ catch (error) {
   process.exitCode = 1;
 }
 finally {
+  if (clockTouched) await checkedCleanup('emulator clock', async () => {
+    await device('shell', 'su', '0', 'date', '-s', `@${Math.floor(Date.now() / 1000)}`);
+    await device('shell', 'settings', 'put', 'global', 'auto_time', originalAutoTime);
+    const phoneTime = Number((await device('shell', 'date', '+%s')).trim());
+    const hostTime = Math.floor(Date.now() / 1000);
+    assert.ok(Math.abs(phoneTime - hostTime) <= 2, 'Emulator clock restoration not confirmed');
+    assert.equal((await device('shell', 'settings', 'get', 'global', 'auto_time')).trim(), originalAutoTime);
+    console.log(`PASS emulator clock restored (phone=${phoneTime}, host=${hostTime}, auto_time=${originalAutoTime})`);
+  });
   const stopped = !serviceAttempted || await checkedCleanup('machine service', async () => {
     if (started) await call('disconnect').catch(() => {});
     await stopMachine();

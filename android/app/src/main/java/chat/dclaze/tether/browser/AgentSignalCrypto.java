@@ -39,7 +39,7 @@ final class AgentSignalCrypto {
     }
 
     private static Cipher cipher(int mode, String secret, String room, long expires, String type, byte[] iv) throws Exception {
-        if (room == null || !room.matches("[A-Za-z0-9_-]{22}") || expires <= System.currentTimeMillis() || !("offer".equals(type) || "answer".equals(type) || "harness".equals(type))) throw new IllegalArgumentException("Invalid context");
+        if (room == null || !room.matches("[A-Za-z0-9_-]{22}") || !BrokerDeadline.live(expires) || !("offer".equals(type) || "answer".equals(type) || "harness".equals(type))) throw new IllegalArgumentException("Invalid context");
         byte[] key = decode(secret);
         if (key.length != 32) throw new IllegalArgumentException("Invalid key");
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");

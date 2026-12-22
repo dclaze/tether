@@ -14,12 +14,12 @@ function close(reason) {
 }
 
 function checkSignal(signal, type, session) {
-  if (!signal || signal.version !== 1 || signal.type !== type || typeof signal.session !== 'string' || !signal.session || signal.session.length > 160 || signal.session !== session || !Number.isSafeInteger(signal.expires) || signal.expires <= Date.now() || signal.expires > Date.now() + 125_000 || typeof signal.sdp !== 'string' || signal.sdp.length > MAX_SIGNAL || !signal.sdp.startsWith('v=0')) throw new Error('Invalid, expired, or mismatched signal');
+  if (!signal || signal.version !== 1 || signal.type !== type || typeof signal.session !== 'string' || !signal.session || signal.session.length > 160 || signal.session !== session || !Number.isSafeInteger(signal.expires) || signal.expires <= Date.now() || signal.expires > Date.now() + 605_000 || typeof signal.sdp !== 'string' || signal.sdp.length > MAX_SIGNAL || !signal.sdp.startsWith('v=0')) throw new Error('Invalid, expired, or mismatched signal');
 }
 
 function armExpiry(expires) {
   clearTimeout(expiryTimer);
-  expiryTimer = setTimeout(() => close('Session expired'), Math.min(120_000, Math.max(0, expires - Date.now())));
+  expiryTimer = setTimeout(() => close('Session expired'), Math.min(600_000, Math.max(0, expires - Date.now())));
 }
 
 async function gather(peer) {

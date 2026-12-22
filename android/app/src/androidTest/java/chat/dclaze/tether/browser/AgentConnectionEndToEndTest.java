@@ -59,6 +59,74 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
         return invitation;
     }
 
+    public void testBackClosesWithReceipt() throws Exception {
+        assertTrue("Fixture diagnostics enabled", BuildConfig.TEMPORARY_PAIRING_DIAGNOSTICS);
+        SSLSocketFactory previous = HttpsURLConnection.getDefaultSSLSocketFactory();
+        Context app = getInstrumentation().getTargetContext();
+        ClipboardManager clipboard = app.getSystemService(ClipboardManager.class);
+        try {
+            trustFixtureCertificate();
+            app.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
+                .putBoolean("joltPromptShown", true).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
+            MainActivity activity = getActivity();
+            getInstrumentation().runOnMainSync(clipboard::clearPrimaryClip);
+            click("+ Add agent");
+            awaitVisible("Invite assistant");
+            click("Copy invitation");
+            awaitVisible("Waiting for assistant");
+            JSONObject invite = copiedInvitation(clipboard);
+            String room = invite.getString("id"), inviteToken = invite.getString("inviteToken");
+            long remaining = invite.getLong("expiresAt") - System.currentTimeMillis();
+            assertTrue("New assistant invitation is approximately ten minutes", remaining > 590_000 && remaining <= 605_000);
+            Field agentField = MainActivity.class.getDeclaredField("agent"); agentField.setAccessible(true);
+            AgentRendezvous agent = (AgentRendezvous) agentField.get(activity);
+            Field hostField = AgentRendezvous.class.getDeclaredField("hostToken"); hostField.setAccessible(true);
+            String hostToken = (String) hostField.get(agent);
+            assertNotNull(hostToken);
+            getInstrumentation().getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME);
+            getInstrumentation().waitForIdleSync();
+            String peerToken = call("POST", "/v1/rooms/" + room + "/join", inviteToken, new JSONObject()).getString("peerToken");
+            JSONObject pending = call("GET", "/v1/rooms/" + room + "/state?after=0", peerToken, null);
+            assertFalse("No action approved before owner consent", pending.getBoolean("approved"));
+            assertEquals(0, pending.getJSONArray("messages").length());
+            java.util.concurrent.atomic.AtomicBoolean backgroundAlert = new java.util.concurrent.atomic.AtomicBoolean();
+            for (int attempt = 0; attempt < 100 && !backgroundAlert.get(); attempt++) {
+                getInstrumentation().runOnMainSync(() -> backgroundAlert.set(agent.pendingNeedsBackgroundAlert()));
+                if (!backgroundAlert.get()) SystemClock.sleep(100);
+            }
+            assertTrue("Phone detects the pending request in the background", backgroundAlert.get());
+            app.startActivity(new android.content.Intent(app, MainActivity.class)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP));
+            awaitVisible("Approve assistant?");
+            getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+            JSONObject receipt = null;
+            for (int attempt = 0; attempt < 50; attempt++) {
+                JSONObject state = call("GET", "/v1/rooms/" + room + "/state?after=0", peerToken, null);
+                if (state.has("closeReason")) { receipt = state; break; }
+                SystemClock.sleep(300);
+            }
+            assertNotNull("Joined peer receives a closure receipt", receipt);
+            assertEquals("cancelled", receipt.getString("closeReason"));
+            assertFalse(receipt.getBoolean("approved"));
+            assertEquals(0, receipt.getJSONArray("messages").length());
+            assertForbidden("GET", "/v1/rooms/" + room + "/state?after=0", hostToken);
+            assertForbidden("POST", "/v1/rooms/" + room + "/join", inviteToken);
+        } finally { HttpsURLConnection.setDefaultSSLSocketFactory(previous); }
+    }
+
+    private void assertForbidden(String method, String path, String token) throws Exception {
+        HttpURLConnection connection = (HttpURLConnection) new URL(ORIGIN + path).openConnection();
+        try {
+            connection.setRequestMethod(method); connection.setConnectTimeout(5000); connection.setReadTimeout(5000);
+            connection.setRequestProperty("Authorization", "Bearer " + token);
+            if ("POST".equals(method)) {
+                connection.setRequestProperty("Content-Type", "application/json"); connection.setDoOutput(true);
+                try (java.io.OutputStream output = connection.getOutputStream()) { output.write("{}".getBytes("UTF-8")); }
+            }
+            assertEquals("Closed invitation capability rejected", 403, connection.getResponseCode());
+        } finally { connection.disconnect(); }
+    }
+
     private void verifyCopiedInvitationAfterLeaving(boolean destroy) throws Exception {
         assertEquals(ORIGIN, BuildConfig.AGENT_SIGNALING_ORIGIN);
         SSLSocketFactory previous = HttpsURLConnection.getDefaultSSLSocketFactory();
@@ -84,6 +152,8 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             assertTrue("Invitation was copied", clipboard.hasPrimaryClip());
             assertTrue("Clipboard marked sensitive", clipboard.getPrimaryClipDescription().getExtras().getBoolean(ClipDescription.EXTRA_IS_SENSITIVE));
             JSONObject pasted = copiedInvitation(clipboard);
+            long remaining = pasted.getLong("expiresAt") - System.currentTimeMillis();
+            assertTrue("New assistant invitation is approximately ten minutes", remaining > 590_000 && remaining <= 605_000);
             awaitVisible("Waiting for assistant");
             awaitVisible("Invitation copied. Paste in a trusted chat and approve the request in Tether. Anyone who sees the invitation may try to connect. You still approve.");
             awaitVisible("Cancel invitation");
@@ -128,19 +198,28 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
                 awaitVisible("Review connection");
                 capture("approval-pending");
                 assertFalse(call("GET", "/v1/rooms/" + room + "/state?after=0", peerToken, null).getBoolean("approved"));
+                instrumentation.waitForIdleSync();
+                SystemClock.sleep(500);
                 click("Review connection");
                 awaitVisible("Approve assistant?");
             }
+            // Accessibility exposes a newly opened dialog before its entrance animation
+            // accepts pointer input. Settle the window before the single consent tap.
+            instrumentation.waitForIdleSync();
+            SystemClock.sleep(500);
             click("Ask each time");
             boolean offered = false;
+            boolean brokerApproved = false;
             for (int attempt = 0; attempt < 45; attempt++) {
                 JSONObject state = call("GET", "/v1/rooms/" + room + "/state?after=0", peerToken, null);
+                brokerApproved |= state.getBoolean("approved");
                 if (state.getJSONArray("messages").length() > 0) {
                     assertTrue("Offer requires broker approval", state.getBoolean("approved"));
                     offered = true; break;
                 }
                 SystemClock.sleep(500);
             }
+            assertTrue("Owner approval reaches broker", brokerApproved);
             assertTrue("Visible owner approval enables the signaling offer", offered);
             awaitVisible("Connecting assistant…");
             if (!destroy) capture("connecting");

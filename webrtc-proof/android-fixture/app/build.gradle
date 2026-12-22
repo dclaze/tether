@@ -27,7 +27,7 @@ dependencies { implementation 'androidx.webkit:webkit:1.12.1' }
 
 tasks.register('copyAgentSources', Copy) {
     from('../../../android/app/src/main/java') {
-        include 'chat/dclaze/tether/browser/AgentPeer.java', 'chat/dclaze/tether/browser/AgentRendezvous.java', 'chat/dclaze/tether/browser/AgentSignalCrypto.java', 'chat/dclaze/tether/browser/AgentPairingStore.java', 'chat/dclaze/tether/browser/HarnessProfile.java'
+        include 'chat/dclaze/tether/browser/BrokerDeadline.java', 'chat/dclaze/tether/browser/AgentPeer.java', 'chat/dclaze/tether/browser/AgentRendezvous.java', 'chat/dclaze/tether/browser/AgentSignalCrypto.java', 'chat/dclaze/tether/browser/AgentPairingStore.java', 'chat/dclaze/tether/browser/HarnessProfile.java'
     }
     into layout.buildDirectory.dir('generated/agent-fixture')
 }
