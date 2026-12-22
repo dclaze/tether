@@ -80,6 +80,14 @@ final class HarnessConnectionView extends LinearLayout {
         addView(statusText, new LayoutParams(-1, -2));
         returnToSession = text(context, 13, true);
         returnToSession.setText("Open assistant conversation");
+        returnToSession.setMinHeight(Math.round(48*density));
+        returnToSession.setGravity(Gravity.CENTER);
+        returnToSession.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName(android.widget.Button.class.getName());
+            }
+        });
         returnToSession.setPadding(Math.round(8*density), Math.round(10*density), Math.round(8*density), Math.round(10*density));
         returnToSession.setOnClickListener(v -> {
             String url = this.profile == null ? null : this.profile.sessionUrl;

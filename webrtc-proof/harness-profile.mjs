@@ -5,7 +5,7 @@ const maxAvatarBytes = 6144;
 export const harnessDisplayName = value => typeof value === 'string' && /^[\p{L}\p{N} ._'-]{1,40}$/u.test(value.trim()) ? value.trim() : null;
 // Only explicit conversation identifiers are accepted; no query, fragment,
 // credentials, arbitrary domains or local file paths can be sent to a phone.
-export const harnessSessionUrl = value => typeof value === 'string' && /^(?:codex:\/\/threads\/|https:\/\/chatgpt\.com\/c\/)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value) ? value : null;
+export const harnessSessionUrl = value => typeof value === 'string' && /^(?:codex:\/\/threads\/|https:\/\/chatgpt\.com\/c\/)[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(value) ? value : null;
 
 function pngAvatar(bytes) {
   return bytes.length >= 24 && bytes.length <= maxAvatarBytes &&

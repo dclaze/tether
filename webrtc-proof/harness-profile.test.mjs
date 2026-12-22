@@ -10,7 +10,7 @@ test('session return links are explicit, bounded and scoped to conversation iden
   const url = `codex://threads/${id}`;
   assert.equal(harnessSessionUrl(url), url);
   assert.equal(harnessSessionUrl(`https://chatgpt.com/c/${id}`), `https://chatgpt.com/c/${id}`);
-  for (const unsafe of [`${url}?token=secret`, `${url}#secret`, `https://chatgpt.com.evil.test/c/${id}`, `https://evil.test/c/${id}`, `intent://threads/${id}`, 'file:///tmp/secret']) {
+  for (const unsafe of [`CODEX://threads/${id}`, `https://CHATGPT.com/c/${id}`, `${url}?token=secret`, `${url}#secret`, `https://chatgpt.com.evil.test/c/${id}`, `https://evil.test/c/${id}`, `intent://threads/${id}`, 'file:///tmp/secret']) {
     assert.equal(harnessSessionUrl(unsafe), null);
     assert.throws(() => harnessEnvironment({ sessionUrl: unsafe }), /Invalid harness profile/);
   }

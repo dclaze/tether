@@ -19,7 +19,7 @@ final class HarnessProfile {
 
     static String sessionUrl(String value) {
         if (value == null) return null;
-        return value.matches("(?i)(?:codex://threads/|https://chatgpt\\.com/c/)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}") ? value : null;
+        return value.matches("(?:codex://threads/|https://chatgpt\\.com/c/)[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}") ? value : null;
     }
 
     static HarnessProfile read(JSONObject sealed, String key, String room, long deadline) {
