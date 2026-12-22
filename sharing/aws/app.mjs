@@ -4,6 +4,7 @@ import { aws_apigatewayv2 as apigateway, aws_dynamodb as dynamodb,
   aws_logs as logs, aws_secretsmanager as secrets } from 'aws-cdk-lib';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { buildSync } from 'esbuild';
 import { buildViewerShell } from './viewer-shell.mjs';
 
@@ -113,7 +114,7 @@ export function buildStacks(app) {
   // one-response viewer shell without separate assets or account bootstrap.
   const code = buildSync({ entryPoints: [join(directory, 'lambda.mjs')], bundle: true, write: false,
     platform: 'node', format: 'cjs', target: 'node24', minify: true, external: ['@aws-sdk/client-dynamodb'],
-    define: { TETHER_VIEWER_SHELL: JSON.stringify(buildViewerShell()) } }).outputFiles[0].text;
+    define: { TETHER_VIEWER_SHELL_GZIP: JSON.stringify(gzipSync(Buffer.from(JSON.stringify(buildViewerShell()))).toString('base64')) } }).outputFiles[0].text;
   const service = new lambda.Function(stack, 'SignalService', {
     functionName: resourceName, role: iam.Role.fromRoleArn(stack, 'ImportedRuntimeRole', roleArn(stack, runtimeRoleName), { mutable: false }),
     runtime: lambda.Runtime.NODEJS_24_X, handler: 'index.handler', code: lambda.Code.fromInline(code), logGroup,

@@ -1,4 +1,5 @@
 import * as dynamo from '@aws-sdk/client-dynamodb';
+import { gunzipSync } from 'node:zlib';
 import worker from '../rendezvous.mjs';
 import { createDynamoD1 } from './dynamo-store.mjs';
 import { appLinkResponse } from './app-links.mjs';
@@ -39,4 +40,8 @@ export function createHandler(runtime, viewerShell = null) {
   };
 }
 
-export const handler = createHandler(env, typeof TETHER_VIEWER_SHELL === 'undefined' ? null : TETHER_VIEWER_SHELL);
+export function decodeViewerShell(encoded) {
+  return JSON.parse(gunzipSync(Buffer.from(encoded, 'base64')).toString('utf8'));
+}
+
+export const handler = createHandler(env, typeof TETHER_VIEWER_SHELL_GZIP === 'undefined' ? null : decodeViewerShell(TETHER_VIEWER_SHELL_GZIP));

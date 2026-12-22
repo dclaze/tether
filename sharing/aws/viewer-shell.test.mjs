@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
 import { chromium } from 'playwright-core';
 import { buildViewerShell } from './viewer-shell.mjs';
-import { createHandler } from './lambda.mjs';
+import { createHandler, decodeViewerShell } from './lambda.mjs';
 
 const origin = 'https://8jnduecwz1.execute-api.us-east-1.amazonaws.com';
 const shell = buildViewerShell();
@@ -14,6 +15,11 @@ const handler = createHandler(noDatabase, shell);
 const event = (method, rawPath = '/viewer', rawQueryString = '') => ({
   version: '2.0', rawPath, rawQueryString,
   requestContext: { http: { sourceIp: '203.0.113.1', method }, domainName: 'local.test' }
+});
+
+test('compressed inline viewer exactly preserves its page and policy', () => {
+  const encoded = gzipSync(Buffer.from(JSON.stringify(shell))).toString('base64');
+  assert.deepEqual(decodeViewerShell(encoded), shell);
 });
 
 test('generic viewer response is static, strict and independent of room admission', async () => {
