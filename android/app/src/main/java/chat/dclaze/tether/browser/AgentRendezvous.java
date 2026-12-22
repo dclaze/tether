@@ -58,6 +58,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     private Listener listener;
     private Activity attachedActivity;
     private String currentState = "stopped";
+    private String pendingCloseReason;
     private HarnessProfile harnessProfile;
     private String pendingAttentionMessage;
     private final AgentPeer peer;
@@ -523,6 +524,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     public void stopByOwner() {
         requireMain();
         if (!viewerMode) AgentSelfUpdate.cancelOnRevocation(context);
+        if (!viewerMode && !approved) pendingCloseReason = "cancelled";
         stop();
     }
 
@@ -544,7 +546,9 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         attemptedRoom = null;
         nextPairPollAt = 0;
         if (revoked != null && !pairingStore.markRevocationPending(revoked)) pairingStore.failClosedRevocation(revoked);
-        resetTransport();
+        String reason = !viewerMode && !approved ? ("invite-expired".equals(terminalState) ? "expired" : pendingCloseReason) : null;
+        pendingCloseReason = null;
+        resetTransport(reason);
         background.release(this);
         if (hasPendingRevocation()) {
             publishState("pairing-revoking");
@@ -565,7 +569,9 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         publishState(pairing == null ? "stopped" : "pairing-paused");
     }
 
-    private void resetTransport() {
+    private void resetTransport() { resetTransport(null); }
+
+    private void resetTransport(String closeReason) {
         ++generation;
         if (!viewerMode) pendingInvitationStore.clear();
         String origin = base, id = room, token = hostToken;
@@ -575,7 +581,10 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         waitingForPeer = pendingPeer = approved = networkApproved = recoveringCopiedInvitation = false;
         pendingAttentionMessage = null;
         peer.stop();
-        if (origin != null && id != null && token != null) deleteRoom(origin, id, token);
+        if (origin != null && id != null && token != null) {
+            if (closeReason != null) closeRoom(origin, id, token, closeReason);
+            else deleteRoom(origin, id, token);
+        }
     }
 
     private boolean unapprovedInviteExpired() {
@@ -768,6 +777,9 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     @Override public boolean onCanvasAction(String type, String message) { return listener != null && listener.onCanvasAction(type, message); }
     @Override public void onAgentContent(String activity) { if (listener != null) listener.onAgentContent(activity); }
     @Override public JSONObject onCanvasState() { return listener == null ? new JSONObject() : listener.onCanvasState(); }
+    @Override public void onConnectionRejected(String reason) {
+        if (!viewerMode && !approved && ("denied".equals(reason) || "cancelled".equals(reason))) pendingCloseReason = reason;
+    }
     @Override public void onState(String state) {
         if ("stopped".equals(state)) {
             if (pendingPeer || approved) transportFailed();
@@ -834,7 +846,17 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     }
 
     private void fail(long current) {
-        main.post(() -> { if (generation == current) { if (pairApprovalPending) { stop(); } else { if (!unapprovedInviteExpired()) publishState("failed"); transportFailed(); } } });
+        main.post(() -> { if (generation == current) { if (!viewerMode && !approved && !unapprovedInviteExpired()) pendingCloseReason = "error"; if (pairApprovalPending) { stop(); } else { if (!unapprovedInviteExpired()) publishState("failed"); transportFailed(); } } });
+    }
+
+    private void closeRoom(String origin, String id, String token, String reason) {
+        network.execute(() -> {
+            try { pacedRequest(origin, "POST", "/v1/rooms/" + id + "/close", token, new JSONObject().put("reason", reason)); }
+            catch (Exception ignored) {
+                // Older brokers lack close receipts; preserve immediate denial.
+                try { pacedRequest(origin, "DELETE", "/v1/rooms/" + id, token, null); } catch (Exception ignoredAgain) { }
+            }
+        });
     }
 
     private void deleteRoom(String origin, String id, String token) {

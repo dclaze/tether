@@ -7,6 +7,7 @@ const slots = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const enrollmentPattern = /^(0|[1-9]|1[0-5])-[A-Za-z0-9_-]{1,48}$/;
 const diagnosticEvents = new Set(['ready', 'copied', 'foreground', 'background', 'pending', 'connecting', 'failed', 'stopped']);
+const closeReasons = new Set(['denied', 'cancelled', 'expired', 'error', 'ended']);
 const decode = value => Uint8Array.from(atob(value.replaceAll('-', '+').replaceAll('_', '/') + '='.repeat((4 - value.length % 4) % 4)), character => character.charCodeAt(0));
 
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
@@ -93,6 +94,7 @@ export function createRendezvous({ db, rateKey, clock = Date.now, maxRooms = 64 
         if (!room || room.expires_at <= clock()) fail(404, 'Room ended');
         const roomState = JSON.parse(room.state);
         if (roomState.peer !== token) fail(403, 'Peer only');
+        if (roomState.closed) fail(404, 'Room ended');
         if (roomState.pairEnrolled) fail(409, 'Room already enrolled');
         roomState.pairEnrolled = true;
         const update = await db.prepare('UPDATE rendezvous_rooms SET state = ?, version = version + 1 WHERE id = ? AND version = ?')
@@ -142,7 +144,9 @@ export function createRendezvous({ db, rateKey, clock = Date.now, maxRooms = 64 
             typeof body.iv !== 'string' || !/^[A-Za-z0-9_-]{16}$/.test(body.iv) ||
             typeof body.ciphertext !== 'string' || !/^[A-Za-z0-9_-]{22,2048}$/.test(body.ciphertext)) fail(400, 'Invalid offer');
         const room = await db.prepare('SELECT version, expires_at, state FROM rendezvous_rooms WHERE id = ?').bind(body.id).first();
-        if (!room || room.expires_at !== body.expiresAt || !JSON.parse(room.state).peer) fail(400, 'Invalid room');
+        if (!room || room.expires_at !== body.expiresAt) fail(400, 'Invalid room');
+        const offerRoom = JSON.parse(room.state);
+        if (!offerRoom.peer || offerRoom.closed) fail(400, 'Invalid room');
         state.offer = body;
         result = { offered: true };
       } else if (request.method === 'DELETE' && !action) {
@@ -184,7 +188,7 @@ export function createRendezvous({ db, rateKey, clock = Date.now, maxRooms = 64 
         if (result.meta.changes !== 1) fail(503, 'Capacity reached');
         return reply({ id, hostToken, inviteToken, expiresAt }, 201);
       }
-      const route = /^\/v1\/rooms\/([A-Za-z0-9_-]{22})(?:\/(join|approve|messages|state|diagnostics))?$/.exec(url.pathname);
+      const route = /^\/v1\/rooms\/([A-Za-z0-9_-]{22})(?:\/(join|approve|messages|state|diagnostics|close))?$/.exec(url.pathname);
       if (!route) fail(404, 'Endpoint not found');
       const auth = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.get('authorization') || '');
       if (!auth) fail(401, 'Capability required');
@@ -209,7 +213,25 @@ export function createRendezvous({ db, rateKey, clock = Date.now, maxRooms = 64 
         let result;
         let status = 200;
         let remove = false;
-        if (request.method === 'POST' && action === 'join') {
+        let closeExpiry = null;
+        if (state.closed) {
+          if (role !== 'peer' || request.method !== 'GET' || action !== 'state') fail(403, 'Room ended');
+          result = { joined: true, approved: false, expiresAt: state.deadline, messages: [], closeReason: state.closed };
+        } else if (request.method === 'POST' && action === 'close') {
+          if (role !== 'host') fail(403, 'Host only');
+          if (!onlyKeys(body, ['reason']) || !closeReasons.has(body.reason)) fail(400, 'Invalid close reason');
+          if (state.approved) fail(409, 'Already approved');
+          if (!state.peer) remove = true;
+          else {
+            // Keep only the joined peer's digest, original deadline and fixed
+            // code for two minutes. The room cannot be approved or controlled.
+            for (const key of Object.keys(state)) if (!['peer', 'limits'].includes(key)) delete state[key];
+            state.closed = body.reason;
+            state.deadline = row.expires_at;
+            closeExpiry = clock() + 120000;
+          }
+          result = { ended: true };
+        } else if (request.method === 'POST' && action === 'join') {
           if (role !== 'invite' || (!onlyKeys(body, []) && !onlyKeys(body, ['harness']))) fail(403, 'Invalid invitation');
           if (body.harness !== undefined) {
             const profile = body.harness;
@@ -264,6 +286,9 @@ export function createRendezvous({ db, rateKey, clock = Date.now, maxRooms = 64 
         } else fail(404, 'Endpoint not found');
         const update = remove
           ? db.prepare('DELETE FROM rendezvous_rooms WHERE id = ? AND version = ?').bind(route[1], row.version)
+          : closeExpiry !== null
+          ? db.prepare('UPDATE rendezvous_rooms SET state = ?, expires_at = ?, version = version + 1 WHERE id = ? AND version = ?')
+            .bind(JSON.stringify(state), closeExpiry, route[1], row.version)
           : db.prepare('UPDATE rendezvous_rooms SET state = ?, version = version + 1 WHERE id = ? AND version = ?')
             .bind(JSON.stringify(state), route[1], row.version);
         if ((await update.run()).meta.changes === 1) return reply(result, status);

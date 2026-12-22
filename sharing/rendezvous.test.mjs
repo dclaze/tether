@@ -11,6 +11,53 @@ import { sealPairOffer, openPairOffer, makePairEnrollmentProof, derivePairEnroll
 const enrollmentId = '0-test-machine';
 const enrollmentKey = createSignalKey();
 
+test('peer alone can read a bounded sanitized close receipt after the original deadline', async t => {
+  const f = fixture();
+  t.after(() => f.db.close());
+  const room = (await f.send('/v1/rooms', 'POST', null, {})).body;
+  const path = `/v1/rooms/${room.id}`;
+  const peer = (await f.send(path + '/join', 'POST', room.inviteToken, {})).body.peerToken;
+  assert.equal((await f.send(path + '/close', 'POST', peer, {reason:'denied'})).status, 403);
+  assert.equal((await f.send(path + '/close', 'POST', room.hostToken, {reason:'private'})).status, 400);
+  assert.equal((await f.send(path + '/close', 'POST', room.hostToken, {reason:'denied', extra:'private'})).status, 400);
+  f.advance(119000);
+  assert.equal((await f.send(path + '/close', 'POST', room.hostToken, {reason:'denied'})).status, 200);
+  assert.equal((await f.send(path + '/state', 'GET', room.hostToken)).status, 403);
+  assert.equal((await f.send(path + '/approve', 'POST', peer, {})).status, 403);
+  const receipt = await f.send(path + '/state', 'GET', peer);
+  assert.deepEqual(receipt.body, {joined:true, approved:false, expiresAt:room.expiresAt, messages:[], closeReason:'denied'});
+  const proof = await makePairEnrollmentProof(enrollmentKey, enrollmentId, room.id, peer);
+  assert.equal((await f.send('/v1/pairs', 'POST', peer, {roomId:room.id, enrollmentId, proof})).status, 404);
+  const record = JSON.parse(f.db.prepare('SELECT state FROM rendezvous_rooms WHERE id = ?').get(room.id).state);
+  assert.deepEqual(Object.keys(record).sort(), ['closed','deadline','limits','peer']);
+  assert.equal(record.closed, 'denied');
+  f.advance(2000);
+  assert.equal((await f.send(path + '/state', 'GET', peer)).body.closeReason, 'denied');
+  f.advance(120001);
+  assert.equal((await f.send(path + '/state', 'GET', peer)).status, 404);
+});
+
+test('close without a joined peer deletes the room instead of retaining a receipt', async t => {
+  const f = fixture();
+  t.after(() => f.db.close());
+  const room = (await f.send('/v1/rooms', 'POST', null, {})).body;
+  const path = `/v1/rooms/${room.id}`;
+  assert.equal((await f.send(path + '/close', 'POST', room.hostToken, {reason:'cancelled'})).status, 200);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS count FROM rendezvous_rooms').get().count, 0);
+});
+
+test('an approved room cannot be relabeled as denied or cancelled', async t => {
+  const f = fixture();
+  t.after(() => f.db.close());
+  const room = (await f.send('/v1/rooms', 'POST', null, {})).body;
+  const path = `/v1/rooms/${room.id}`;
+  const peer = (await f.send(path + '/join', 'POST', room.inviteToken, {})).body.peerToken;
+  assert.equal((await f.send(path + '/approve', 'POST', room.hostToken, {})).status, 200);
+  assert.equal((await f.send(path + '/close', 'POST', room.hostToken, {reason:'denied'})).status, 409);
+  assert.equal((await f.send(path + '/state', 'GET', peer)).body.approved, true);
+  assert.equal((await f.send(path, 'DELETE', room.hostToken)).status, 200);
+});
+
 test('temporary room diagnostics are host-only, allowlisted, bounded, and visible only to the joined peer', async t => {
   const f = fixture();
   t.after(() => f.db.close());
@@ -206,6 +253,11 @@ test('persistent owner approval survives room expiry and handler restart, binds 
   await assert.rejects(openPairOffer(pairKey, pairId, { ...offer, expiresAt: offer.expiresAt + 1 }));
   assert.equal((await f.send(path + '/offer', 'POST', phoneToken, offer)).status, 403);
   assert.equal((await f.send(path + '/offer', 'POST', machineToken, offer)).status, 200);
+  const closedRoom = (await f.send('/v1/rooms', 'POST', null, {}, '203.0.113.7')).body;
+  await f.send(`/v1/rooms/${closedRoom.id}/join`, 'POST', closedRoom.inviteToken, {}, '203.0.113.7');
+  const closedOffer = await sealPairOffer(pairKey, pairId, { ...payload, id:closedRoom.id, expiresAt:closedRoom.expiresAt, hostToken:closedRoom.hostToken });
+  await f.send(`/v1/rooms/${closedRoom.id}/close`, 'POST', closedRoom.hostToken, {reason:'cancelled'}, '203.0.113.7');
+  assert.equal((await f.send(path + '/offer', 'POST', machineToken, closedOffer, '203.0.113.7')).status, 400);
   assert.deepEqual((await f.send(path + '/state', 'GET', phoneToken)).body, { approved: true, offer });
   const stored = f.db.prepare('SELECT * FROM rendezvous_pairs').get();
   for (const secret of [pairKey, next.hostToken, payload.key]) assert.ok(!stored.state.includes(secret));

@@ -55,6 +55,7 @@ public final class AgentPeer {
         default void onOffer(String privateOfferJson) { }
         default void onViewerMessage(String packet) { }
         default HarnessProfile harnessProfile() { return null; }
+        default void onConnectionRejected(String reason) { }
     }
 
     private static final String ORIGIN = "https://tether-peer.invalid";
@@ -256,8 +257,8 @@ public final class AgentPeer {
         }
         dialog = consent.setTitle("Approve assistant?")
             .setView(scroll)
-            .setNegativeButton("Deny", (ignored, which) -> stop())
-            .setOnCancelListener(ignored -> stop()).create();
+            .setNegativeButton("Deny", (ignored, which) -> { listener.onConnectionRejected("denied"); stop(); })
+            .setOnCancelListener(ignored -> { listener.onConnectionRejected("cancelled"); stop(); }).create();
         dialog.show();
     }
 

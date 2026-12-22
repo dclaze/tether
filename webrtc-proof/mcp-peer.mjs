@@ -330,6 +330,7 @@ export class AgentPeerBridge {
     this.lastFailureReason = timedOut ? 'invitation-timeout' : 'helper-failed';
     this.lastFailureHttpStatus = null;
     if (failure?.reason === 'invitation-expired') this.lastFailureReason = 'invitation-expired';
+    if (['phone-denied', 'phone-cancelled', 'phone-expired', 'phone-error', 'phone-ended'].includes(failure?.reason)) this.lastFailureReason = failure.reason;
     if (failure?.reason === 'signaling-http' && Number.isInteger(failure.httpStatus)
       && failure.httpStatus >= 400 && failure.httpStatus <= 599) {
       this.lastFailureReason = 'signaling-http';
