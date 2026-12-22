@@ -465,18 +465,26 @@ async function persistent() {
   await device('shell', 'appops', 'set', app, 'SYSTEM_ALERT_WINDOW', 'allow');
   await device('shell', 'pm', 'grant', app, 'android.permission.POST_NOTIFICATIONS');
   pairFile = join(directory, 'pair.json');
+  stage = 'persistent machine creates private approval link';
   const created = await call('connect_persistent', { pairFile, harness: { name: harnessName, avatarPng } });
+  stage = 'persistent private credential verification';
   pair = await readPair(pairFile);
   assert.equal(pair.origin, origin);
+  stage = 'persistent link opens owner review';
   await openPrivateLink(created.link);
   await visible('Approve assistant?');
+  stage = 'persistent background Jolt permission';
   await consentTap('Set up background Jolt');
   await tap('Allow restore');
   await visible('Approve assistant?');
+  stage = 'persistent owner opt-in';
   await consentTap('Keep this pairing until I revoke it');
   await evidence('11-persistent-consent');
+  stage = 'persistent preapproval consent boundary';
   assert.notEqual(await state(), 'connected', 'Persistent connection opened before consent');
+  stage = 'persistent owner grants session';
   await consentTap('Grant session');
+  stage = 'persistent connection after grant';
   await waitFor('persistent connection', async () => await state() === 'connected', 90000);
   await evidence('12-persistent-connected');
   stage = 'background access and restart';
@@ -605,7 +613,13 @@ catch (error) {
       const knownCodes = ['ready', 'copied', 'foreground', 'background', 'pending', 'connecting', 'failed', 'stopped'];
       const safeState = knownStates.includes(status.state) ? status.state : 'other';
       const codes = Array.isArray(status.pairingDiagnostics) ? status.pairingDiagnostics.filter(code => knownCodes.includes(code)) : [];
-      console.error(`Last machine state: ${safeState}; pairing events: ${codes.join(', ') || 'none'}`);
+      const knownStages = ['starting-helper', 'starting-browser', 'creating-room', 'opening-local-page', 'joining-room', 'enrolling-pair', 'storing-pair', 'awaiting-owner-approval', 'negotiating-webrtc'];
+      const knownReasons = ['invitation-timeout', 'helper-failed', 'invitation-expired', 'signaling-http'];
+      const stage = knownStages.includes(status.stage) ? status.stage : 'none';
+      const failureStage = knownStages.includes(status.lastFailureStage) ? status.lastFailureStage : 'none';
+      const reason = knownReasons.includes(status.lastFailureReason) ? status.lastFailureReason : 'none';
+      const http = Number.isInteger(status.lastFailureHttpStatus) && status.lastFailureHttpStatus >= 400 && status.lastFailureHttpStatus <= 599 ? status.lastFailureHttpStatus : 'none';
+      console.error(`Last machine state: ${safeState}; stage: ${stage}; failure stage: ${failureStage}; reason: ${reason}; HTTP: ${http}; pairing events: ${codes.join(', ') || 'none'}`);
     } catch { console.error('Last machine state unavailable'); }
   }
   process.exitCode = 1;
