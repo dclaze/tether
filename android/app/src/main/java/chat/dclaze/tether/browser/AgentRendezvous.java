@@ -331,7 +331,14 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         network.execute(() -> {
             try {
                 JSONObject body = viewerMode ? new JSONObject() : new JSONObject().put("lifetimeSeconds", 600);
-                JSONObject created = pacedRequest(origin, "POST", "/v1/rooms", null, body);
+                JSONObject created;
+                try { created = pacedRequest(origin, "POST", "/v1/rooms", null, body); }
+                catch (HttpStatus failure) {
+                    // An older broker rejects the option before creating a room.
+                    // Never retry an ambiguous error or a successful creation.
+                    if (viewerMode || failure.code != 400) throw failure;
+                    created = pacedRequest(origin, "POST", "/v1/rooms", null, new JSONObject());
+                }
                 String id = created.getString("id"), token = created.getString("hostToken"), invitation = created.getString("inviteToken");
                 long deadline = created.getLong("expiresAt");
                 if (!id.matches("[A-Za-z0-9_-]{22}") || !token.matches("[A-Za-z0-9_-]{43}") || !invitation.matches("[A-Za-z0-9_-]{43}") || deadline <= System.currentTimeMillis() || deadline > System.currentTimeMillis() + 605000) throw new IllegalArgumentException("Invalid room");

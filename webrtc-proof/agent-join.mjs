@@ -128,7 +128,14 @@ function configuredOrigin() {
 
 async function createRoom(origin) {
   stage('creating-room');
-  const created = await request({ origin }, 'POST', '', null, { lifetimeSeconds: 600 });
+  let created;
+  try { created = await request({ origin }, 'POST', '', null, { lifetimeSeconds: 600 }); }
+  catch (error) {
+    // Older brokers reject this option before creating a room. Only a clear
+    // validation response can be retried without risking duplicate rooms.
+    if (error.status !== 400) throw error;
+    created = await request({ origin }, 'POST', '', null, {});
+  }
   if (!/^[A-Za-z0-9_-]{43}$/.test(created.hostToken)) throw new Error('Invalid room');
   const key = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
   const invitation = parseInvite(JSON.stringify({ origin, id: created.id, inviteToken: created.inviteToken, key, expiresAt: created.expiresAt }));
