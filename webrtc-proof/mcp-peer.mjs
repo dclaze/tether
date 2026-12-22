@@ -1,10 +1,12 @@
 import { spawn } from 'node:child_process';
+import { constants, openSync, closeSync, fstatSync, readSync } from 'node:fs';
 import { readFile, unlink } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { readEnrollmentSeed } from './enrollment-key.mjs';
 import { harnessEnvironment } from './harness-profile.mjs';
+import { parseInvite } from './agent-invitation.mjs';
 import { markRevocationPending, pairFileStatus, readPair, revokeStoredPair, verifyPairDirectory } from './pair-store.mjs';
 
 const joinScript = fileURLToPath(new URL('./agent-join.mjs', import.meta.url));
@@ -12,6 +14,28 @@ const safeStages = new Set(['starting-helper', 'starting-browser', 'creating-roo
   'joining-room', 'enrolling-pair', 'storing-pair', 'awaiting-owner-approval', 'negotiating-webrtc']);
 const diagnosticEvents = new Set(['ready', 'copied', 'foreground', 'background', 'pending', 'connecting', 'failed', 'stopped']);
 const maximumDiagnosticRetention = 10 * 60 * 1000;
+
+// Snapshot private invitations before returning to the caller: the file may be
+// unlinked as soon as tether_connect returns. Never put its contents in argv,
+// the environment, status, or logs.
+function snapshotInvitation(path) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || (info.mode & 0o077) || info.size > 4096 || (process.getuid && info.uid !== process.getuid())) throw new Error('Private invite file required');
+    const data = Buffer.alloc(4097);
+    let size = 0;
+    for (;;) {
+      const n = readSync(fd, data, size, data.length - size, null);
+      if (!n) break;
+      size += n;
+      if (size > 4096) throw new Error('Invalid invitation');
+    }
+    const raw = data.subarray(0, size);
+    parseInvite(raw.toString('utf8'));
+    return raw;
+  } finally { closeSync(fd); }
+}
 
 export class AgentPeerBridge {
   constructor({ start = spawn, responseTimeout = 60000, recoveryBase = 1000, revocationBase = 15000,
@@ -124,8 +148,9 @@ export class AgentPeerBridge {
   connect({ inviteFile, stun, harness } = {}) {
     this.ensureAvailable();
     if (stun && !/^stun:[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/.test(stun)) throw new Error('Invalid STUN server');
-    const args = [joinScript, ...(inviteFile ? ['--invite-file', inviteFile] : ['--clipboard']), ...(stun ? [`--stun=${stun}`] : [])];
-    this.launch(args, false, false, harness);
+    const invitation = inviteFile ? snapshotInvitation(inviteFile) : null;
+    const args = [joinScript, ...(invitation ? ['--invite-fd'] : ['--clipboard']), ...(stun ? [`--stun=${stun}`] : [])];
+    this.launch(args, false, false, harness, invitation);
     return this.status();
   }
 
@@ -202,10 +227,10 @@ export class AgentPeerBridge {
     });
   }
 
-  launch(args, persistent = false, preserveEvents = false, harness) {
+  launch(args, persistent = false, preserveEvents = false, harness, invitation = null) {
     const env = harnessEnvironment(harness);
     this.persistent = persistent;
-    const child = this.start(process.execPath, args, { stdio: ['pipe', 'pipe', 'ignore'], env });
+    const child = this.start(process.execPath, args, { stdio: invitation ? ['pipe', 'pipe', 'ignore', 'pipe'] : ['pipe', 'pipe', 'ignore'], env });
     this.child = child;
     this.state = 'joining';
     this.path = null;
@@ -225,6 +250,10 @@ export class AgentPeerBridge {
     child.on('error', () => this.fail(child));
     child.on('close', () => { this.closedChildren.add(child); lines.close(); void this.processing.finally(() => this.fail(child)); });
     child.stdin.on('error', () => this.fail(child));
+    if (invitation) {
+      child.stdio[3].on('error', () => this.fail(child));
+      child.stdio[3].end(invitation);
+    }
   }
 
   async receive(line, child) {

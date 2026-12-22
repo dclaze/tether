@@ -5,7 +5,7 @@ import { request } from 'node:https';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, unlink, writeFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -119,6 +119,8 @@ test(`${durable ? 'Durable daemon' : 'stdio MCP'} controls a WebRTC peer through
     call = (name, args = {}) => client.callTool({ name, arguments: args });
   }
   assert.equal((await call('tether_connect', { inviteFile: invitation, stun: '' })).structuredContent.state, 'joining');
+  // Caller may immediately remove its private file after the SDK returns.
+  await unlink(invitation);
   await waitFor(async () => (await call('tether_status')).structuredContent.state === 'awaiting-owner-approval');
   await api(`/v1/rooms/${room.id}/approve`, 'POST', room.hostToken, {});
   await api(`/v1/rooms/${room.id}/messages`, 'POST', room.hostToken, await sealSignal(key, offer));
