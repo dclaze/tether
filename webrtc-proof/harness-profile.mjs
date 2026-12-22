@@ -3,6 +3,9 @@ import { open } from 'node:fs/promises';
 
 const maxAvatarBytes = 6144;
 export const harnessDisplayName = value => typeof value === 'string' && /^[\p{L}\p{N} ._'-]{1,40}$/u.test(value.trim()) ? value.trim() : null;
+// Only explicit conversation identifiers are accepted; no query, fragment,
+// credentials, arbitrary domains or local file paths can be sent to a phone.
+export const harnessSessionUrl = value => typeof value === 'string' && /^(?:codex:\/\/threads\/|https:\/\/chatgpt\.com\/c\/)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value) ? value : null;
 
 function pngAvatar(bytes) {
   return bytes.length >= 24 && bytes.length <= maxAvatarBytes &&
@@ -21,22 +24,25 @@ export function harnessAvatarPng(value) {
 // A caller-provided profile replaces the machine default for this helper only.
 export function harnessEnvironment(harness, env = process.env) {
   if (harness === undefined) return env;
-  if (!harness || typeof harness !== 'object' || Array.isArray(harness) || Object.keys(harness).some(key => !['name', 'avatarPng'].includes(key))) throw new Error('Invalid harness profile');
-  const name = harnessDisplayName(harness.name), avatar = harnessAvatarPng(harness.avatarPng);
-  if ((harness.name !== undefined && !name) || (harness.avatarPng !== undefined && !avatar) || (!name && !avatar)) throw new Error('Invalid harness profile');
+  if (!harness || typeof harness !== 'object' || Array.isArray(harness) || Object.keys(harness).some(key => !['name', 'avatarPng', 'sessionUrl'].includes(key))) throw new Error('Invalid harness profile');
+  const name = harnessDisplayName(harness.name), avatar = harnessAvatarPng(harness.avatarPng), sessionUrl = harnessSessionUrl(harness.sessionUrl);
+  if ((harness.name !== undefined && !name) || (harness.avatarPng !== undefined && !avatar) || (harness.sessionUrl !== undefined && !sessionUrl) || (!name && !avatar && !sessionUrl)) throw new Error('Invalid harness profile');
   const result = { ...env };
   delete result.TETHER_HARNESS_NAME;
   delete result.TETHER_HARNESS_AVATAR_FILE;
   delete result.TETHER_HARNESS_AVATAR_PNG;
+  delete result.TETHER_HARNESS_SESSION_URL;
   if (name) result.TETHER_HARNESS_NAME = name;
   if (avatar) result.TETHER_HARNESS_AVATAR_PNG = avatar;
+  if (sessionUrl) result.TETHER_HARNESS_SESSION_URL = sessionUrl;
   return result;
 }
 
 export async function readHarnessProfile(env = process.env) {
   // Only explicitly configured presentation metadata is sent. Never read host names,
-  // account identity, environment dumps, URLs, or arbitrary image references.
+  // account identity, environment dumps, or arbitrary image references.
   const name = harnessDisplayName(env.TETHER_HARNESS_NAME);
+  const sessionUrl = harnessSessionUrl(env.TETHER_HARNESS_SESSION_URL);
   let avatar = harnessAvatarPng(env.TETHER_HARNESS_AVATAR_PNG);
   if (!avatar && env.TETHER_HARNESS_AVATAR_FILE) {
     try {
@@ -51,7 +57,7 @@ export async function readHarnessProfile(env = process.env) {
       } finally { await file.close(); }
     } catch { /* An unavailable or invalid image uses the receiver's fallback. */ }
   }
-  return name || avatar ? { name: name || 'Agent', ...(avatar ? { avatar } : {}) } : null;
+  return name || avatar || sessionUrl ? { name: name || 'Agent', ...(avatar ? { avatar } : {}), ...(sessionUrl ? { sessionUrl } : {}) } : null;
 }
 
 export async function sealHarnessProfile(secret, session, expires, profile) {

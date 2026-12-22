@@ -3,7 +3,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { pathToFileURL } from 'node:url';
 import { AgentPeerBridge } from './mcp-peer.mjs';
-import { harnessDisplayName, harnessAvatarPng } from './harness-profile.mjs';
+import { harnessDisplayName, harnessAvatarPng, harnessSessionUrl } from './harness-profile.mjs';
 
 export function createServer(peer = new AgentPeerBridge()) {
   const server = new McpServer({ name: 'tether-agent', version: '0.1.0' });
@@ -19,10 +19,11 @@ export function createServer(peer = new AgentPeerBridge()) {
   const action = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
   const harness = z.object({
     name: z.string().max(160).refine(value => !!harnessDisplayName(value)).optional(),
-    avatarPng: z.string().max(8192).refine(value => !!harnessAvatarPng(value)).optional()
-  }).strict().refine(value => value.name !== undefined || value.avatarPng !== undefined).optional();
+    avatarPng: z.string().max(8192).refine(value => !!harnessAvatarPng(value)).optional(),
+    sessionUrl: z.string().max(100).refine(value => !!harnessSessionUrl(value)).optional()
+  }).strict().refine(value => value.name !== undefined || value.avatarPng !== undefined || value.sessionUrl !== undefined).optional();
   server.registerTool('tether_connect', {
-    description: 'Start joining a phone invitation from the local clipboard or an owner-private file. Both the entire copied Tether prompt with its invitation and a bare invitation JSON object are accepted. The phone owner must separately approve. Google STUN is used by default and can see the agent host public IP; set stun to an empty string to disable it. Optional harness name and PNG avatar are unverified display metadata.',
+    description: 'Start joining a phone invitation from the local clipboard or an owner-private file. Both the entire copied Tether prompt with its invitation and a bare invitation JSON object are accepted. The phone owner must separately approve. Google STUN is used by default and can see the agent host public IP; set stun to an empty string to disable it. Optional harness name, PNG avatar, and sessionUrl are unverified display metadata; provide sessionUrl only if the actual originating conversation URL is known.',
     inputSchema: { harness, inviteFile: z.string().min(1).max(4096).optional(), stun: z.string().max(255).default('stun:stun.l.google.com:19302') }, annotations: { ...read, readOnlyHint: false }
   }, safe(async input => reply(peer.connect(input))));
   server.registerTool('tether_connect_link', {

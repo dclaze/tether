@@ -3,7 +3,20 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, symlink, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { readHarnessProfile, harnessEnvironment } from './harness-profile.mjs';
+import { readHarnessProfile, harnessEnvironment, harnessSessionUrl } from './harness-profile.mjs';
+
+test('session return links are explicit, bounded and scoped to conversation identifiers', async () => {
+  const id = '01a294d0-dca4-71a1-8a8a-5c70447cd158';
+  const url = `codex://threads/${id}`;
+  assert.equal(harnessSessionUrl(url), url);
+  assert.equal(harnessSessionUrl(`https://chatgpt.com/c/${id}`), `https://chatgpt.com/c/${id}`);
+  for (const unsafe of [`${url}?token=secret`, `${url}#secret`, `https://chatgpt.com.evil.test/c/${id}`, `https://evil.test/c/${id}`, `intent://threads/${id}`, 'file:///tmp/secret']) {
+    assert.equal(harnessSessionUrl(unsafe), null);
+    assert.throws(() => harnessEnvironment({ sessionUrl: unsafe }), /Invalid harness profile/);
+  }
+  assert.deepEqual(await readHarnessProfile(harnessEnvironment({ sessionUrl: url }, {})), { name: 'Agent', sessionUrl: url });
+  assert.equal(harnessEnvironment({ name: 'Different session' }, { TETHER_HARNESS_SESSION_URL: url }).TETHER_HARNESS_SESSION_URL, undefined);
+});
 
 test('harness reads only configured bounded local PNG and safe label', async t => {
   const root = await mkdtemp(join(tmpdir(), 'tether-profile-test-'));
