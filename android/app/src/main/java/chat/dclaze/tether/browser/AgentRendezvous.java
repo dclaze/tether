@@ -330,10 +330,11 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         publishState("creating-room");
         network.execute(() -> {
             try {
-                JSONObject created = pacedRequest(origin, "POST", "/v1/rooms", null, new JSONObject());
+                JSONObject body = viewerMode ? new JSONObject() : new JSONObject().put("lifetimeSeconds", 600);
+                JSONObject created = pacedRequest(origin, "POST", "/v1/rooms", null, body);
                 String id = created.getString("id"), token = created.getString("hostToken"), invitation = created.getString("inviteToken");
                 long deadline = created.getLong("expiresAt");
-                if (!id.matches("[A-Za-z0-9_-]{22}") || !token.matches("[A-Za-z0-9_-]{43}") || !invitation.matches("[A-Za-z0-9_-]{43}") || deadline <= System.currentTimeMillis() || deadline > System.currentTimeMillis() + 125000) throw new IllegalArgumentException("Invalid room");
+                if (!id.matches("[A-Za-z0-9_-]{22}") || !token.matches("[A-Za-z0-9_-]{43}") || !invitation.matches("[A-Za-z0-9_-]{43}") || deadline <= System.currentTimeMillis() || deadline > System.currentTimeMillis() + 605000) throw new IllegalArgumentException("Invalid room");
                 String signalKey = AgentSignalCrypto.newKey();
                 main.post(() -> {
                     if (current != generation) { deleteRoom(origin, id, token); return; }
@@ -369,7 +370,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
             id = invite.getString("id"); token = invite.getString("hostToken"); signalKey = invite.getString("key");
             deadline = invite.getLong("expiresAt");
             if (!id.matches("[A-Za-z0-9_-]{22}") || !token.matches("[A-Za-z0-9_-]{43}") || !signalKey.matches("[A-Za-z0-9_-]{43}")
-                || deadline <= System.currentTimeMillis() || deadline > System.currentTimeMillis() + 125000) return false;
+                || deadline <= System.currentTimeMillis() || deadline > System.currentTimeMillis() + 605000) return false;
             if (invite.length() == 9) pairingCandidate = new JSONObject().put("origin", origin)
                 .put("pairId", invite.getString("pairId")).put("phoneToken", invite.getString("phoneToken")).put("pairKey", invite.getString("pairKey"));
         } catch (Exception invalid) { return false; }
@@ -443,7 +444,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         if (saved.length() != 6 || origin.isEmpty() || !origin.equals(saved.optString("origin"))
             || !id.matches("[A-Za-z0-9_-]{22}") || !host.matches("[A-Za-z0-9_-]{43}")
             || !invite.matches("[A-Za-z0-9_-]{43}") || !signalKey.matches("[A-Za-z0-9_-]{43}")
-            || deadline <= 0 || deadline > now + 125000) {
+            || deadline <= 0 || deadline > now + 605000) {
             pendingInvitationStore.clear();
             return;
         }
@@ -672,7 +673,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     static JSONObject decodePairOffer(JSONObject grant, JSONObject offer) throws Exception {
         String id = offer.getString("id");
         long deadline = offer.getLong("expiresAt");
-        if (!id.matches("[A-Za-z0-9_-]{22}") || deadline <= System.currentTimeMillis() || deadline > System.currentTimeMillis() + 125000) throw new IllegalArgumentException("Invalid room");
+        if (!id.matches("[A-Za-z0-9_-]{22}") || deadline <= System.currentTimeMillis() || deadline > System.currentTimeMillis() + 605000) throw new IllegalArgumentException("Invalid room");
         byte[] iv = java.util.Base64.getUrlDecoder().decode(offer.getString("iv"));
         byte[] ciphertext = java.util.Base64.getUrlDecoder().decode(offer.getString("ciphertext"));
         byte[] secret = java.util.Base64.getUrlDecoder().decode(grant.getString("pairKey"));

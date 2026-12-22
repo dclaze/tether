@@ -100,6 +100,55 @@ function fixture(start = 1_800_000_000_000, maxRooms = 2, configured = true) {
   return { db, send, handle, advance: millis => { now += millis; } };
 }
 
+test('extended invitation remains pending for ten minutes with bounded polling and explicit approval', async t => {
+  const start = 1_800_000_000_000;
+  const f = fixture(start);
+  t.after(() => f.db.close());
+  assert.equal((await f.send('/v1/rooms', 'POST', null, { lifetimeSeconds: 601 })).status, 400);
+  const created = await f.send('/v1/rooms', 'POST', null, { lifetimeSeconds: 600 });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.expiresAt, start + 600_000);
+  const { id, hostToken, inviteToken } = created.body;
+  const path = `/v1/rooms/${id}`;
+  const peer = (await f.send(`${path}/join`, 'POST', inviteToken, {})).body.peerToken;
+  for (let i = 0; i < 299; i++) {
+    f.advance(2000);
+    assert.equal((await f.send(`${path}/state`, 'GET', hostToken)).status, 200);
+    const state = await f.send(`${path}/state`, 'GET', peer);
+    assert.equal(state.status, 200);
+    assert.equal(state.body.approved, false);
+  }
+  assert.equal((await f.send(`${path}/approve`, 'POST', hostToken, {})).status, 200);
+  assert.equal((await f.send(`${path}/state`, 'GET', peer)).body.approved, true);
+  f.advance(2001);
+  assert.equal((await f.send(`${path}/state`, 'GET', peer)).status, 404);
+});
+
+test('extended pending pairing permits late explicit approval and a ten-minute reconnect offer', async t => {
+  const start = Date.now() - 599_000;
+  const f = fixture(start);
+  t.after(() => f.db.close());
+  const room = (await f.send('/v1/rooms', 'POST', null, { lifetimeSeconds: 600 })).body;
+  const { peerToken } = (await f.send(`/v1/rooms/${room.id}/join`, 'POST', room.inviteToken, {})).body;
+  const proof = await makePairEnrollmentProof(enrollmentKey, enrollmentId, room.id, peerToken);
+  const created = await f.send('/v1/pairs', 'POST', peerToken, { roomId: room.id, enrollmentId, proof });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.expiresAt, room.expiresAt);
+  const { pairId, phoneToken, machineToken } = created.body;
+  const path = `/v1/pairs/${pairId}`;
+  f.advance(599_000);
+  assert.deepEqual((await f.send(`${path}/state`, 'GET', machineToken)).body, { approved: false, offer: null });
+  assert.equal((await f.send(`${path}/approve`, 'POST', phoneToken, {})).status, 200);
+  f.db.prepare('UPDATE rendezvous_maintenance SET completed_at = ? WHERE id = ?').run(start + 599_000, 'cleanup');
+  const next = (await f.send('/v1/rooms', 'POST', null, { lifetimeSeconds: 600 })).body;
+  await f.send(`/v1/rooms/${next.id}/join`, 'POST', next.inviteToken, {});
+  const payload = { role: 'agent-host', origin: 'https://signal.test', id: next.id, expiresAt: next.expiresAt, hostToken: next.hostToken, key: createSignalKey() };
+  const offer = await sealPairOffer(createSignalKey(), pairId, payload);
+  assert.equal((await f.send(`${path}/offer`, 'POST', machineToken, offer)).status, 200);
+  assert.equal((await f.send(path, 'DELETE', phoneToken)).status, 200);
+  assert.equal((await f.send(`${path}/state`, 'GET', machineToken)).status, 404);
+});
+
 test('one-use join, explicit approval and encrypted peer negotiation', async t => {
   const f = fixture();
   t.after(() => f.db.close());

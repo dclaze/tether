@@ -48,9 +48,9 @@
   };
   const initialize = (newSession, newExpires, stunUrl) => {
     stop();
-    if (typeof newSession !== 'string' || !newSession || !Number.isSafeInteger(newExpires) || newExpires <= Date.now() || newExpires > Date.now() + 125000) throw new Error('invalid session');
+    if (typeof newSession !== 'string' || !newSession || !Number.isSafeInteger(newExpires) || newExpires <= Date.now() || newExpires > Date.now() + 605000) throw new Error('invalid session');
     session = newSession; expires = newExpires;
-    timer = setTimeout(() => { stop(); notify({ type: 'ended', reason: 'expired' }); }, Math.min(120000, expires - Date.now()));
+    timer = setTimeout(() => { stop(); notify({ type: 'ended', reason: 'expired' }); }, Math.min(600000, expires - Date.now()));
     if (stunUrl && (typeof stunUrl !== 'string' || !/^stun:[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/.test(stunUrl))) throw new Error('invalid STUN');
     peer = new RTCPeerConnection({ iceServers: stunUrl ? [{ urls: stunUrl }] : [] });
     const active = peer;
@@ -62,7 +62,7 @@
   window.tetherAgent = {
     async accept(offer, stunUrl) {
       try {
-        if (offer.version !== 1 || offer.type !== 'offer' || typeof offer.session !== 'string' || !offer.session || !Number.isSafeInteger(offer.expires) || offer.expires <= Date.now() || offer.expires > Date.now() + 125000 || typeof offer.sdp !== 'string' || !offer.sdp.startsWith('v=0') || offer.sdp.length > 100000) throw new Error('invalid offer');
+        if (offer.version !== 1 || offer.type !== 'offer' || typeof offer.session !== 'string' || !offer.session || !Number.isSafeInteger(offer.expires) || offer.expires <= Date.now() || offer.expires > Date.now() + 605000 || typeof offer.sdp !== 'string' || !offer.sdp.startsWith('v=0') || offer.sdp.length > 100000) throw new Error('invalid offer');
         const active = initialize(offer.session, offer.expires, stunUrl);
         peer.ondatachannel = event => {
           if (channel || event.channel.label !== 'tether-proof') { event.channel.close(); return; }

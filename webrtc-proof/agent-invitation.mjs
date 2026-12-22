@@ -17,7 +17,7 @@ export function parseInvite(raw) {
     || typeof value.inviteToken !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(value.inviteToken)
     || typeof value.key !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(value.key)
     || typeof value.origin !== 'string'
-    || !Number.isSafeInteger(value.expiresAt) || value.expiresAt <= now || value.expiresAt > now + 125000) {
+    || !Number.isSafeInteger(value.expiresAt) || value.expiresAt <= now || value.expiresAt > now + 605000) {
     throw new Error('Invalid invitation');
   }
   let origin;

@@ -10,7 +10,7 @@ error messages or device identifiers. This is not a crash-reporting SDK.
 The host room capability authorizes writes and the joined peer capability
 reads the codes in room state. No event is a pairing approval. At most 16 codes
 are sent and the broker retains at most 16 in its existing room record; each
-record becomes inaccessible on room deletion or at the original two-minute
+record becomes inaccessible on room deletion or at the original room
 room expiry and is removed by the existing cleanup mechanism. The machine
 retains only the last observed allowlisted codes in memory for up to ten minutes
 after room expiry, until another connection starts, or until the process exits.

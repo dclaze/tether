@@ -30,8 +30,10 @@ test('invalid envelope, appended instructions and multiple payloads fail closed'
 });
 
 test('prompt changes neither expiry nor invitation field and endpoint validation', () => {
+  const extended = { ...invitation(), expiresAt: Date.now() + 600000 };
+  assert.deepEqual(parseInvite(envelope(JSON.stringify(extended))), extended);
   for (const patch of [
-    { expiresAt: Date.now() - 1 }, { expiresAt: Date.now() + 126000 },
+    { expiresAt: Date.now() - 1 }, { expiresAt: Date.now() + 606000 },
     { inviteToken: ['b'.repeat(43)] }, { key: 'short' }, { role: 'viewer' },
     { approved: true }, { origin: 'http://localhost' },
     { origin: 'https://user:password@example.com' }, { origin: 'https://example.com#invite' }

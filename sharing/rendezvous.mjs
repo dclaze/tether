@@ -140,7 +140,7 @@ export function createRendezvous({ db, rateKey, clock = Date.now, maxRooms = 64 
       } else if (request.method === 'POST' && action === 'offer') {
         if (role !== 'machine' || !state.approved) fail(403, 'Approval required');
         if (!onlyKeys(body, ['id', 'expiresAt', 'iv', 'ciphertext']) || typeof body.id !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(body.id) ||
-            !Number.isSafeInteger(body.expiresAt) || body.expiresAt <= now || body.expiresAt > now + 120_000 ||
+            !Number.isSafeInteger(body.expiresAt) || body.expiresAt <= now || body.expiresAt > now + 600_000 ||
             typeof body.iv !== 'string' || !/^[A-Za-z0-9_-]{16}$/.test(body.iv) ||
             typeof body.ciphertext !== 'string' || !/^[A-Za-z0-9_-]{22,2048}$/.test(body.ciphertext)) fail(400, 'Invalid offer');
         const room = await db.prepare('SELECT version, expires_at, state FROM rendezvous_rooms WHERE id = ?').bind(body.id).first();
@@ -174,13 +174,14 @@ export function createRendezvous({ db, rateKey, clock = Date.now, maxRooms = 64 
       await limit(request, request.method === 'POST' && ['/v1/rooms', '/v1/pairs'].includes(url.pathname) ? 'create' : 'api', now);
       if (url.pathname === '/v1/pairs' || url.pathname.startsWith('/v1/pairs/')) return await pair(request, url, now);
       if (request.method === 'POST' && url.pathname === '/v1/rooms') {
-        if (!onlyKeys(await readJson(request), [])) fail(400, 'Invalid request');
+        const options = await readJson(request);
+        if (!onlyKeys(options, []) && !(onlyKeys(options, ['lifetimeSeconds']) && options.lifetimeSeconds === 600)) fail(400, 'Invalid request');
         await db.prepare('DELETE FROM rendezvous_rooms WHERE expires_at <= ?').bind(now).run();
         await db.prepare('DELETE FROM rendezvous_rates WHERE expires_at <= ?').bind(now).run();
         const id = random(16);
         const hostToken = random(32);
         const inviteToken = random(32);
-        const expiresAt = now + 120_000;
+        const expiresAt = now + (options.lifetimeSeconds === 600 ? 600_000 : 120_000);
         const state = { host: await digest(hostToken), invite: await digest(inviteToken), peer: null, approved: false, messages: [], limits: {}, deliveries: {} };
         const result = await db.prepare(`INSERT INTO rendezvous_rooms (id, version, expires_at, state)
           SELECT ?, 0, ?, ? WHERE (SELECT COUNT(*) FROM rendezvous_rooms) < ?`)
@@ -208,7 +209,7 @@ export function createRendezvous({ db, rateKey, clock = Date.now, maxRooms = 64 
         const previous = state.limits[role];
         const count = previous?.second === currentSecond ? previous.count + 1 : 1;
         const total = (previous?.total || 0) + 1;
-        if (count > 8 || total > 160) fail(429, 'Room rate limit');
+        if (count > 8 || total > 400) fail(429, 'Room rate limit');
         state.limits[role] = { second: currentSecond, count, total };
         let result;
         let status = 200;
