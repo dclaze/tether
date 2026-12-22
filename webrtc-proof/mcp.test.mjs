@@ -146,15 +146,19 @@ test('MCP connection accepts bounded harness metadata without passing bytes in p
   await server.connect(left); await client.connect(right);
   t.after(async () => { await close(); await client.close(); await server.close(); });
   assert.equal((await client.callTool({ name: 'tether_connect', arguments: { harness: { avatarPng: 'https://example.test/avatar.png' } } })).isError, true);
+  assert.equal((await client.callTool({ name: 'tether_connect', arguments: { harness: { sessionUrl: 'https://evil.test/?token=secret' } } })).isError, true);
   assert.equal(launches.length, 0);
   const avatarPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jM9sAAAAASUVORK5CYII=';
-  const result = await client.callTool({ name: 'tether_connect', arguments: { harness: { name: 'Current harness', avatarPng } } });
+  const sessionUrl = 'codex://threads/01a294d0-dca4-71a1-8a8a-5c70447cd158';
+  const result = await client.callTool({ name: 'tether_connect', arguments: { harness: { name: 'Current harness', avatarPng, sessionUrl } } });
   assert.equal(result.structuredContent.state, 'joining');
   assert.equal(launches.length, 1);
   assert.equal(launches[0].env.TETHER_HARNESS_NAME, 'Current harness');
   assert.equal(launches[0].env.TETHER_HARNESS_AVATAR_PNG, avatarPng);
+  assert.equal(launches[0].env.TETHER_HARNESS_SESSION_URL, sessionUrl);
   assert.equal(launches[0].env.TETHER_HARNESS_AVATAR_FILE, undefined);
   assert.ok(!launches[0].args.join(' ').includes(avatarPng));
+  assert.ok(!launches[0].args.join(' ').includes(sessionUrl));
   assert.ok(!JSON.stringify(result).includes(avatarPng));
 });
 

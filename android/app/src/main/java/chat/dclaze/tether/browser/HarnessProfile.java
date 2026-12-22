@@ -9,10 +9,17 @@ import org.json.JSONObject;
 final class HarnessProfile {
     final String name;
     final Bitmap avatar;
+    final String sessionUrl;
 
-    private HarnessProfile(String name, Bitmap avatar) {
+    private HarnessProfile(String name, Bitmap avatar, String sessionUrl) {
         this.name = name;
         this.avatar = avatar;
+        this.sessionUrl = sessionUrl;
+    }
+
+    static String sessionUrl(String value) {
+        if (value == null) return null;
+        return value.matches("(?:codex://threads/|https://chatgpt\\.com/c/)[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}") ? value : null;
     }
 
     static HarnessProfile read(JSONObject sealed, String key, String room, long deadline) {
@@ -42,6 +49,6 @@ final class HarnessProfile {
                 }
             } catch (RuntimeException malformed) { /* Safe generic avatar. */ }
         }
-        return new HarnessProfile(name, bitmap);
+        return new HarnessProfile(name, bitmap, sessionUrl(value.optString("sessionUrl", null)));
     }
 }

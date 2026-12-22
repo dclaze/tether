@@ -124,4 +124,32 @@ public final class HarnessConnectionViewTest extends ActivityInstrumentationTest
             }
         });
     }
+
+    public void testSessionReturnVisibleOnlyAfterConnection() throws Exception {
+        String url = "codex://threads/01a294d0-dca4-71a1-8a8a-5c70447cd158";
+        HarnessProfile profile = HarnessProfile.parse(new JSONObject().put("name", "Codex").put("sessionUrl", url));
+        assertEquals(url, profile.sessionUrl);
+        assertNull(HarnessProfile.sessionUrl(url + "?token=secret"));
+        assertNull(HarnessProfile.sessionUrl("CODEX://threads/01a294d0-dca4-71a1-8a8a-5c70447cd158"));
+        assertNull(HarnessProfile.sessionUrl("https://chatgpt.com.evil.test/c/01a294d0-dca4-71a1-8a8a-5c70447cd158"));
+        assertNull(HarnessProfile.sessionUrl("file:///tmp/secret"));
+        MainActivity activity = getActivity();
+        getInstrumentation().runOnMainSync(() -> {
+            try {
+                HarnessConnectionView view = new HarnessConnectionView(activity);
+                Field field = HarnessConnectionView.class.getDeclaredField("returnToSession");
+                field.setAccessible(true);
+                View action = (View) field.get(view);
+                view.update("approval-pending", profile);
+                assertEquals(View.GONE, action.getVisibility());
+                view.update("connected:direct", profile);
+                assertEquals(View.VISIBLE, action.getVisibility());
+                assertTrue(((android.widget.TextView) action).getMinHeight() >= Math.round(48 * activity.getResources().getDisplayMetrics().density));
+                view.update("stopped", profile);
+                assertEquals(View.GONE, action.getVisibility());
+                view.update("connected:direct", null);
+                assertEquals(View.GONE, action.getVisibility());
+            } catch (ReflectiveOperationException failure) { throw new AssertionError(failure); }
+        });
+    }
 }

@@ -1,6 +1,9 @@
 package chat.dclaze.tether.browser;
 
 import android.content.Context;
+import android.content.Intent;
+import android.content.ActivityNotFoundException;
+import android.net.Uri;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -14,6 +17,7 @@ import android.view.View;
 import android.view.Gravity;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 /** A compact topology display driven by the locally observed connection state. */
 final class HarnessConnectionView extends LinearLayout {
@@ -26,6 +30,7 @@ final class HarnessConnectionView extends LinearLayout {
     private boolean active;
     private final View topology;
     private final TextView harnessName, statusText;
+    private final TextView returnToSession;
 
     HarnessConnectionView(Context context) {
         super(context);
@@ -73,6 +78,27 @@ final class HarnessConnectionView extends LinearLayout {
         statusText.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         statusText.setPadding(Math.round(8*density), Math.round(3*density), Math.round(8*density), Math.round(3*density));
         addView(statusText, new LayoutParams(-1, -2));
+        returnToSession = text(context, 13, true);
+        returnToSession.setText("Open assistant conversation");
+        returnToSession.setMinHeight(Math.round(48*density));
+        returnToSession.setGravity(Gravity.CENTER);
+        returnToSession.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName(android.widget.Button.class.getName());
+            }
+        });
+        returnToSession.setPadding(Math.round(8*density), Math.round(10*density), Math.round(8*density), Math.round(10*density));
+        returnToSession.setOnClickListener(v -> {
+            String url = this.profile == null ? null : this.profile.sessionUrl;
+            if (!this.state.startsWith("connected:") || url == null) return;
+            try {
+                context.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+            } catch (ActivityNotFoundException | SecurityException unavailable) {
+                Toast.makeText(context, "No app can open this conversation", Toast.LENGTH_SHORT).show();
+            }
+        });
+        addView(returnToSession, new LayoutParams(-1, -2));
         update(state, null);
     }
 
@@ -84,6 +110,7 @@ final class HarnessConnectionView extends LinearLayout {
         if (!this.state.equals(state) && state.startsWith("connected:")) connectedAt = SystemClock.elapsedRealtime();
         this.state = state;
         this.profile = profile;
+        returnToSession.setVisibility(state.startsWith("connected:") && profile != null && profile.sessionUrl != null ? VISIBLE : GONE);
         String name = profile == null ? "Agent" : profile.name;
         harnessName.setText(name);
         statusText.setText(status());
