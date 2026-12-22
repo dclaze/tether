@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import { App } from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import { buildStacks } from './app.mjs';
 
-test('CDK isolates signaling, limits throughput, schedules cleanup and scopes GitHub trust', () => {
+test('CDK isolates signaling, limits throughput, schedules cleanup and scopes GitHub trust', async () => {
   const { stack, access } = buildStacks(new App());
   const template = Template.fromStack(stack);
   template.resourceCountIs('AWS::DynamoDB::Table', 1);
@@ -45,7 +46,12 @@ test('CDK isolates signaling, limits throughput, schedules cleanup and scopes Gi
   template.resourceCountIs('AWS::IAM::Policy', 0);
   template.hasResourceProperties('AWS::Lambda::Function', { Code: { ZipFile: Match.anyValue() } });
   const [lambda] = Object.values(template.findResources('AWS::Lambda::Function'));
-  assert.match(lambda.Properties.Code.ZipFile, /Join a shared session/);
+  const module = { exports: {} };
+  new Function('require', 'module', 'exports', lambda.Properties.Code.ZipFile)(createRequire(import.meta.url), module, module.exports);
+  const response = await module.exports.handler({ version: '2.0', rawPath: '/viewer', rawQueryString: '', requestContext: { http: { sourceIp: '203.0.113.1', method: 'GET' }, domainName: 'local.test' } });
+  assert.equal(response.statusCode, 200);
+  assert.match(response.body, /Join a shared session/);
+  assert.match(response.headers['Content-Security-Policy'], /default-src 'none'/);
   assert.match(lambda.Properties.Code.ZipFile, /assetlinks\.json/);
   assert.match(lambda.Properties.Code.ZipFile, /Connect to Tether/);
   assert.match(lambda.Properties.Code.ZipFile, /Tether agent guide/);
