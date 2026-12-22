@@ -228,10 +228,10 @@ public final class AgentRendezvous implements AgentPeer.Listener {
 
     boolean hasPendingInvitation() {
         return !viewerMode && room != null && !approved && (waitingForPeer || pendingPeer)
-            && System.currentTimeMillis() < expires;
+            && BrokerDeadline.live(expires);
     }
 
-    long pendingInvitationDeadline() { return hasPendingInvitation() ? expires : 0; }
+    long pendingInvitationDeadline() { return hasPendingInvitation() ? BrokerDeadline.localDeadline(expires) : 0; }
     boolean pendingNeedsBackgroundAlert() { return hasPendingInvitation() && pendingPeer && !foreground; }
     boolean pendingBackgroundWatchStarted() { return pendingBackgroundWatch; }
     void expirePendingInvitation() { if (unapprovedInviteExpired()) stopWithState("invite-expired"); }
@@ -259,7 +259,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         // A copied invitation and its unapproved claim can outlive one Activity.
         // The room deadline still bounds its lifetime, and no transport is
         // created until the owner returns to approve it.
-        boolean awaitingOwner = (waitingForPeer || pendingPeer) && !approved && System.currentTimeMillis() < expires;
+        boolean awaitingOwner = (waitingForPeer || pendingPeer) && !approved && BrokerDeadline.live(expires);
         if (!peer.retainsBackground() && pairing == null && !peer.isPairingSetup() && !awaitingOwner && attachedActivity == null) close();
     }
 
@@ -341,7 +341,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
                 }
                 String id = created.getString("id"), token = created.getString("hostToken"), invitation = created.getString("inviteToken");
                 long deadline = created.getLong("expiresAt");
-                if (!id.matches("[A-Za-z0-9_-]{22}") || !token.matches("[A-Za-z0-9_-]{43}") || !invitation.matches("[A-Za-z0-9_-]{43}") || deadline <= System.currentTimeMillis() || deadline > System.currentTimeMillis() + 605000) throw new IllegalArgumentException("Invalid room");
+                if (!id.matches("[A-Za-z0-9_-]{22}") || !token.matches("[A-Za-z0-9_-]{43}") || !invitation.matches("[A-Za-z0-9_-]{43}") || !BrokerDeadline.plausible(deadline, System.currentTimeMillis(), 605000)) throw new IllegalArgumentException("Invalid room");
                 String signalKey = AgentSignalCrypto.newKey();
                 main.post(() -> {
                     if (current != generation) { deleteRoom(origin, id, token); return; }
@@ -377,7 +377,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
             id = invite.getString("id"); token = invite.getString("hostToken"); signalKey = invite.getString("key");
             deadline = invite.getLong("expiresAt");
             if (!id.matches("[A-Za-z0-9_-]{22}") || !token.matches("[A-Za-z0-9_-]{43}") || !signalKey.matches("[A-Za-z0-9_-]{43}")
-                || deadline <= System.currentTimeMillis() || deadline > System.currentTimeMillis() + 605000) return false;
+                || !BrokerDeadline.plausible(deadline, System.currentTimeMillis(), 605000)) return false;
             if (invite.length() == 9) pairingCandidate = new JSONObject().put("origin", origin)
                 .put("pairId", invite.getString("pairId")).put("phoneToken", invite.getString("phoneToken")).put("pairKey", invite.getString("pairKey"));
         } catch (Exception invalid) { return false; }
@@ -391,7 +391,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
             try {
                 JSONObject state = pacedRequest(origin, "GET", "/v1/rooms/" + id + "/state?after=0", token, null);
                 if (state.getLong("expiresAt") != deadline || !state.getBoolean("joined") || state.getBoolean("approved")
-                    || state.getJSONArray("messages").length() != 0 || System.currentTimeMillis() >= deadline) throw new IllegalArgumentException("Invalid room");
+                    || state.getJSONArray("messages").length() != 0 || !BrokerDeadline.live(deadline)) throw new IllegalArgumentException("Invalid room");
                 HarnessProfile profile = HarnessProfile.read(state.optJSONObject("harness"), signalKey, id, deadline);
                 main.post(() -> {
                     if (current != generation) return;
@@ -415,7 +415,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
 
     public boolean copyInvite() {
         requireMain();
-        if (!foreground || Build.VERSION.SDK_INT < 33 || room == null || !waitingForPeer || System.currentTimeMillis() >= expires) return false;
+        if (!foreground || Build.VERSION.SDK_INT < 33 || room == null || !waitingForPeer || !BrokerDeadline.live(expires)) return false;
         try {
             String invitation = viewerMode ? viewerLink() : privateInvitation();
             if (invitation == null) return false;
@@ -451,11 +451,11 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         if (saved.length() != 6 || origin.isEmpty() || !origin.equals(saved.optString("origin"))
             || !id.matches("[A-Za-z0-9_-]{22}") || !host.matches("[A-Za-z0-9_-]{43}")
             || !invite.matches("[A-Za-z0-9_-]{43}") || !signalKey.matches("[A-Za-z0-9_-]{43}")
-            || deadline <= 0 || deadline > now + 605000) {
+            || deadline <= 0 || deadline > now + 605000 + BrokerDeadline.SKEW_GRACE_MS) {
             pendingInvitationStore.clear();
             return;
         }
-        if (deadline <= now) {
+        if (!BrokerDeadline.liveAt(deadline, now)) {
             pendingInvitationStore.clear();
             publishState("invite-expired");
             return;
@@ -481,7 +481,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
 
     String privateInvitation() {
         requireMain();
-        if (!foreground || room == null || !waitingForPeer || System.currentTimeMillis() >= expires) return null;
+        if (!foreground || room == null || !waitingForPeer || !BrokerDeadline.live(expires)) return null;
         try {
             JSONObject invitation = new JSONObject().put("origin", base).put("id", room).put("inviteToken", inviteToken).put("key", key).put("expiresAt", expires);
             if (viewerMode) invitation.put("role", "viewer");
@@ -597,7 +597,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
 
     private boolean unapprovedInviteExpired() {
         return !viewerMode && pairing == null && !approved && (waitingForPeer || pendingPeer)
-            && expires > 0 && System.currentTimeMillis() >= expires;
+            && expires > 0 && !BrokerDeadline.live(expires);
     }
 
     private void transportFailed() {
@@ -680,7 +680,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     static JSONObject decodePairOffer(JSONObject grant, JSONObject offer) throws Exception {
         String id = offer.getString("id");
         long deadline = offer.getLong("expiresAt");
-        if (!id.matches("[A-Za-z0-9_-]{22}") || deadline <= System.currentTimeMillis() || deadline > System.currentTimeMillis() + 605000) throw new IllegalArgumentException("Invalid room");
+        if (!id.matches("[A-Za-z0-9_-]{22}") || !BrokerDeadline.plausible(deadline, System.currentTimeMillis(), 605000)) throw new IllegalArgumentException("Invalid room");
         byte[] iv = java.util.Base64.getUrlDecoder().decode(offer.getString("iv"));
         byte[] ciphertext = java.util.Base64.getUrlDecoder().decode(offer.getString("ciphertext"));
         byte[] secret = java.util.Base64.getUrlDecoder().decode(grant.getString("pairKey"));
@@ -702,7 +702,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         attemptedRoom = id;
         String origin = invite.optString("origin"), token = invite.optString("hostToken");
         long deadline = invite.optLong("expiresAt");
-        if (deadline <= System.currentTimeMillis()) return;
+        if (!BrokerDeadline.live(deadline)) return;
         long current = ++generation;
         base = origin;
         publishState("pairing-connecting");
@@ -710,7 +710,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
             try {
                 JSONObject state = request(origin, "GET", "/v1/rooms/" + id + "/state?after=0", token, null);
                 if (state.getLong("expiresAt") != deadline || !state.getBoolean("joined") || state.getBoolean("approved")
-                    || state.getJSONArray("messages").length() != 0 || System.currentTimeMillis() >= deadline) throw new IllegalArgumentException("Invalid room");
+                    || state.getJSONArray("messages").length() != 0 || !BrokerDeadline.live(deadline)) throw new IllegalArgumentException("Invalid room");
                 HarnessProfile profile = HarnessProfile.read(state.optJSONObject("harness"), invite.optString("key"), id, deadline);
                 main.post(() -> {
                     if (current != generation || pairing == null || !authorizationActive()) return;
@@ -731,7 +731,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
 
     @Override public void onHostApproved() {
         requireMain();
-        if (room == null || !pendingPeer || System.currentTimeMillis() >= expires) { stop(); return; }
+        if (room == null || !pendingPeer || !BrokerDeadline.live(expires)) { stop(); return; }
         PendingAgentRequestService.release(this);
         if (!viewerMode) pendingInvitationStore.clear();
         approved = true;
@@ -806,7 +806,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
 
     private void poll(long current) {
         if (current != generation || room == null) return;
-        if (System.currentTimeMillis() >= expires) { transportFailed(); return; }
+        if (!BrokerDeadline.live(expires)) { transportFailed(); return; }
         String origin = base, id = room, token = hostToken, signalKey = key;
         long deadline = expires, after = cursor;
         boolean verifyingCopiedInvitation = recoveringCopiedInvitation;
@@ -887,7 +887,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     private static JSONObject validateEnvelope(String raw, String room, long deadline, String type) throws Exception {
         JSONObject value = new JSONObject(raw);
         String sdp = value.getString("sdp");
-        if (value.length() != 5 || value.getInt("version") != 1 || !type.equals(value.getString("type")) || !room.equals(value.getString("session")) || value.getLong("expires") != deadline || deadline <= System.currentTimeMillis() || !sdp.startsWith("v=0") || sdp.getBytes(StandardCharsets.UTF_8).length > 12000) throw new IllegalArgumentException("Invalid envelope");
+        if (value.length() != 5 || value.getInt("version") != 1 || !type.equals(value.getString("type")) || !room.equals(value.getString("session")) || value.getLong("expires") != deadline || !BrokerDeadline.live(deadline) || !sdp.startsWith("v=0") || sdp.getBytes(StandardCharsets.UTF_8).length > 12000) throw new IllegalArgumentException("Invalid envelope");
         return value;
     }
 

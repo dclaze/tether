@@ -85,7 +85,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             assertTrue("Clipboard marked sensitive", clipboard.getPrimaryClipDescription().getExtras().getBoolean(ClipDescription.EXTRA_IS_SENSITIVE));
             JSONObject pasted = copiedInvitation(clipboard);
             awaitVisible("Waiting for assistant");
-            awaitVisible("Invitation copied. Paste in a trusted chat and approve the request in Tether. Anyone who sees the invitation may try to connect. You still approve.");
+            awaitVisible("Invitation copied. Tether can notify you when your assistant requests approval.");
             awaitVisible("Cancel invitation");
             Field expiryLabel = MainActivity.class.getDeclaredField("invitationExpiry");
             expiryLabel.setAccessible(true);

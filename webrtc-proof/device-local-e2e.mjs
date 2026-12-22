@@ -68,7 +68,7 @@ async function run() {
   await device('reverse', 'tcp:28765', 'tcp:28765');
   reversed = true;
   stage = 'connected Jolt rendering';
-  await passed(instrument('HarnessConnectionViewTest'), 2);
+  await passed(instrument('HarnessConnectionViewTest'), 3);
   console.log('PASS connected Jolt animation and rendered harness profile/path');
   stage = 'local TLS copy, background return and full agent SDK';
   const broker = child(process.execPath, [path('./android-fixture/rendezvous-server.mjs')]);
