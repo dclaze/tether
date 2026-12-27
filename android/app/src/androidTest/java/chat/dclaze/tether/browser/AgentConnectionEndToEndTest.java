@@ -73,7 +73,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             click("+ Add agent");
             awaitVisible("Invite assistant");
             click("Copy invitation");
-            awaitVisible("Waiting for assistant");
+            awaitVisible("Waiting for agent");
             JSONObject invite = copiedInvitation(clipboard);
             String room = invite.getString("id"), inviteToken = invite.getString("inviteToken");
             long remaining = invite.getLong("expiresAt") - System.currentTimeMillis();
@@ -154,8 +154,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             JSONObject pasted = copiedInvitation(clipboard);
             long remaining = pasted.getLong("expiresAt") - System.currentTimeMillis();
             assertTrue("New assistant invitation is approximately ten minutes", remaining > 590_000 && remaining <= 605_000);
-            awaitVisible("Waiting for assistant");
-            awaitVisible("Paste in a trusted chat. Approve here.");
+            awaitVisible("Waiting for agent");
             awaitVisible("Cancel invitation");
             Field expiryLabel = MainActivity.class.getDeclaredField("invitationExpiry");
             expiryLabel.setAccessible(true);
@@ -207,7 +206,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             // accepts pointer input. Settle the window before the single consent tap.
             instrumentation.waitForIdleSync();
             SystemClock.sleep(500);
-            click("Ask each time");
+            click("Ask each time"); click("Connect");
             boolean offered = false;
             boolean brokerApproved = false;
             for (int attempt = 0; attempt < 45; attempt++) {
@@ -245,7 +244,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             click("+ Add agent");
             awaitVisible("Invite assistant");
             click("Copy invitation");
-            awaitVisible("Waiting for assistant");
+            awaitVisible("Waiting for agent");
             Field agentField = MainActivity.class.getDeclaredField("agent");
             agentField.setAccessible(true);
             AgentRendezvous connection = (AgentRendezvous) agentField.get(activity);
@@ -274,7 +273,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             click("+ Add agent");
             awaitVisible("Invite assistant");
             click("Copy invitation");
-            awaitVisible("Waiting for assistant");
+            awaitVisible("Waiting for agent");
             click("Cancel invitation");
             awaitVisible("Connection closed. Tap Add agent to try again.");
         } finally { HttpsURLConnection.setDefaultSSLSocketFactory(previous); }
@@ -313,10 +312,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             instrumentation.runOnMainSync(() -> gatherLabels(consent, labels));
             int askIndex = labels.indexOf("Ask each time"), grantIndex = labels.indexOf("Grant session");
             assertTrue(askIndex >= 0 && grantIndex > askIndex);
-            assertTrue(labels.contains("Review each action · Recommended"));
-            int scope = labels.indexOf("Control Tether and Jolt until disconnect.");
-            assertTrue(scope > askIndex && scope < grantIndex);
-            assertTrue(labels.contains("Pauses for 2 min when you leave."));
+            assertTrue(labels.contains("You approve each action. Leaving ends access."));
             assertTrue(labels.contains("How access works"));
             if (!BuildConfig.AGENT_STUN_SERVER.isEmpty()) {
                 int ipIndex = labels.indexOf("stun:stun.l.google.com:19302".equals(BuildConfig.AGENT_STUN_SERVER) ? "Google sees your IP to connect you." : "The connection service sees your IP.");
@@ -328,6 +324,9 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
                 scroll.scrollTo(0, scroll.getChildAt(0).getHeight());
                 Button grant = findButton(consent, "Grant session");
                 assertNotNull(grant);
+                assertFalse(grant.isSelected());
+                grant.performClick();
+                assertTrue(grant.isSelected());
                 android.graphics.Rect visible = new android.graphics.Rect();
                 assertTrue("Grant is reachable after reviewing its terms", grant.getGlobalVisibleRect(visible) && visible.height() > 0);
             });
@@ -382,7 +381,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             awaitVisible("Approve assistant?");
             SystemClock.sleep(500);
             captureHarness(target, "harness-consent");
-            click("Ask each time");
+            click("Ask each time"); click("Connect");
             JSONObject message = null;
             long timeout = SystemClock.elapsedRealtime() + 20000;
             while (SystemClock.elapsedRealtime() < timeout && message == null) {
@@ -453,7 +452,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             instrumentation.runOnMainSync(() -> remoteWeb.evaluateJavascript("window.testChannel.send(" + JSONObject.quote(request.toString()) + ")", null));
             click("Allow once");
             assertTrue(new JSONObject(awaitRemote("{", 10000)).getBoolean("allowed"));
-            assertAgentBubble(target, "Your agent sent something to review.");
+            assertAgentBubble(target, "Review · Review the route");
             Field field = MainActivity.class.getDeclaredField("interactiveRenderer");
             field.setAccessible(true);
             TetherOpenUI renderer = (TetherOpenUI) field.get(target);
@@ -533,7 +532,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
                 output.write(clipboard.getPrimaryClip().getItemAt(0).getText().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
             }
             assertTrue("Invitation must be published atomically", pending.renameTo(invite));
-            click("Grant session");
+            click("Grant session"); click("Connect");
             waitForAgentConnected(activity);
             Field browserField = MainActivity.class.getDeclaredField("web");
             browserField.setAccessible(true);
@@ -611,7 +610,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             instrumentation.runOnMainSync(() -> view.set((WebView) rendered.getView()));
             for (int attempt = 0; attempt < 80 && !evaluate(view.get(), "document.body?.innerText").contains("MCP fixture"); attempt++) SystemClock.sleep(100);
             assertTrue("MCP OpenUI must render", evaluate(view.get(), "document.body.innerText").contains("MCP fixture"));
-            assertAgentBubble(activity, "Your agent sent something to review.");
+            assertAgentBubble(activity, "Review · MCP fixture");
             waitForOverlayWindows(app, 1);
             assertTrue(cardReady.createNewFile());
             WebView decision = null;
@@ -625,7 +624,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
                 SystemClock.sleep(100);
             }
             assertNotNull("Decision card visibly rendered", decision);
-            assertAgentBubble(activity, "Your agent needs a choice. Review the card below.");
+            assertAgentBubble(activity, "Choose · Choose fixture");
             assertAgentReplyActions(activity, false);
             waitForOverlayWindows(app, 1);
             for (int attempt = 0; attempt < 100 && !message.getText().toString().contains("Review the options carefully."); attempt++) SystemClock.sleep(100);

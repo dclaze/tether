@@ -45,10 +45,10 @@ public final class AgentAttentionUiTest extends ActivityInstrumentationTestCase2
             assertReacting(animateUntil, homeJolt);
             expireReaction(animateUntil, toolbarJolt);
             assertTrue(listener.onDecision(source, choices));
-            assertTrue(message.getText().toString().contains("Your agent needs a choice."));
-            assertTrue(message.getText().toString().contains("Please review this with me."));
-            assertTrue("Preserved authored text retains its controls", replyActions.isShown());
-            assertTrue(message.getContentDescription().toString().contains("Review the card below."));
+            assertTrue(message.getText().toString().contains("Choose · Fixture decision"));
+            assertFalse(message.getText().toString().contains("Please review this with me."));
+            assertFalse("Decision takes priority", replyActions.isShown());
+            assertTrue(message.getContentDescription().toString().contains("Fixture decision"));
             assertReacting(animateUntil, toolbarJolt);
             expireReaction(animateUntil, toolbarJolt);
             assertTrue(listener.onCanvasAction("jolt_message", "Review the options carefully."));

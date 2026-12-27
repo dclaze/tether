@@ -117,7 +117,7 @@ public final class DirectViewerHostEndToEndTest extends ActivityInstrumentationT
             Object direct = field(activity,"directViewer");
             getInstrumentation().runOnMainSync(() -> browser.loadDataWithBaseURL("https://fixture.invalid/", "<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'><style>html,body,button{background:#ffed00;margin:0;width:100%;height:100%;border:0}</style><button onclick='window.taps=(window.taps||0)+1'>Background fixture</button>","text/html","UTF-8",null));
             waitForText(browser,"Background fixture");
-            clickButton("Share"); clickDialog("Keep connected");
+            clickButton("Share"); clickDialog("Pause instead of disconnecting when I switch apps"); clickDialog("Invite viewer");
             if (android.os.Build.VERSION.SDK_INT>=33 && context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED) clickPermission("Allow");
             Guest guest=join(copyInvitation("Copy viewer link"),"tether-viewer","Allow view-only");
             guest.send(new JSONObject().put("type","viewer_hello").put("name","Background guest"));
@@ -189,7 +189,7 @@ public final class DirectViewerHostEndToEndTest extends ActivityInstrumentationT
             context.getSharedPreferences(MainActivity.class.getName(),Context.MODE_PRIVATE).edit().putBoolean("joltPromptShown",true)
                 .putLong("tetherUpdateLastCheck",System.currentTimeMillis()).commit();
             activity=getActivity(); browser=(WebView)field(activity,"web"); Object direct=field(activity,"directViewer");
-            clickButton("Share"); clickDialog("Keep connected"); clickDialog("Don’t allow");
+            clickButton("Share"); clickDialog("Pause instead of disconnecting when I switch apps"); clickDialog("Invite viewer"); clickDialog("Don’t allow");
             Guest guest=join(copyInvitation("Copy viewer link"),"tether-viewer","Allow view-only");
             guest.send(new JSONObject().put("type","viewer_hello").put("name","Denied guest")); guest.state(false,false); guest.frame();
             assertNull("Notification denial does not start retention",ViewerSessionService.currentSession());
@@ -322,7 +322,7 @@ public final class DirectViewerHostEndToEndTest extends ActivityInstrumentationT
     private Guest join(JSONObject invite,String label,String approval) throws Exception {
         String base=invite.getString("origin"), id=invite.getString("id"), key=invite.getString("key"); long expires=invite.getLong("expiresAt");
         String token=request(base,"POST","/v1/rooms/"+id+"/join",invite.getString("inviteToken"),new JSONObject()).getString("peerToken");
-        clickDialog(approval);
+        clickDialog(approval); if ("Grant session".equals(approval)) clickDialog("Connect");
         return completeJoin(invite,token,label);
     }
     private Guest completeJoin(JSONObject invite,String token,String label)throws Exception{

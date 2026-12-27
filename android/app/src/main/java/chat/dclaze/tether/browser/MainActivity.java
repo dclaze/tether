@@ -64,10 +64,11 @@ public final class MainActivity extends Activity {
     private ValueAnimator connectionWidthAnimation;
     private Button homeMenu;
     private TextView homeTitle;
+    private TextView buildLabel;
     private TextView homeWelcome;
     private boolean assistantConnectedOnce;
     private boolean homeMode = true;
-    private Button agentStatus;
+    private ShareAction shareButton;
     private TextView agentMessage;
     private String authoredAgentMessage;
     private boolean agentActivityShown;
@@ -151,30 +152,42 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams addressLayout = new LinearLayout.LayoutParams(0, dp(54), 1); addressLayout.setMargins(dp(8),0,dp(7),0);
         toolbar.addView(address, addressLayout);
         joltButton = new JoltView(this);
-        joltButton.setContentDescription("Show floating Jolt");
-        joltButton.setOnClickListener(v -> requestJolt());
+        joltButton.setContentDescription("Jolt menu");
+        joltButton.setOnClickListener(v -> {
+            android.widget.PopupMenu menu = new android.widget.PopupMenu(this, joltButton);
+            menu.getMenu().add(agentState.startsWith("connected:") ? "Connected · Manage" : "Assistant")
+                .setOnMenuItemClickListener(item -> { showAgentMenu(); return true; });
+            menu.getMenu().add("Share").setOnMenuItemClickListener(item -> { shareButton.performClick(); return true; });
+            menu.getMenu().add("Jolt settings").setOnMenuItemClickListener(item -> { showJoltSettings(); return true; });
+            menu.getMenu().add("Home").setOnMenuItemClickListener(item -> { closeInteractiveContent(); showHome(); return true; });
+            menu.show();
+        });
         toolbar.addView(joltButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
         root.addView(toolbar);
         agentMessageRow = new LinearLayout(this);
         agentMessageRow.setOrientation(LinearLayout.VERTICAL);
-        agentMessageRow.setBackground(rounded(Color.rgb(249, 241, 252), 16));
+        GradientDrawable bubble = rounded(Color.rgb(255, 251, 255), 20);
+        bubble.setCornerRadii(new float[]{dp(20),dp(20),dp(4),dp(4),dp(20),dp(20),dp(20),dp(20)});
+        agentMessageRow.setBackground(bubble);
+        agentMessageRow.setElevation(dp(2));
         agentMessageRow.setVisibility(View.GONE);
         agentMessage = new TextView(this);
         agentMessage.setTextColor(Color.rgb(66, 39, 83));
-        agentMessage.setTextSize(16);
-        agentMessage.setPadding(dp(16), dp(8), dp(16), dp(8));
+        agentMessage.setTextSize(15);
+        agentMessage.setLineSpacing(dp(2), 1f);
+        agentMessage.setPadding(dp(14), dp(6), dp(14), dp(6));
         agentMessage.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         agentMessageRow.addView(agentMessage);
         agentReplyActions = new LinearLayout(this);
         agentReplyActions.setGravity(Gravity.END);
         agentReplyActions.setVisibility(View.GONE);
         Button replyToJolt = new Button(this); replyToJolt.setText("Reply"); replyToJolt.setAllCaps(false);
-        replyToJolt.setOnClickListener(v -> replyToJolt()); agentReplyActions.addView(replyToJolt);
+        replyToJolt.setOnClickListener(v -> replyToJolt()); styleSignalButton(replyToJolt); agentReplyActions.addView(replyToJolt);
         Button dismissMessage = new Button(this); dismissMessage.setText("Dismiss message"); dismissMessage.setAllCaps(false);
-        dismissMessage.setOnClickListener(v -> clearAgentMessage()); agentReplyActions.addView(dismissMessage);
+        dismissMessage.setOnClickListener(v -> clearAgentMessage()); styleSignalButton(dismissMessage); agentReplyActions.addView(dismissMessage);
         agentMessageRow.addView(agentReplyActions);
         LinearLayout.LayoutParams bubbleLayout = new LinearLayout.LayoutParams(-1, -2);
-        bubbleLayout.setMargins(dp(12), dp(4), dp(12), dp(4));
+        bubbleLayout.setMargins(dp(16), dp(8), dp(16), dp(8));
         root.addView(agentMessageRow, bubbleLayout);
         LinearLayout sharingBar = new LinearLayout(this);
         sharingBar.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
@@ -184,13 +197,7 @@ public final class MainActivity extends Activity {
         viewers.setGravity(Gravity.CENTER_VERTICAL);
         viewers.setVisibility(View.GONE);
         sharingBar.addView(viewers);
-        agentStatus = new Button(this);
-        agentStatus.setText("Assistant"); agentStatus.setAllCaps(false);
-        agentStatus.setTextColor(Color.rgb(66, 39, 83));
-        agentStatus.setBackground(rounded(Color.rgb(222, 197, 235), 18));
-        agentStatus.setOnClickListener(view -> showAgentMenu());
-        sharingBar.addView(agentStatus, new LinearLayout.LayoutParams(dp(104), dp(40)));
-        ShareAction shareButton = new ShareAction(this);
+        shareButton = new ShareAction(this);
         shareButton.setAllCaps(false);
         shareButton.setTextColor(Color.rgb(66, 39, 83));
         shareButton.setBackground(rounded(Color.rgb(222, 197, 235), 18));
@@ -312,6 +319,13 @@ public final class MainActivity extends Activity {
         SharedBrowsing.PointerOverlay pointers = new SharedBrowsing.PointerOverlay(this);
         browserSurface.addView(pointers, new FrameLayout.LayoutParams(-1, -1));
         root.addView(browserSurface, new LinearLayout.LayoutParams(-1, 0, 1));
+        buildLabel = new TextView(this);
+        buildLabel.setText("Preview " + BuildConfig.VERSION_CODE);
+        buildLabel.setGravity(Gravity.END);
+        buildLabel.setTextSize(12);
+        buildLabel.setTextColor(Color.rgb(96, 70, 110));
+        buildLabel.setPadding(dp(12), dp(4), dp(16), dp(8));
+        root.addView(buildLabel, new LinearLayout.LayoutParams(-1, -2));
         sharing = new SharedBrowsing(this, web, shareButton, viewers, pointers);
         agentListener = new AgentRendezvous.Listener() {
             @Override public void onState(String state) {
@@ -320,8 +334,8 @@ public final class MainActivity extends Activity {
                     if ("failed".equals(state)) connectionNoticeText = "Connection failed. Try again.";
                     else if ("invite-expired".equals(state)) connectionNoticeText = "Invitation expired. Add agent to try again.";
                     else if ("stopped".equals(state)) {
-                        if (!"failed".equals(agentState) && !"invite-expired".equals(agentState)) connectionNoticeText = "Connection closed. Tap Add agent to try again.";
-                    } else if ("invite-copied".equals(state)) connectionNoticeText = INVITATION_HINT;
+                        if (!"failed".equals(agentState) && !"invite-expired".equals(agentState)) connectionNoticeText = agent != null && agent.endNotice() != null ? agent.endNotice() : "Connection closed.";
+                    } else if ("invite-copied".equals(state)) connectionNoticeText = null;
                     else connectionNoticeText = null;
                 }
                 boolean newlyConnected = state.startsWith("connected:") && !agentState.startsWith("connected:");
@@ -373,7 +387,7 @@ public final class MainActivity extends Activity {
                     if (epoch != agentSessionEpoch || !agent.sendSuggestion(suggestion)) Toast.makeText(MainActivity.this, "Agent is no longer connected", Toast.LENGTH_SHORT).show();
                     else closeInteractiveContent();
                 }, choices);
-                if (shown) onAgentContent("Your agent needs a choice. Review the card below.");
+                if (shown) onAgentContent(signalSummary(source, true));
                 return shown;
             }
             @Override public boolean onOpenUi(String source) {
@@ -381,7 +395,7 @@ public final class MainActivity extends Activity {
                 boolean shown = showInteractiveContent(source, suggestion -> {
                     if (epoch != agentSessionEpoch || !agent.sendSuggestion(suggestion)) Toast.makeText(MainActivity.this, "Agent is no longer connected", Toast.LENGTH_SHORT).show();
                 });
-                if (shown) onAgentContent("Your agent sent something to review.");
+                if (shown) onAgentContent(signalSummary(source, false));
                 return shown;
             }
         };
@@ -447,15 +461,79 @@ public final class MainActivity extends Activity {
         else if (homeJolt.isShown()) homeJolt.react();
     }
 
+    private void styleSignalButton(Button button) {
+        button.setTextColor(Color.rgb(91,56,111));
+        button.setBackground(rounded(Color.rgb(239,224,247), 22));
+        button.setPadding(dp(16),0,dp(16),0);
+        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-2,dp(48));
+        layout.setMargins(0,0,dp(8),dp(8));
+        button.setLayoutParams(layout);
+    }
+
+    private void signalIn(View view, int offset) {
+        if (!ValueAnimator.areAnimatorsEnabled()) return;
+        view.animate().cancel();
+        view.setAlpha(.35f);
+        view.setTranslationY(dp(offset));
+        view.animate().translationY(0).alpha(1).setDuration(260)
+            .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+    }
+
+    static String signalSummary(String source, boolean choice) {
+        String prefix = choice ? "Choose" : "Review";
+        for (String component : new String[]{"CardHeader(", "TextContent("}) {
+            int start = source.indexOf(component);
+            if (start < 0) continue;
+            try {
+                Object title = new org.json.JSONTokener(source.substring(start + component.length())).nextValue();
+                if (!(title instanceof String)) continue;
+                String clean = ((String)title).replaceAll("[*_~`]", "").replaceAll("[\\p{Cntrl}\\p{Cf}\\s]+", " ").trim();
+                if (clean.isEmpty()) continue;
+                if (clean.codePointCount(0, clean.length()) > 65)
+                    clean = clean.substring(0,clean.offsetByCodePoints(0,62)).trim() + "…";
+                return prefix + " · " + clean;
+            } catch (org.json.JSONException ignored) { }
+        }
+        return choice ? "Pick an option below." : "New card to review.";
+    }
+
+    private final Runnable hideRoutineCue = () -> {
+        if (!agentActivityShown || interactiveSurface != null) return;
+        if (authoredAgentMessage == null) clearAgentMessage();
+        else {
+            agentActivityShown = false;
+            agentMessage.setText("Jolt · " + authoredAgentMessage);
+            agentMessage.setContentDescription(agentMessage.getText());
+            agentMessageRow.setAlpha(1f);
+        }
+    };
+    private final Runnable fadeRoutineCue = () -> {
+        if (agentActivityShown && interactiveSurface == null)
+            agentMessageRow.animate().alpha(0).setDuration(170).withEndAction(hideRoutineCue).start();
+    };
+
     private void showAgentBubble(String message, boolean authored, boolean showFloating) {
+        agentMessageRow.removeCallbacks(fadeRoutineCue);
+        agentMessageRow.animate().cancel();
+        agentMessageRow.setAlpha(1f);
+        if (!authored && interactiveSurface == null) agentMessageRow.postDelayed(fadeRoutineCue, 3000);
         if (authored) authoredAgentMessage = message;
         agentActivityShown = !authored;
         String text = "Jolt · " + message;
-        if (!authored && authoredAgentMessage != null) text += "\n" + authoredAgentMessage;
+        if (!authored && interactiveSurface == null && authoredAgentMessage != null) text += "\n" + authoredAgentMessage;
         agentMessage.setText(text);
         agentMessage.setContentDescription(text);
-        agentReplyActions.setVisibility(authoredAgentMessage == null ? View.GONE : View.VISIBLE);
+        agentReplyActions.setVisibility(authoredAgentMessage == null || (!authored && interactiveSurface != null) ? View.GONE : View.VISIBLE);
         agentMessageRow.setVisibility(View.VISIBLE);
+        signalIn(agentMessageRow, -8);
+        if (ValueAnimator.areAnimatorsEnabled() && joltButton.isShown()) {
+            joltButton.animate().cancel();
+            joltButton.setScaleX(1.23f);
+            joltButton.setScaleY(1.23f);
+            joltButton.setRotation(-14f);
+            joltButton.animate().scaleX(1).scaleY(1).rotation(0).setDuration(430)
+                .setInterpolator(new android.view.animation.OvershootInterpolator(2f)).start();
+        }
         joltButton.react();
         reactVisibleHomeJolt();
         if (showFloating && joltActive) {
@@ -473,6 +551,8 @@ public final class MainActivity extends Activity {
         authoredAgentMessage = null;
         agentActivityShown = false;
         if (agentMessage == null) return;
+        agentMessageRow.removeCallbacks(fadeRoutineCue);
+        agentMessageRow.animate().cancel();
         agentMessage.setText("");
         agentMessage.setContentDescription(null);
         agentReplyActions.setVisibility(View.GONE);
@@ -587,11 +667,6 @@ public final class MainActivity extends Activity {
         super.onRequestPermissionsResult(requestCode, permissions, results);
         if (requestCode == 492) finishPairingPermissions(results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
         if (requestCode == 491 && directViewer != null) directViewer.notificationsResult(results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
-        if (requestCode == 493 && results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            connectionNoticeText = "Invitation copied. Watch for a request.";
-            connectionNotice.setText(connectionNoticeText);
-            connectionNotice.setVisibility(View.VISIBLE);
-        }
         if (requestCode == 490 && results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             getPreferences(MODE_PRIVATE).edit().putBoolean("agentRestoreJolt", true).putBoolean("agentBackgroundAttention", true).apply();
             Toast.makeText(this, "Background Jolt attention starts with your next approved connection.", Toast.LENGTH_LONG).show();
@@ -632,7 +707,7 @@ public final class MainActivity extends Activity {
         switch (agentState) {
             case "creating-room": homeLabel = "Preparing invitation…"; toolbarLabel = "Preparing"; break;
             case "invite-ready": homeLabel = "Invitation ready"; toolbarLabel = "Invite"; break;
-            case "invite-copied": homeLabel = "Waiting for assistant"; toolbarLabel = "Waiting"; break;
+            case "invite-copied": homeLabel = "Waiting for agent"; toolbarLabel = "Waiting"; break;
             case "approval-pending": homeLabel = "Review connection"; toolbarLabel = "Review"; break;
             case "connecting": case "pairing-connecting": homeLabel = "Connecting assistant…"; toolbarLabel = "Connecting"; break;
             case "pairing-waiting": homeLabel = "Assistant paired · waiting"; toolbarLabel = "Paired"; break;
@@ -647,7 +722,8 @@ public final class MainActivity extends Activity {
         boolean connected = agentState.startsWith("connected:");
         connectAgent.setContentDescription(connected ? "Assistant connected. Open connection details" : homeLabel);
         animateConnectionWidth(connected, newlyConnected);
-        agentStatus.setText(toolbarLabel);
+        joltButton.setConnected(connected);
+        joltButton.setContentDescription("Jolt menu · " + toolbarLabel);
         connectionNotice.setText(connectionNoticeText);
         connectionNotice.setVisibility(homeMode && interactiveSurface == null && connectionNoticeText != null ? View.VISIBLE : View.GONE);
         homeWelcome.setVisibility(homeMode && interactiveSurface == null && !assistantConnectedOnce ? View.VISIBLE : View.GONE);
@@ -715,7 +791,7 @@ public final class MainActivity extends Activity {
             boolean copied = "invite-copied".equals(agentState);
             String expiry = invitationExpiryLabel();
             if (!expiry.isEmpty()) expiry = "\n\n" + expiry + ".";
-            agentMenu = new AlertDialog.Builder(this).setTitle(copied ? "Waiting for assistant" : "Invite assistant")
+            agentMenu = new AlertDialog.Builder(this).setTitle(copied ? "Waiting for agent" : "Invite assistant")
                 .setMessage((copied ? INVITATION_HINT : "Copy this invitation to a trusted chat. Approve here.") + expiry)
                 .setNegativeButton("Cancel connection", (dialog, which) -> agent.stopByOwner())
                 .setNeutralButton("Jolt settings", (dialog, which) -> new Handler(Looper.getMainLooper()).post(this::agentJoltSettings))
@@ -724,16 +800,12 @@ public final class MainActivity extends Activity {
                         boolean canAlert = agent.pendingBackgroundWatchStarted() && ((Settings.canDrawOverlays(this) && PendingAgentRequestService.joltPreparationStarted(agent))
                             || AgentSessionService.notificationsVisible(this, "agent-invitation-alert"));
                         if (!canAlert) {
-                            connectionNoticeText = "Paste in a trusted chat. Return here to approve.";
-                            connectionNotice.setText(connectionNoticeText);
-                            connectionNotice.setVisibility(View.VISIBLE);
                             if (agent.pendingBackgroundWatchStarted() && !Settings.canDrawOverlays(this)
                                 && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                                 != android.content.pm.PackageManager.PERMISSION_GRANTED)
                                 requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 493);
                         }
-                        Toast.makeText(this, canAlert ? "Invitation copied" : "Invitation copied. Enable notifications or floating Jolt to see requests outside Tether.",
-                            canAlert ? Toast.LENGTH_SHORT : Toast.LENGTH_LONG).show();
+                        Toast.makeText(this, "Invitation copied", Toast.LENGTH_SHORT).show();
                     }
                     else Toast.makeText(this, "Invitation unavailable", Toast.LENGTH_SHORT).show();
                 }).show();
@@ -802,10 +874,11 @@ public final class MainActivity extends Activity {
         address.setVisibility(presentation || visible ? View.GONE : View.VISIBLE);
         browserToolbar.setGravity(presentation ? Gravity.END | Gravity.CENTER_VERTICAL : Gravity.CENTER_VERTICAL);
         homeScroll.setVisibility(visibility);
+        buildLabel.setVisibility(visibility);
         homeTitle.setVisibility(visibility);
         homeWelcome.setVisibility(visible && !assistantConnectedOnce ? View.VISIBLE : View.GONE);
         homeMenu.setVisibility(visibility);
-        agentStatus.setVisibility(visible ? View.GONE : View.VISIBLE);
+        shareButton.setVisibility(visible ? View.VISIBLE : View.GONE);
         hero.setVisibility(visibility);
         connectAgent.setVisibility(visibility);
         connectionNotice.setVisibility(visible && connectionNoticeText != null ? View.VISIBLE : View.GONE);
@@ -843,11 +916,17 @@ public final class MainActivity extends Activity {
             });
             interactiveSurface = new LinearLayout(this);
             interactiveSurface.setOrientation(LinearLayout.VERTICAL);
-            interactiveSurface.setBackgroundColor(Color.WHITE);
+            interactiveSurface.setBackgroundColor(Color.rgb(239, 224, 247));
             Button close = new Button(this);
             close.setText(decisionChoices == null ? "Close" : "Close decision card"); close.setAllCaps(false);
             close.setOnClickListener(view -> closeInteractiveContent());
+            styleSignalButton(close);
+            LinearLayout.LayoutParams closeLayout = (LinearLayout.LayoutParams) close.getLayoutParams();
+            closeLayout.gravity = Gravity.END;
+            closeLayout.setMargins(0,0,dp(12),0);
+            close.setBackground(rounded(Color.rgb(249,241,252),24));
             interactiveSurface.addView(close);
+            signalIn(interactiveSurface, 18);
             interactiveSurface.addView(interactiveRenderer.getView(), new LinearLayout.LayoutParams(-1, 0, 1));
             browserSurface.addView(interactiveSurface, new FrameLayout.LayoutParams(-1, -1));
             updateMode();
@@ -877,6 +956,7 @@ public final class MainActivity extends Activity {
                 if (authoredAgentMessage == null) clearAgentMessage();
                 else {
                     agentActivityShown = false;
+                    agentReplyActions.setVisibility(View.VISIBLE);
                     String text = "Jolt · " + authoredAgentMessage;
                     agentMessage.setText(text);
                     agentMessage.setContentDescription(text);
@@ -999,7 +1079,6 @@ public final class MainActivity extends Activity {
     private void startJolt() { startForegroundService(new Intent(this, JoltService.class)); }
     private void setJoltActive(boolean active) {
         joltActive = active;
-        if (joltButton != null) joltButton.setContentDescription(active ? "Jolt is on; open controls" : "Show floating Jolt");
         if (homeJolt != null) homeJolt.setContentDescription("Jolt settings");
     }
     private void refreshJoltState() {

@@ -411,7 +411,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         return waitingForPeer ? expires : 0;
     }
 
-    static final String INVITATION_PROMPT = "Please connect to my Tether using the private invitation below. Use tether_connect with a private file (mode 0600) containing this text, or the local clipboard if available. Wait for my approval in Tether before taking actions. Keep this invitation private.";
+    static final String INVITATION_PROMPT = "Please connect to my Tether using the private invitation below. Use tether_connect with the JSON alone in a private file (mode 0600). MCP setup if needed: https://github.com/dclaze/tether/blob/main/webrtc-proof/ANDROID-INTEGRATION.md . Wait for my approval in Tether before taking actions. Keep this invitation private.";
 
     public boolean copyInvite() {
         requireMain();
@@ -481,7 +481,8 @@ public final class AgentRendezvous implements AgentPeer.Listener {
 
     String privateInvitation() {
         requireMain();
-        if (!foreground || room == null || !waitingForPeer || !BrokerDeadline.live(expires)) return null;
+        if (!foreground || room == null || !waitingForPeer || !BrokerDeadline.live(expires)
+                || (viewerMode && expires <= System.currentTimeMillis())) return null;
         try {
             JSONObject invitation = new JSONObject().put("origin", base).put("id", room).put("inviteToken", inviteToken).put("key", key).put("expiresAt", expires);
             if (viewerMode) invitation.put("role", "viewer");
@@ -529,8 +530,11 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         if (foreground && pendingPeer && !approved) peer.reviewPendingConnection();
     }
 
+    String endNotice() { return peer.endNotice(); }
+
     public void stopByOwner() {
         requireMain();
+        peer.clearEndNotice();
         if (!viewerMode) AgentSelfUpdate.cancelOnRevocation(context);
         if (!viewerMode && !approved) pendingCloseReason = "cancelled";
         stop();

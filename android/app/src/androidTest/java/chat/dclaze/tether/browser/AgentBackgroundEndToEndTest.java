@@ -91,7 +91,7 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
             }
             assertTrue(pending.renameTo(invitation));
             assertGrantActionsVisible(context);
-            click(grantSession ? "Grant session" : "Ask each time");
+            click(grantSession ? "Grant session" : "Ask each time"); click("Connect");
             Field agentField = MainActivity.class.getDeclaredField("agent");
             agentField.setAccessible(true);
             AgentRendezvous agent = (AgentRendezvous) agentField.get(activity);
