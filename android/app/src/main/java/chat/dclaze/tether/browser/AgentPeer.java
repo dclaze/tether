@@ -221,16 +221,17 @@ public final class AgentPeer {
         options.setPadding(consentDp(24), consentDp(8), consentDp(24), consentDp(8));
         android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
         scroll.addView(options);
-        if (profile != null) consentText(options, profile.name + " · Identity not verified");
-        if (stunServer != null) consentText(options, "STUN can see your public IP.");
-        consentChoice(options, "Ask each time", "Review every action. Leaving Tether disconnects.", () -> {
+        if (profile != null) consentText(options, profile.name + " · Unverified name");
+        if (stunServer != null) consentText(options, "stun:stun.l.google.com:19302".equals(stunServer)
+            ? "Google sees your IP to connect you." : "The connection service sees your IP.");
+        consentChoice(options, "Ask each time", "Review each action. Leaving ends access.", () -> {
             dismissConnectionDialog();
             allowConnection(requestGeneration, false);
         });
         android.widget.CheckBox persistent = new android.widget.CheckBox(activity);
         persistent.setText("Keep this pairing until I revoke it");
-        consentText(options, "Allow routine view and control of visible Tether and Jolt. Some sensitive actions still ask for approval.");
-        consentText(options, "Leaving disconnects unless background Jolt is separately enabled for a session grant. Page access pauses in the background. Disconnect ends access.");
+        consentText(options, "Control Tether and Jolt until disconnect. Sensitive actions may still ask.");
+        consentText(options, "Leaving ends access unless background Jolt is on. Pages pause.");
         if (offered) {
             consentText(options, "Persistent pairing applies only to Grant session.");
             options.addView(persistent);
@@ -255,6 +256,7 @@ public final class AgentPeer {
         if (profile != null && profile.avatar != null) {
             consent.setIcon(new android.graphics.drawable.BitmapDrawable(activity.getResources(), profile.avatar));
         }
+        JoltOverlayControl.clearPrompt(activity);
         dialog = consent.setTitle("Approve assistant?")
             .setView(scroll)
             .setNegativeButton("Deny", (ignored, which) -> { listener.onConnectionRejected("denied"); stop(); })

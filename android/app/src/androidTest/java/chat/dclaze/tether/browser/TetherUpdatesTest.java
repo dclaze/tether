@@ -68,6 +68,23 @@ public final class TetherUpdatesTest extends AndroidTestCase {
         AgentSelfUpdate.setEnabled(getContext(), false);
     }
 
+    public void testAutomaticChecksRetryAndRecoverFromClockChange() {
+        long now = 100_000_000L;
+        assertTrue(TetherUpdates.due(now, 0, 0));
+        assertFalse(TetherUpdates.due(now, now - 899999, 0));
+        assertFalse(TetherUpdates.due(now, 0, now - 299999));
+        assertTrue(TetherUpdates.due(now, now - 900000, now - 300000));
+        assertTrue(TetherUpdates.due(now, now + 1, now + 1));
+    }
+
+    public void testStandardPreviewAfterDiagnostics() throws Exception {
+        String diagnostic = "android-preview-20261221-26-diagnostics";
+        String standard = "android-preview-20261227-27";
+        JSONArray feed = new JSONArray().put(release(diagnostic, url(diagnostic)));
+        assertNull(TetherUpdates.selectRelease(feed));
+        assertEquals(standard, TetherUpdates.selectRelease(feed.put(release(standard, url(standard)))).tag);
+    }
+
     private JSONObject release(String tag, String url) throws Exception {
         return new JSONObject().put("tag_name", tag).put("draft", false).put("prerelease", true)
             .put("assets", new JSONArray().put(new JSONObject().put("name", "tether-browser-preview.apk")

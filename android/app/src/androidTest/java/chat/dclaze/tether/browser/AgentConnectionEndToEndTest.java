@@ -155,7 +155,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             long remaining = pasted.getLong("expiresAt") - System.currentTimeMillis();
             assertTrue("New assistant invitation is approximately ten minutes", remaining > 590_000 && remaining <= 605_000);
             awaitVisible("Waiting for assistant");
-            awaitVisible("Invitation copied. Paste in a trusted chat and approve the request in Tether. Anyone who sees the invitation may try to connect. You still approve.");
+            awaitVisible("Paste in a trusted chat. Approve here.");
             awaitVisible("Cancel invitation");
             Field expiryLabel = MainActivity.class.getDeclaredField("invitationExpiry");
             expiryLabel.setAccessible(true);
@@ -313,12 +313,12 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             instrumentation.runOnMainSync(() -> gatherLabels(consent, labels));
             int askIndex = labels.indexOf("Ask each time"), grantIndex = labels.indexOf("Grant session");
             assertTrue(askIndex >= 0 && grantIndex > askIndex);
-            assertTrue(labels.indexOf("Allow routine view and control of visible Tether and Jolt. Some sensitive actions still ask for approval.") >= 0);
-            assertTrue(labels.indexOf("Allow routine view and control of visible Tether and Jolt. Some sensitive actions still ask for approval.") < grantIndex);
-            assertTrue(labels.indexOf("Leaving disconnects unless background Jolt is separately enabled for a session grant. Page access pauses in the background. Disconnect ends access.") > askIndex);
-            assertTrue(labels.indexOf("Leaving disconnects unless background Jolt is separately enabled for a session grant. Page access pauses in the background. Disconnect ends access.") < grantIndex);
+            assertTrue(labels.indexOf("Control Tether and Jolt until disconnect. Sensitive actions may still ask.") >= 0);
+            assertTrue(labels.indexOf("Control Tether and Jolt until disconnect. Sensitive actions may still ask.") < grantIndex);
+            assertTrue(labels.indexOf("Leaving ends access unless background Jolt is on. Pages pause.") > askIndex);
+            assertTrue(labels.indexOf("Leaving ends access unless background Jolt is on. Pages pause.") < grantIndex);
             if (!BuildConfig.AGENT_STUN_SERVER.isEmpty()) {
-                int ipIndex = labels.indexOf("STUN can see your public IP.");
+                int ipIndex = labels.indexOf("stun:stun.l.google.com:19302".equals(BuildConfig.AGENT_STUN_SERVER) ? "Google sees your IP to connect you." : "The connection service sees your IP.");
                 assertTrue(ipIndex >= 0 && ipIndex < askIndex);
             }
             instrumentation.runOnMainSync(() -> {

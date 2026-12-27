@@ -50,21 +50,34 @@ public final class TetherUpdates {
         check(activity, false);
     }
 
+    static boolean due(long now, long lastCheck, long lastAttempt) {
+        return (now < lastCheck || now - lastCheck >= 15 * 60_000L)
+            && (now < lastAttempt || now - lastAttempt >= 5 * 60_000L);
+    }
+
     public static void checkQuietly(Activity activity) {
         long lastCheck = activity.getPreferences(Context.MODE_PRIVATE).getLong("tetherUpdateLastCheck", 0);
-        if (System.currentTimeMillis() - lastCheck < 24 * 60 * 60 * 1000L) return;
+        if (!due(System.currentTimeMillis(), lastCheck,
+                activity.getPreferences(Context.MODE_PRIVATE).getLong("tetherUpdateAttempt", 0))) return;
         check(activity, true);
     }
 
     private static void check(Activity activity, boolean quiet) {
         if (AgentSelfUpdate.inProgress(activity) || !CHECKING.compareAndSet(false, true)) return;
-        if (quiet) activity.getPreferences(Context.MODE_PRIVATE).edit().putLong("tetherUpdateLastCheck", System.currentTimeMillis()).apply();
+        if (quiet) activity.getPreferences(Context.MODE_PRIVATE).edit().putLong("tetherUpdateAttempt", System.currentTimeMillis()).apply();
         WORKER.execute(() -> {
             File apk = null;
             try {
                 Release release = selectRelease(new JSONArray(new String(read(RELEASES, 2 * 1024 * 1024, true), java.nio.charset.StandardCharsets.UTF_8)));
                 if (release == null) throw new IllegalStateException("No Android preview release found.");
                 PackageInfo installed = installedPackage(activity);
+                android.content.SharedPreferences prefs = activity.getPreferences(Context.MODE_PRIVATE);
+                long sincePrompt = System.currentTimeMillis() - prefs.getLong("updatePromptTime", 0);
+                if (quiet && release.tag.equals(prefs.getString("updatePromptTag", ""))
+                        && sincePrompt >= 0 && sincePrompt < 86_400_000L) {
+                    prefs.edit().putLong("tetherUpdateLastCheck", System.currentTimeMillis()).apply();
+                    return;
+                }
                 if (quiet && release.tag.equals(activity.getPreferences(Context.MODE_PRIVATE).getString("tetherUpdateCheckedTag", ""))
                         && versionCode(installed) == activity.getPreferences(Context.MODE_PRIVATE).getLong("tetherUpdateCheckedVersion", -1)) {
                     activity.getPreferences(Context.MODE_PRIVATE).edit().putLong("tetherUpdateLastCheck", System.currentTimeMillis()).apply();
@@ -89,11 +102,17 @@ public final class TetherUpdates {
                     if (!quiet) showMessage(activity, "You're up to date", "No newer compatible preview is available.");
                 } else {
                     JoltOverlayControl.showPrompt(activity, JoltPrompt.UPDATE_READY);
-                    if (quiet) activity.getPreferences(Context.MODE_PRIVATE).edit().remove("tetherUpdateCheckedTag").apply();
+                    activity.getPreferences(Context.MODE_PRIVATE).edit().remove("tetherUpdateCheckedTag").apply();
                     File verified = apk;
                     apk = null;
                     MAIN.post(() -> {
-                        if (activity.isFinishing() || activity.isDestroyed()) { verified.delete(); return; }
+                        if (activity.isFinishing() || activity.isDestroyed() || (quiet && !activity.hasWindowFocus())) {
+                            verified.delete();
+                            prefs.edit().remove("tetherUpdateLastCheck").apply();
+                            return;
+                        }
+                        prefs.edit().putString("updatePromptTag", release.tag)
+                            .putLong("updatePromptTime", System.currentTimeMillis()).apply();
                         new AlertDialog.Builder(activity)
                             .setTitle("Update available")
                             .setMessage("Tether " + candidate.versionName + " is ready. Android will ask you to confirm installation.")

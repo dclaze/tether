@@ -95,7 +95,7 @@ public final class MainActivity extends Activity {
     private TetherOpenUI interactiveRenderer;
     private java.util.Set<String> currentDecisionOptions;
     private long currentDecisionEpoch;
-    private static final String INVITATION_WARNING = "Anyone who sees the invitation may try to connect. You still approve.";
+    private static final String INVITATION_HINT = "Paste in a trusted chat. Approve here.";
     private static final String RADIO_ORIGIN = "https://radio-club-study-2026.dclaze.chatgpt.site";
 
     @Override public void onCreate(Bundle state) {
@@ -321,7 +321,7 @@ public final class MainActivity extends Activity {
                     else if ("invite-expired".equals(state)) connectionNoticeText = "Invitation expired. Add agent to try again.";
                     else if ("stopped".equals(state)) {
                         if (!"failed".equals(agentState) && !"invite-expired".equals(agentState)) connectionNoticeText = "Connection closed. Tap Add agent to try again.";
-                    } else if ("invite-copied".equals(state)) connectionNoticeText = "Invitation copied. Paste in a trusted chat and approve the request in Tether. " + INVITATION_WARNING;
+                    } else if ("invite-copied".equals(state)) connectionNoticeText = INVITATION_HINT;
                     else connectionNoticeText = null;
                 }
                 boolean newlyConnected = state.startsWith("connected:") && !agentState.startsWith("connected:");
@@ -402,7 +402,6 @@ public final class MainActivity extends Activity {
             homeMode = state.getBoolean("homeMode", true);
             updateMode();
         }
-        if (state == null) root.post(() -> TetherUpdates.checkQuietly(this));
         if (state == null && !Intent.ACTION_VIEW.equals(getIntent().getAction()) && !Settings.canDrawOverlays(this) && !getPreferences(MODE_PRIVATE).getBoolean("joltPromptShown", false)) {
             getPreferences(MODE_PRIVATE).edit().putBoolean("joltPromptShown", true).apply();
             root.post(this::requestJolt);
@@ -589,7 +588,7 @@ public final class MainActivity extends Activity {
         if (requestCode == 492) finishPairingPermissions(results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
         if (requestCode == 491 && directViewer != null) directViewer.notificationsResult(results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
         if (requestCode == 493 && results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            connectionNoticeText = "Invitation copied. Tether can notify you when your assistant requests approval.";
+            connectionNoticeText = "Invitation copied. Watch for a request.";
             connectionNotice.setText(connectionNoticeText);
             connectionNotice.setVisibility(View.VISIBLE);
         }
@@ -717,7 +716,7 @@ public final class MainActivity extends Activity {
             String expiry = invitationExpiryLabel();
             if (!expiry.isEmpty()) expiry = "\n\n" + expiry + ".";
             agentMenu = new AlertDialog.Builder(this).setTitle(copied ? "Waiting for assistant" : "Invite assistant")
-                .setMessage((copied ? "Invitation copied. Paste it in a trusted chat and approve the request in Tether." : "Copy the private invitation and paste it in a trusted chat. Approve the request in Tether before it expires.") + " " + INVITATION_WARNING + expiry)
+                .setMessage((copied ? INVITATION_HINT : "Copy this invitation to a trusted chat. Approve here.") + expiry)
                 .setNegativeButton("Cancel connection", (dialog, which) -> agent.stopByOwner())
                 .setNeutralButton("Jolt settings", (dialog, which) -> new Handler(Looper.getMainLooper()).post(this::agentJoltSettings))
                 .setPositiveButton("Copy invitation", (dialog, which) -> {
@@ -725,7 +724,7 @@ public final class MainActivity extends Activity {
                         boolean canAlert = agent.pendingBackgroundWatchStarted() && ((Settings.canDrawOverlays(this) && PendingAgentRequestService.joltPreparationStarted(agent))
                             || AgentSessionService.notificationsVisible(this, "agent-invitation-alert"));
                         if (!canAlert) {
-                            connectionNoticeText = "Invitation copied. Open Tether to review requests; enable notifications or floating Jolt for alerts outside Tether.";
+                            connectionNoticeText = "Paste in a trusted chat. Return here to approve.";
                             connectionNotice.setText(connectionNoticeText);
                             connectionNotice.setVisibility(View.VISIBLE);
                             if (agent.pendingBackgroundWatchStarted() && !Settings.canDrawOverlays(this)
@@ -936,9 +935,20 @@ public final class MainActivity extends Activity {
             }).show();
         if (help.getWindow() != null) help.getWindow().setBackgroundDrawable(rounded(Color.rgb(248, 238, 252), 22));
     }
+    private final Handler updateHandler = new Handler(Looper.getMainLooper());
+    private final Runnable updatePoll = new Runnable() {
+        @Override public void run() {
+            if (!foreground || isFinishing() || isDestroyed()) return;
+            TetherUpdates.checkQuietly(MainActivity.this);
+            updateHandler.postDelayed(this, 5 * 60_000L);
+        }
+    };
+
     @Override protected void onResume() {
         super.onResume();
         foreground = true;
+        updateHandler.removeCallbacks(updatePoll);
+        updateHandler.post(updatePoll);
         if (agentListener != null) { agent = AgentRendezvous.attach(this, web, agentListener, AgentSessionService.backgroundLifecycle()); agent.onForeground(); updateInvitationDetails(); }
         if (directViewer != null) directViewer.onForeground();
         consumeAgentLink();
@@ -978,6 +988,11 @@ public final class MainActivity extends Activity {
         if (uri == null || agent == null || !agent.adoptAgentLink(uri.toString())) {
             Toast.makeText(this, "Invitation expired, invalid, or another agent is active", Toast.LENGTH_LONG).show();
         }
+    }
+
+    @Override protected void onStop() {
+        updateHandler.removeCallbacks(updatePoll);
+        super.onStop();
     }
 
     @Override protected void onPause() { foreground = false; dismissAgentMenu(); if (agent != null) agent.detach(this); if (sharing != null) sharing.stop(); if (directViewer != null) directViewer.onBackground(); if (joltButton != null) joltButton.setAwake(false); if (homeJolt != null) homeJolt.setAwake(false); if (harnessConnection != null) harnessConnection.setActive(false); super.onPause(); }
