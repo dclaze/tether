@@ -22,7 +22,6 @@ final class JoltView extends View {
     private final Path body = new Path();
     private final Path mouth = new Path();
     private final Path brows = new Path();
-    private final Shader blush = new RadialGradient(0, 0, .072f, 0x91ff8cae, 0x00ff8cae, Shader.TileMode.CLAMP);
     private final Shader smile = new RadialGradient(0, .085f, .11f, 0xffa53b72, 0xff3c203f, Shader.TileMode.CLAMP);
     private final Path eyeAperture = new Path();
     private final Path electricity = new Path();
@@ -177,14 +176,6 @@ final class JoltView extends View {
         canvas.translate(.5f + gazeX * .55f, .50f + gazeY * .6f - .012f * joy);
         canvas.rotate(3f * beat + 1.7f * glance);
         for (int side = -1; side <= 1; side += 2) {
-            canvas.save();
-            canvas.translate(side * .137f, .026f - .011f * joy);
-            canvas.scale(1, .62f);
-            paint.setColor(Color.WHITE);
-            paint.setShader(blush);
-            canvas.drawCircle(0, 0, .072f, paint);
-            paint.setShader(null);
-            canvas.restore();
             canvas.save();
             canvas.scale(side, 1);
             float lift = -.151f - .016f * joy - .009f * side * glance;
