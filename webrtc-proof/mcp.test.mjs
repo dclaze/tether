@@ -119,6 +119,20 @@ test('a new connection resets old diagnostics and old events cannot corrupt it',
   assert.deepEqual(bridge.status().pairingDiagnostics, ['ready']);
 });
 
+test('established channel loss retains only a fixed category until the next join', async t => {
+  let child;
+  const bridge = new AgentPeerBridge({ start: () => (child = new FakeChild()) });
+  t.after(() => bridge.child && bridge.fail(bridge.child));
+  bridge.connect();
+  child.send({type:'open',path:'direct'});
+  await waitFor(() => bridge.status().state === 'connected');
+  child.send({type:'closed',reason:'private detail'});
+  await waitFor(() => bridge.status().state === 'closed');
+  assert.equal(bridge.status().lastFailureStage, 'connected');
+  assert.equal(bridge.status().lastFailureReason, 'channel-closed');
+  assert.equal(bridge.connect().lastFailureReason, undefined);
+});
+
 test('closure failure metadata is retained briefly and does not leak arbitrary values', async t => {
   const child = new FakeChild();
   const bridge = new AgentPeerBridge({ start: () => child, diagnosticRetention: 200 });

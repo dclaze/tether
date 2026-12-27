@@ -319,17 +319,21 @@ export class AgentPeerBridge {
         if (this.events.length > 64) this.events.shift();
       }
     } else if (event.type === 'closed' || event.type === 'failed' || event.type === 'error') {
-      this.fail(child, false, event.type === 'failed' ? event : null);
+      this.fail(child, false, event.type === 'failed' ? event :
+        event.type === 'closed' && this.state === 'connected' ? { reason: 'channel-closed' } : null);
     }
   }
 
   recordFailure(timedOut, failure) {
-    if (this.state === 'closing' || this.state === 'connected' || !this.stage) return;
-    if (!timedOut && !failure && this.lastFailureStage === this.stage) return;
-    this.lastFailureStage = this.stage;
+    if (this.state === 'closing') return;
+    const connected = this.state === 'connected';
+    if (!connected && !this.stage) return;
+    if (!connected && !timedOut && !failure && this.lastFailureStage === this.stage) return;
+    this.lastFailureStage = connected ? 'connected' : this.stage;
     this.lastFailureReason = timedOut ? 'invitation-timeout' : 'helper-failed';
     this.lastFailureHttpStatus = null;
     if (failure?.reason === 'invitation-expired') this.lastFailureReason = 'invitation-expired';
+    if (connected && failure?.reason === 'channel-closed') this.lastFailureReason = 'channel-closed';
     if (['phone-denied', 'phone-cancelled', 'phone-expired', 'phone-error', 'phone-ended'].includes(failure?.reason)) this.lastFailureReason = failure.reason;
     if (failure?.reason === 'signaling-http' && Number.isInteger(failure.httpStatus)
       && failure.httpStatus >= 400 && failure.httpStatus <= 599) {
