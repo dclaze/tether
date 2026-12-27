@@ -71,9 +71,9 @@ public final class TetherOpenUIRenderTest extends ActivityInstrumentationTestCas
         assertTrue("Interactive content must have usable vertical space", renderedHeight.get() >= 100 * activity.getResources().getDisplayMetrics().density);
         getInstrumentation().runOnMainSync(() -> {
             try {
-                java.lang.reflect.Field field = MainActivity.class.getDeclaredField("interactiveSurface");
+                java.lang.reflect.Field field = MainActivity.class.getDeclaredField("browserBack");
                 field.setAccessible(true);
-                ((ViewGroup) field.get(activity)).getChildAt(0).performClick();
+                ((android.view.View) field.get(activity)).performClick();
             } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
         });
         assertNull("Close must remove the renderer", webView.get().getParent());

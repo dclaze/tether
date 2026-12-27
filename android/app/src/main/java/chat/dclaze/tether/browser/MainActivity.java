@@ -47,6 +47,7 @@ public final class MainActivity extends Activity {
     private EditText address;
     private LinearLayout browserToolbar;
     private Button browserBack;
+    private TextView cardTitle;
     private ProgressBar progress;
     private boolean awaitingOverlayPermission;
     private boolean awaitingAppInfo;
@@ -151,6 +152,14 @@ public final class MainActivity extends Activity {
         });
         LinearLayout.LayoutParams addressLayout = new LinearLayout.LayoutParams(0, dp(54), 1); addressLayout.setMargins(dp(8),0,dp(7),0);
         toolbar.addView(address, addressLayout);
+        cardTitle = new TextView(this);
+        cardTitle.setTextSize(16);
+        cardTitle.setTextColor(Color.WHITE);
+        cardTitle.setSingleLine(true);
+        cardTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        cardTitle.setGravity(Gravity.CENTER);
+        cardTitle.setVisibility(View.GONE);
+        toolbar.addView(cardTitle, new LinearLayout.LayoutParams(0, dp(48), 1));
         joltButton = new JoltView(this);
         joltButton.setContentDescription("Jolt menu");
         joltButton.setOnClickListener(v -> {
@@ -524,8 +533,10 @@ public final class MainActivity extends Activity {
         agentMessage.setText(text);
         agentMessage.setContentDescription(text);
         agentReplyActions.setVisibility(authoredAgentMessage == null || (!authored && interactiveSurface != null) ? View.GONE : View.VISIBLE);
-        agentMessageRow.setVisibility(View.VISIBLE);
-        signalIn(agentMessageRow, -8);
+        boolean compact = !authored && interactiveSurface != null;
+        agentMessageRow.setVisibility(compact ? View.GONE : View.VISIBLE);
+        if (compact) cardTitle.setContentDescription(message);
+        else signalIn(agentMessageRow, -8);
         if (ValueAnimator.areAnimatorsEnabled() && joltButton.isShown()) {
             joltButton.animate().cancel();
             joltButton.setScaleX(1.23f);
@@ -870,7 +881,10 @@ public final class MainActivity extends Activity {
         boolean visible = homeMode && !presentation;
         int visibility = visible ? View.VISIBLE : View.GONE;
         browserToolbar.setVisibility(visible ? View.GONE : View.VISIBLE);
-        browserBack.setVisibility(presentation ? View.GONE : View.VISIBLE);
+        browserToolbar.setPadding(dp(10), dp(presentation ? 2 : 8), dp(10), dp(presentation ? 2 : 8));
+        browserBack.setText(presentation ? "×" : "‹");
+        browserBack.setContentDescription(presentation ? "Close" : "Back");
+        cardTitle.setVisibility(presentation ? View.VISIBLE : View.GONE);
         address.setVisibility(presentation || visible ? View.GONE : View.VISIBLE);
         browserToolbar.setGravity(presentation ? Gravity.END | Gravity.CENTER_VERTICAL : Gravity.CENTER_VERTICAL);
         homeScroll.setVisibility(visibility);
@@ -917,15 +931,8 @@ public final class MainActivity extends Activity {
             interactiveSurface = new LinearLayout(this);
             interactiveSurface.setOrientation(LinearLayout.VERTICAL);
             interactiveSurface.setBackgroundColor(Color.rgb(239, 224, 247));
-            Button close = new Button(this);
-            close.setText(decisionChoices == null ? "Close" : "Close decision card"); close.setAllCaps(false);
-            close.setOnClickListener(view -> closeInteractiveContent());
-            styleSignalButton(close);
-            LinearLayout.LayoutParams closeLayout = (LinearLayout.LayoutParams) close.getLayoutParams();
-            closeLayout.gravity = Gravity.END;
-            closeLayout.setMargins(0,0,dp(12),0);
-            close.setBackground(rounded(Color.rgb(249,241,252),24));
-            interactiveSurface.addView(close);
+            cardTitle.setText(decisionChoices == null ? "Review" : "Choose an option");
+            cardTitle.setContentDescription(null);
             signalIn(interactiveSurface, 18);
             interactiveSurface.addView(interactiveRenderer.getView(), new LinearLayout.LayoutParams(-1, 0, 1));
             browserSurface.addView(interactiveSurface, new FrameLayout.LayoutParams(-1, -1));
@@ -956,6 +963,7 @@ public final class MainActivity extends Activity {
                 if (authoredAgentMessage == null) clearAgentMessage();
                 else {
                     agentActivityShown = false;
+                    agentMessageRow.setVisibility(View.VISIBLE);
                     agentReplyActions.setVisibility(View.VISIBLE);
                     String text = "Jolt · " + authoredAgentMessage;
                     agentMessage.setText(text);

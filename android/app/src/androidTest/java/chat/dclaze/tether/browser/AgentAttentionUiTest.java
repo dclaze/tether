@@ -32,10 +32,12 @@ public final class AgentAttentionUiTest extends ActivityInstrumentationTestCase2
         getInstrumentation().runOnMainSync(() -> {
             assertFalse(row.isShown());
             assertTrue(listener.onDecision(source, choices));
-            assertTrue(row.isShown());
+            assertFalse(row.isShown());
+            assertTrue(((View) field(activity, "cardTitle")).isShown());
             assertFalse("Automatic activity must stay compact", replyActions.isShown());
             LinearLayout automaticCard = (LinearLayout) field(activity, "interactiveSurface");
-            assertTrue(automaticCard.getChildAt(0).performClick());
+            assertEquals(1, automaticCard.getChildCount());
+            assertTrue(((View) field(activity, "browserBack")).performClick());
             assertFalse("Closing the card must clear its automatic cue", row.isShown());
             expireReaction(animateUntil, homeJolt);
             assertTrue(listener.onCanvasAction("jolt_message", "Please review this with me."));
@@ -55,8 +57,7 @@ public final class AgentAttentionUiTest extends ActivityInstrumentationTestCase2
             assertTrue(message.getText().toString().contains("Review the options carefully."));
             assertTrue(replyActions.isShown());
             assertReacting(animateUntil, toolbarJolt);
-            LinearLayout card = (LinearLayout) field(activity, "interactiveSurface");
-            assertTrue(card.getChildAt(0).performClick());
+            assertTrue(((View) field(activity, "browserBack")).performClick());
             assertFalse(message.getText().toString().contains("needs a choice"));
             assertTrue(message.getText().toString().contains("Review the options carefully."));
             assertTrue(listener.onCanvasAction("show_home", ""));

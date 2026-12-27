@@ -57,7 +57,7 @@ public final class TetherHomeUiTest extends ActivityInstrumentationTestCase2<Mai
             assertTrue(activity.showInteractiveContent("root = Card([text])\ntext = TextContent(\"Fixture decision\")", ignored -> {}));
             assertFalse(address.isShown());
             assertFalse(menu.isShown());
-            ((LinearLayout) field(activity, "interactiveSurface")).getChildAt(0).performClick();
+            ((View) field(activity, "browserBack")).performClick();
             assertTrue(address.isShown());
         });
         getInstrumentation().runOnMainSync(() -> activity.onBackPressed());
@@ -69,7 +69,7 @@ public final class TetherHomeUiTest extends ActivityInstrumentationTestCase2<Mai
             assertFullyVisible(menu);
             assertTrue(activity.showInteractiveContent("root = Card([text])\ntext = TextContent(\"Home decision\")", ignored -> {}));
             assertFalse(address.isShown());
-            ((LinearLayout) field(activity, "interactiveSurface")).getChildAt(0).performClick();
+            ((View) field(activity, "browserBack")).performClick();
             assertFalse(address.isShown());
             assertTrue(menu.isShown());
         });

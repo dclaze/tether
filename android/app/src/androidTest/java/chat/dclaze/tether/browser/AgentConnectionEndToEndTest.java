@@ -742,11 +742,17 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
         Field rowField = MainActivity.class.getDeclaredField("agentMessageRow"); rowField.setAccessible(true);
         Field messageField = MainActivity.class.getDeclaredField("agentMessage"); messageField.setAccessible(true);
         View row = (View) rowField.get(activity);
+        Field titleField = MainActivity.class.getDeclaredField("cardTitle"); titleField.setAccessible(true);
+        View title = (View) titleField.get(activity);
         android.widget.TextView message = (android.widget.TextView) messageField.get(activity);
         getInstrumentation().runOnMainSync(() -> {
             if (expected == null) assertFalse("No bubble should be visible", row.isShown());
             else {
-                assertTrue("Jolt bubble must be visible", row.isShown());
+                if (expected.startsWith("Review · ") || expected.startsWith("Choose · ")) {
+                    assertFalse("No duplicate cue above the card", row.isShown());
+                    assertTrue(title.isShown());
+                    assertEquals(expected, title.getContentDescription().toString());
+                } else assertTrue("Jolt bubble must be visible", row.isShown());
                 assertTrue("Expected activity cue: " + message.getText(), message.getText().toString().contains(expected));
                 assertTrue("Jolt cue must be accessible", message.getContentDescription().toString().contains(expected));
             }
