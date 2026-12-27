@@ -49,7 +49,7 @@ public final class DirectViewerHostEndToEndTest extends ActivityInstrumentationT
         try {
             if (LOCAL.equals(BuildConfig.AGENT_SIGNALING_ORIGIN)) trustFixture();
             Context context = getInstrumentation().getTargetContext();
-            context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit().putBoolean("joltPromptShown",true).putLong("tetherUpdateLastCheck",System.currentTimeMillis()).commit();
+            context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit().remove("agentAskEachTime").putBoolean("joltPromptShown",true).putLong("tetherUpdateLastCheck",System.currentTimeMillis()).commit();
             activity = getActivity(); browser = (WebView) field(activity,"web");
             Object direct = field(activity,"directViewer"); assertNotNull(direct);
             clickButton("+ Add agent"); JSONObject agentInvite = copyInvitation("Copy invitation");
@@ -110,7 +110,7 @@ public final class DirectViewerHostEndToEndTest extends ActivityInstrumentationT
         try {
             if (LOCAL.equals(BuildConfig.AGENT_SIGNALING_ORIGIN)) trustFixture();
             context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
-                .putBoolean("joltPromptShown",true).putBoolean("agentRestoreJolt",true).putBoolean("agentBackgroundAttention",true)
+                .remove("agentAskEachTime").putBoolean("joltPromptShown",true).putBoolean("agentRestoreJolt",true).putBoolean("agentBackgroundAttention",true)
                 .putLong("tetherUpdateLastCheck",System.currentTimeMillis()).commit();
             shell("appops set "+pkg+" SYSTEM_ALERT_WINDOW allow");
             activity = getActivity(); browser = (WebView)field(activity,"web");
@@ -229,7 +229,7 @@ public final class DirectViewerHostEndToEndTest extends ActivityInstrumentationT
         inviteFile.delete(); stageFile.delete(); linkFile.delete();
         try {
             if (LOCAL.equals(BuildConfig.AGENT_SIGNALING_ORIGIN)) trustFixture();
-            context.getSharedPreferences(MainActivity.class.getName(),Context.MODE_PRIVATE).edit().putBoolean("joltPromptShown",true).putLong("tetherUpdateLastCheck",System.currentTimeMillis()).commit();
+            context.getSharedPreferences(MainActivity.class.getName(),Context.MODE_PRIVATE).edit().remove("agentAskEachTime").putBoolean("joltPromptShown",true).putLong("tetherUpdateLastCheck",System.currentTimeMillis()).commit();
             activity=getActivity(); browser=(WebView)field(activity,"web"); Object direct=field(activity,"directViewer");
             clickButton("+ Add agent"); Guest agent=join(copyInvitation("Copy invitation"),"tether-proof","Ask each time");
             getInstrumentation().runOnMainSync(()->browser.loadDataWithBaseURL("https://fixture.invalid/","<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'><style>html,body,button{background:#ffed00;width:100%;height:100%;margin:0;border:0}</style><button onclick='window.taps=(window.taps||0)+1'>Guest fixture</button>","text/html","UTF-8",null));

@@ -97,6 +97,7 @@ public final class AgentPeer {
     private JSONObject pendingOffer;
     private boolean pendingHost;
     private boolean pairingSetup;
+    private Boolean pendingAskEachTime;
     private String frame;
     private String frameUrl;
     private int frameWidth;
@@ -247,49 +248,38 @@ public final class AgentPeer {
         options.setOrientation(android.widget.LinearLayout.VERTICAL);
         options.setPadding(consentDp(24), consentDp(8), consentDp(24), consentDp(8));
         android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
+        scroll.setDefaultFocusHighlightEnabled(false);
         scroll.addView(options);
         if (profile != null) consentText(options, profile.name + " · Unverified name");
         if (stunServer != null) consentText(options, "stun:stun.l.google.com:19302".equals(stunServer)
             ? "Google sees your IP to connect you." : "The connection service sees your IP.");
-        android.widget.CheckBox review = new android.widget.CheckBox(activity);
-        review.setText("Ask each time");
-        review.setChecked(true);
-        review.setMinHeight(consentDp(48));
-        review.setTextColor(0xff442754);
-        review.setButtonTintList(android.content.res.ColorStateList.valueOf(0xff5b386f));
+        android.content.SharedPreferences preferences = activity.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE);
+        android.widget.CheckBox review = consentCheck("Ask each time", pendingAskEachTime != null
+            ? pendingAskEachTime : preferences.getBoolean("agentAskEachTime", true));
         options.addView(review);
         android.widget.TextView scope = new android.widget.TextView(activity);
-        scope.setTextColor(0xff442754);
-        scope.setPadding(0, 0, 0, consentDp(6));
+        scope.setTextColor(0xff563f63);
+        scope.setPadding(consentDp(8), 0, consentDp(8), consentDp(8));
         options.addView(scope);
+
         android.widget.LinearLayout sessionOptions = new android.widget.LinearLayout(activity);
         sessionOptions.setOrientation(android.widget.LinearLayout.VERTICAL);
         options.addView(sessionOptions);
-        android.widget.CheckBox persistent = new android.widget.CheckBox(activity);
-        persistent.setText("Keep this pairing until I revoke it");
-        android.content.SharedPreferences preferences = activity.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE);
-        android.widget.CheckBox stay = new android.widget.CheckBox(activity);
-        stay.setText("Stay connected across apps and updates");
-        stay.setChecked(preferences.getBoolean("keepSessionOnSwitch", true));
-        if (!offered) options.addView(stay, options.indexOfChild(sessionOptions));
-        android.widget.CheckBox background = new android.widget.CheckBox(activity);
-        background.setText("Allow Jolt messages and sounds");
-        background.setChecked(preferences.getBoolean("agentBackgroundAttention",
-            preferences.getBoolean("agentRestoreJolt", true)));
+        android.widget.CheckBox persistent = consentCheck("Keep this pairing until I revoke it", false);
+        android.widget.CheckBox stay = consentCheck("Stay connected across apps and updates",
+            preferences.getBoolean("keepSessionOnSwitch", true));
+        android.widget.CheckBox background = consentCheck("Allow Jolt messages and sounds",
+            preferences.getBoolean("agentBackgroundAttention", preferences.getBoolean("agentRestoreJolt", true)));
         boolean ready = android.provider.Settings.canDrawOverlays(activity)
             && AgentSessionService.notificationsVisible(activity);
-        if (!offered && ready) {
-            sessionOptions.addView(background);
-            background.setVisibility(stay.isChecked() ? View.VISIBLE : View.GONE);
-            stay.setOnCheckedChangeListener((button, checked) -> background.setVisibility(checked ? View.VISIBLE : View.GONE));
-        }
         if (offered) {
-            sessionOptions.addView(persistent);
-            if (!listener.durablePairAvailable()) {
-                persistent.setEnabled(false);
+            if (listener.durablePairAvailable()) {
+                sessionOptions.addView(persistent);
+            } else {
                 android.widget.Button enable = new android.widget.Button(activity);
                 enable.setText("Set up background Jolt");
                 enable.setAllCaps(false);
+                styleMode(enable, false);
                 enable.setOnClickListener(view -> {
                     pairingSetup = true;
                     dismissConnectionDialog();
@@ -297,33 +287,49 @@ public final class AgentPeer {
                 });
                 sessionOptions.addView(enable);
             }
+        } else if (ready) {
+            sessionOptions.addView(background);
+            background.setVisibility(stay.isChecked() ? View.VISIBLE : View.GONE);
+            stay.setOnCheckedChangeListener((button, checked) -> background.setVisibility(checked ? View.VISIBLE : View.GONE));
         }
-        java.util.function.Consumer<Boolean> select = session -> {
-            scope.setText(session ? "Control pauses when you leave Tether." : "Uncheck for control until disconnect.");
-            sessionOptions.setVisibility(session ? View.VISIBLE : View.GONE);
+        Runnable refresh = () -> {
+            scope.setText(review.isChecked() ? "Approve each browser action."
+                : persistent.isChecked() ? "Allow this machine to reconnect until you revoke access."
+                : "Allow browser control until you disconnect.");
+            sessionOptions.setVisibility(review.isChecked() ? View.GONE : View.VISIBLE);
         };
-        review.setOnCheckedChangeListener((button, checked) -> select.accept(!checked));
-        select.accept(false);
+        review.setTextSize(17);
+        review.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        review.setOnCheckedChangeListener((button, checked) -> {
+            pendingAskEachTime = checked;
+            if (checked) persistent.setChecked(false);
+            refresh.run();
+        });
+        persistent.setOnCheckedChangeListener((button, checked) -> refresh.run());
+        refresh.run();
         Runnable connect = () -> {
+            if (!active(requestGeneration) || pendingOffer == null) return;
             dismissConnectionDialog();
-            if (!offered) preferences.edit().putBoolean("keepSessionOnSwitch", stay.isChecked()).apply();
-            if (review.isChecked()) {
-                allowConnection(requestGeneration, false);
-                return;
+            boolean session = !review.isChecked();
+            android.content.SharedPreferences.Editor edit = preferences.edit().putBoolean("agentAskEachTime", !session);
+            if (!offered) edit.putBoolean("keepSessionOnSwitch", stay.isChecked());
+            if (session && !offered && ready && stay.isChecked()) {
+                edit.putBoolean("agentBackgroundAttention", background.isChecked())
+                    .putBoolean("agentRestoreJolt", background.isChecked());
             }
-            if (!offered && ready && stay.isChecked()) {
-                boolean enabled = background.isChecked();
-                preferences.edit().putBoolean("agentBackgroundAttention", enabled)
-                    .putBoolean("agentRestoreJolt", enabled).apply();
-            }
-            allowConnection(requestGeneration, true, offered && persistent.isChecked());
+            edit.apply();
+            pendingAskEachTime = null;
+            allowConnection(requestGeneration, session, session && offered && persistent.isChecked());
         };
         android.widget.Button details = new android.widget.Button(activity, null, android.R.attr.borderlessButtonStyle);
         details.setAllCaps(false);
+        details.setTextColor(0xff5b386f);
         details.setText("How access works");
         options.addView(details);
-        android.widget.TextView explanation = new android.widget.TextView(activity);
-        explanation.setText("Page access pauses while you’re away. With session control and Agent updates enabled, the same agent can reconnect once after each signed update it starts. Disconnect cancels this. Ask each time still requires approval. Background Jolt needs separate permission.");
+        android.widget.LinearLayout explanation = new android.widget.LinearLayout(activity);
+        explanation.setOrientation(android.widget.LinearLayout.VERTICAL);
+        if (!offered) explanation.addView(stay);
+        consentText(explanation, "Page access pauses while you’re away. With session control and Agent updates enabled, the same agent can reconnect once after each signed update it starts. Disconnect cancels this. Background Jolt needs separate permission.");
         explanation.setVisibility(View.GONE);
         options.addView(explanation);
         details.setOnClickListener(view -> {
@@ -348,10 +354,26 @@ public final class AgentPeer {
         panel.setCornerRadius(consentDp(26));
         if (dialog.getWindow() != null) dialog.getWindow().setBackgroundDrawable(panel);
         android.widget.Button accept = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (accept.getParent() instanceof ViewGroup) {
+            ViewGroup actions = (ViewGroup) accept.getParent();
+            actions.setPadding(consentDp(16), 0, consentDp(16), consentDp(16));
+        }
         accept.setAllCaps(false);
         accept.setPadding(consentDp(24), 0, consentDp(24), 0);
         styleMode(accept, true);
-        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setAllCaps(false);
+        android.widget.Button deny = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
+        deny.setAllCaps(false);
+        deny.setTextColor(0xff563f63);
+    }
+
+    private android.widget.CheckBox consentCheck(String label, boolean checked) {
+        android.widget.CheckBox box = new android.widget.CheckBox(activity);
+        box.setText(label);
+        box.setChecked(checked);
+        box.setMinHeight(consentDp(48));
+        box.setTextColor(0xff442754);
+        box.setButtonTintList(android.content.res.ColorStateList.valueOf(0xff5b386f));
+        return box;
     }
 
     private int consentDp(int value) {
@@ -369,7 +391,7 @@ public final class AgentPeer {
         text.setText(copy);
         text.setTextSize(13);
         text.setTextColor(android.graphics.Color.rgb(76, 49, 94));
-        text.setPadding(0, consentDp(4), 0, consentDp(12));
+        text.setPadding(0, consentDp(4), 0, consentDp(4));
         parent.addView(text, new android.widget.LinearLayout.LayoutParams(-1, -2));
     }
 
@@ -427,6 +449,7 @@ public final class AgentPeer {
         stunServer = null;
         pendingOffer = null;
         pendingHost = false;
+        pendingAskEachTime = null;
         pairingSetup = false;
         expires = 0;
         requestIds.clear();

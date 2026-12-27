@@ -50,7 +50,7 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
         for (File file : new File[]{invitation, pending, ready, restored, done, acknowledged, connected}) file.delete();
 
         context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
-            .putBoolean("joltPromptShown", true).putBoolean("agentRestoreJolt", !enabled).putBoolean("agentBackgroundAttention", false)
+            .remove("agentAskEachTime").putBoolean("joltPromptShown", true).putBoolean("agentRestoreJolt", !enabled).putBoolean("agentBackgroundAttention", false)
             .putBoolean("keepSessionOnSwitch", !"testAskEachTimeDisconnectsOnHome".equals(getName()))
             .putBoolean("joltSoundEnabled", false).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
         shell("appops set " + pkg + " SYSTEM_ALERT_WINDOW allow");

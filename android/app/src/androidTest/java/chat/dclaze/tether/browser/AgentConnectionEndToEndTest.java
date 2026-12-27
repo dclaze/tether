@@ -67,7 +67,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
         try {
             trustFixtureCertificate();
             app.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
-                .putBoolean("joltPromptShown", true).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
+                .remove("agentAskEachTime").putBoolean("joltPromptShown", true).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
             MainActivity activity = getActivity();
             getInstrumentation().runOnMainSync(clipboard::clearPrimaryClip);
             click("+ Add agent");
@@ -136,7 +136,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
         try {
             trustFixtureCertificate();
             app.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
-                .putBoolean("joltPromptShown", true).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
+                .remove("agentAskEachTime").putBoolean("joltPromptShown", true).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
             MainActivity activity = getActivity();
             instrumentation.runOnMainSync(() -> {
                 clipboard.clearPrimaryClip();
@@ -239,7 +239,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
         try {
             trustFixtureCertificate();
             app.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
-                .putBoolean("joltPromptShown", true).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
+                .remove("agentAskEachTime").putBoolean("joltPromptShown", true).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
             MainActivity activity = getActivity();
             click("+ Add agent");
             awaitVisible("Invite assistant");
@@ -279,6 +279,121 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
         } finally { HttpsURLConnection.setDefaultSSLSocketFactory(previous); }
     }
 
+    public void testConnectionChoice() throws Exception {
+        Instrumentation instrumentation = getInstrumentation();
+        Context app = instrumentation.getTargetContext();
+        assertTrue(app.getPackageName().endsWith(".sharetest"));
+        android.content.SharedPreferences prefs = app.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE);
+        prefs.edit().remove("agentAskEachTime").putBoolean("joltPromptShown", true)
+            .putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
+        MainActivity activity = getActivity();
+        class Owner implements AgentPeer.Listener {
+            int approvals, grants, setups;
+            boolean offered, ready;
+            public void onAnswer(String answer) {}
+            public void onState(String state) {}
+            public boolean onOpenUi(String source) { return false; }
+            public void onHostApproved() { approvals++; }
+            public boolean durablePairOffered() { return offered; }
+            public boolean durablePairAvailable() { return ready; }
+            public void requestPairingPermissions() { setups++; }
+            public boolean prepareBackgroundRestore() { return ready; }
+            public boolean onDurableGrant() { grants++; return true; }
+        }
+        Owner owner = new Owner();
+        AgentPeer peer = new AgentPeer(app, owner);
+        AtomicReference<WebView> browser = new AtomicReference<>();
+        instrumentation.runOnMainSync(() -> {
+            browser.set(new WebView(activity));
+            peer.attach(activity, browser.get());
+            peer.onForeground();
+        });
+        Field field = AgentPeer.class.getDeclaredField("dialog");
+        field.setAccessible(true);
+        class Prompt {
+            View decor;
+            android.app.AlertDialog dialog;
+            void open(boolean checked) throws Exception {
+                int approvals = owner.approvals;
+                instrumentation.runOnMainSync(() -> assertTrue(peer.requestHostConnection("A".repeat(22),
+                    System.currentTimeMillis() + 120000, BuildConfig.AGENT_STUN_SERVER)));
+                inspect(checked);
+                assertEquals(approvals, owner.approvals);
+            }
+            void inspect(boolean checked) throws Exception {
+                instrumentation.waitForIdleSync();
+                dialog = (android.app.AlertDialog) field.get(peer);
+                assertTrue(dialog.isShowing());
+                decor = dialog.getWindow().getDecorView();
+                assertEquals(checked, ((android.widget.CheckBox) findButton(decor, "Ask each time")).isChecked());
+            }
+            void tap(String label) {
+                instrumentation.runOnMainSync(() -> {
+                    Button button = findButton(decor, label);
+                    assertTrue(button.isShown() && button.isEnabled());
+                    button.performClick();
+                });
+                instrumentation.waitForIdleSync();
+            }
+            void connect(boolean checked) {
+                int approvals = owner.approvals;
+                tap("Connect");
+                assertEquals(approvals + 1, owner.approvals);
+                assertEquals(checked, prefs.getBoolean("agentAskEachTime", !checked));
+                instrumentation.runOnMainSync(peer::stop);
+            }
+        }
+        Prompt prompt = new Prompt();
+        try {
+            prompt.open(true);
+            SystemClock.sleep(400);
+            try (java.io.FileOutputStream file = activity.openFileOutput("connection-choice.png", 0)) {
+                instrumentation.getUiAutomation().takeScreenshot().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, file);
+            }
+            prompt.tap("Ask each time");
+            prompt.tap("Deny");
+            assertFalse(prefs.contains("agentAskEachTime"));
+            assertEquals(0, owner.approvals);
+
+            prompt.open(true);
+            prompt.tap("Ask each time");
+            assertFalse(prefs.contains("agentAskEachTime"));
+            prompt.connect(false);
+
+            owner.offered = true;
+            prompt.open(false);
+            prompt.tap("Ask each time");
+            prompt.tap("Deny");
+            assertFalse(prefs.getBoolean("agentAskEachTime", true));
+            assertEquals(1, owner.approvals);
+
+            prompt.open(false);
+            prompt.tap("Set up background Jolt");
+            assertEquals(1, owner.setups);
+            owner.ready = true;
+            instrumentation.runOnMainSync(peer::finishPairingSetup);
+            prompt.inspect(false);
+            assertEquals(1, owner.approvals);
+            String persist = "Keep this pairing until I revoke it";
+            assertFalse(((android.widget.CheckBox) findButton(prompt.decor, persist)).isChecked());
+            prompt.tap(persist);
+            prompt.connect(false);
+            assertEquals(1, owner.grants);
+
+            prompt.open(false);
+            assertFalse(((android.widget.CheckBox) findButton(prompt.decor, persist)).isChecked());
+            prompt.tap("Ask each time");
+            prompt.connect(true);
+            assertEquals(1, owner.grants);
+            prompt.open(true);
+            prompt.tap("Deny");
+            assertEquals(3, owner.approvals);
+        } finally {
+            instrumentation.runOnMainSync(() -> { peer.close(); browser.get().destroy(); });
+            prefs.edit().remove("agentAskEachTime").commit();
+        }
+    }
+
     public void testHarnessConsentDeny() throws Exception {
         assertEquals(ORIGIN, BuildConfig.AGENT_SIGNALING_ORIGIN);
         SSLSocketFactory previous = HttpsURLConnection.getDefaultSSLSocketFactory();
@@ -287,7 +402,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             Instrumentation instrumentation = getInstrumentation();
             Context app = instrumentation.getTargetContext();
             app.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
-                .putBoolean("joltPromptShown", true).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
+                .remove("agentAskEachTime").putBoolean("joltPromptShown", true).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
             MainActivity activity = getActivity();
             ClipboardManager clipboard = app.getSystemService(ClipboardManager.class);
             instrumentation.runOnMainSync(() -> {
@@ -312,7 +427,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             instrumentation.runOnMainSync(() -> gatherLabels(consent, labels));
             int askIndex = labels.indexOf("Ask each time"), grantIndex = labels.indexOf("Grant session");
             assertTrue(askIndex >= 0 && grantIndex == -1);
-            assertTrue(labels.contains("Uncheck for control until disconnect."));
+            assertTrue(labels.contains("Approve each browser action."));
             assertTrue(labels.contains("How access works"));
             if (!BuildConfig.AGENT_STUN_SERVER.isEmpty()) {
                 int ipIndex = labels.indexOf("stun:stun.l.google.com:19302".equals(BuildConfig.AGENT_STUN_SERVER) ? "Google sees your IP to connect you." : "The connection service sees your IP.");
@@ -352,7 +467,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             trustFixtureCertificate();
             Context app = getInstrumentation().getTargetContext();
             app.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
-                .putBoolean("joltPromptShown", true).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
+                .remove("agentAskEachTime").putBoolean("joltPromptShown", true).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
             activity = getActivity();
             MainActivity target = activity;
             Instrumentation instrumentation = getInstrumentation();
@@ -514,7 +629,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
         try {
             if (ORIGIN.equals(BuildConfig.AGENT_SIGNALING_ORIGIN)) trustFixtureCertificate();
             app.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
-                .putBoolean("joltPromptShown", true).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
+                .remove("agentAskEachTime").putBoolean("joltPromptShown", true).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
             MainActivity activity = getActivity();
             Instrumentation instrumentation = getInstrumentation();
             instrumentation.runOnMainSync(() -> {

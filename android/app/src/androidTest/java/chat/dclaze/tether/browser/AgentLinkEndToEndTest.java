@@ -28,7 +28,7 @@ public final class AgentLinkEndToEndTest extends ActivityInstrumentationTestCase
         AgentSelfUpdate.setEnabled(context, true);
         context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
             .putBoolean("keepSessionOnSwitch", true).putBoolean("agentBackgroundAttention", false)
-            .putBoolean("joltPromptShown", true).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
+            .remove("agentAskEachTime").putBoolean("joltPromptShown", true).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
         setActivityIntent(connectIntent(context, readLink(directory, "agent-update-link.txt")));
         MainActivity activity = getActivity();
         waitFor(() -> "approval-pending".equals(state(activity)), "Review test update connection");
@@ -50,7 +50,7 @@ public final class AgentLinkEndToEndTest extends ActivityInstrumentationTestCase
         try {
             if (BuildConfig.AGENT_SIGNALING_ORIGIN.startsWith("https://localhost:")) trustFixture();
             context.getSharedPreferences(MainActivity.class.getName(),Context.MODE_PRIVATE).edit()
-                .putBoolean("joltPromptShown",true).putLong("tetherUpdateLastCheck",System.currentTimeMillis()).commit();
+                .remove("agentAskEachTime").putBoolean("joltPromptShown",true).putLong("tetherUpdateLastCheck",System.currentTimeMillis()).commit();
             new File(directory,"agent-link-ready").createNewFile();
             String denied=readLink(directory,"agent-link-deny.txt");
             Intent cold=connectIntent(context,denied);

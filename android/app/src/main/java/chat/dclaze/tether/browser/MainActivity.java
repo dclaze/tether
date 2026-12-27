@@ -56,7 +56,8 @@ public final class MainActivity extends Activity {
     private LinearLayout hero;
     private JoltSound joltSound;
     private Button connectAgent;
-    private LinearLayout workspace;
+    private LinearLayout workspace, savedApps, homeContent;
+    private int shelfGeneration;
     private EditText taskInput;
     private TextView lastRequest;
     private TextView connectionNotice;
@@ -235,7 +236,7 @@ public final class MainActivity extends Activity {
         root.addView(progress, new LinearLayout.LayoutParams(-1, dp(3)));
         homeScroll = new android.widget.ScrollView(this);
         homeScroll.setClipToPadding(false);
-        LinearLayout homeContent = new LinearLayout(this);
+        homeContent = new LinearLayout(this);
         homeContent.setOrientation(LinearLayout.VERTICAL);
         homeScroll.addView(homeContent, new android.widget.ScrollView.LayoutParams(-1, -2));
         root.addView(homeScroll, new LinearLayout.LayoutParams(-1, -2));
@@ -323,6 +324,11 @@ public final class MainActivity extends Activity {
             taskInput.clearFocus();
         });
         homeContent.addView(connectAgent, connectLayout);
+        savedApps = new LinearLayout(this);
+        savedApps.setOrientation(LinearLayout.VERTICAL);
+        savedApps.setPadding(dp(18), dp(6), dp(18), dp(16));
+        homeContent.addView(savedApps, new LinearLayout.LayoutParams(-1, -2));
+        refreshApps();
         connectionNotice = new TextView(this);
         connectionNotice.setTextSize(14);
         connectionNotice.setTextColor(Color.rgb(66, 39, 83));
@@ -795,9 +801,27 @@ public final class MainActivity extends Activity {
         connectAgent.setText(homeLabel);
         boolean connected = agentState.startsWith("connected:");
         connectAgent.setContentDescription(connected ? "Assistant connected. Open connection details" : homeLabel);
-        animateConnectionWidth(connected, newlyConnected);
+
         workspace.setVisibility(connected ? View.VISIBLE : View.GONE);
-        homeTitle.setText(connected ? "What’s next?" : "tether");
+        homeTitle.setVisibility(!connected && homeMode && interactiveSurface == null ? View.VISIBLE : View.GONE);
+        if (connected != (connectAgent.getParent() == hero)) {
+            ((android.view.ViewGroup)connectAgent.getParent()).removeView(connectAgent);
+            if (connected) {
+                hero.setPadding(dp(16),0,dp(12),0);
+                harnessConnection.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+                hero.addView(connectAgent,new LinearLayout.LayoutParams(-2,dp(48)));
+            } else {
+                hero.setPadding(0,0,0,0);
+                harnessConnection.setLayoutParams(new LinearLayout.LayoutParams(-1,-2));
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(232),-2);
+                params.gravity = Gravity.CENTER_HORIZONTAL;
+                homeContent.addView(connectAgent,homeContent.indexOfChild(savedApps),params);
+            }
+        }
+        connectAgent.setTextSize(connected ? 14 : 16);
+        connectAgent.setTextColor(connected ? Color.rgb(65,39,82) : Color.WHITE);
+        connectAgent.setBackground(connected ? rounded(Color.rgb(226,207,238),24) : rounded(Color.rgb(91,56,111),24));
+        animateConnectionWidth(connected,false);
         if (!connected) {
             taskInput.setText("");
             lastRequest.setText("");
@@ -959,7 +983,7 @@ public final class MainActivity extends Activity {
         browserToolbar.setGravity(presentation ? Gravity.END | Gravity.CENTER_VERTICAL : Gravity.CENTER_VERTICAL);
         homeScroll.setVisibility(visibility);
         buildLabel.setVisibility(visibility);
-        homeTitle.setVisibility(visibility);
+        homeTitle.setVisibility(visible && !agentState.startsWith("connected:") ? View.VISIBLE : View.GONE);
         homeWelcome.setVisibility(visible && !assistantConnectedOnce ? View.VISIBLE : View.GONE);
         homeMenu.setVisibility(visibility);
         shareButton.setVisibility(visible ? View.VISIBLE : View.GONE);
@@ -1018,6 +1042,40 @@ public final class MainActivity extends Activity {
             return false;
         }
     }
+    void refreshApps() {
+        int revision = ++shelfGeneration;
+        LocalSurface.listApps(this, (titles,files) -> {
+            if (revision != shelfGeneration) return;
+            savedApps.removeAllViews();
+            savedApps.setVisibility(files.isEmpty() ? View.GONE : View.VISIBLE);
+            if (files.isEmpty()) return;
+            TextView heading = new TextView(this);
+            heading.setText("Apps");
+            heading.setTextSize(18);
+            heading.setTextColor(Color.rgb(65,39,82));
+            heading.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            heading.setPadding(dp(4),dp(6),0,dp(10));
+            savedApps.addView(heading);
+            for (int i=0; i<files.size(); i++) {
+                java.io.File file = files.get(i);
+                Button launch = new Button(this);
+                launch.setText(titles.get(i));
+                launch.setAllCaps(false);
+                launch.setTextSize(17);
+                launch.setTextColor(Color.rgb(65,39,82));
+                launch.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+                launch.setBackground(rounded(Color.rgb(252,247,254), 18));
+                launch.setPadding(dp(18),dp(10),dp(18),dp(10));
+                launch.setCompoundDrawablesRelativeWithIntrinsicBounds(0,0,android.R.drawable.ic_media_play,0);
+                launch.setOnClickListener(v -> LocalSurface.open(this,file));
+                LinearLayout.LayoutParams row = new LinearLayout.LayoutParams(-1,-2);
+                row.bottomMargin = dp(8);
+                launch.setMinHeight(dp(60));
+                savedApps.addView(launch,row);
+            }
+        });
+    }
+
     boolean showSurface(JSONObject doc, boolean agentRequest) {
         if (!foreground || isFinishing() || isDestroyed()) return false;
         try {

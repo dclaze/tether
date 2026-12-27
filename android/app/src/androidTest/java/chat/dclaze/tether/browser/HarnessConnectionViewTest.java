@@ -104,12 +104,16 @@ public final class HarnessConnectionViewTest extends ActivityInstrumentationTest
             int width = Math.round(density * 320);
             for (String state : new String[]{"approval-pending", "connecting", "connected:unknown", "connected:direct", "connected:relay"}) {
                 view.update(state, profile);
+                view.setActive(true);
                 view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
                 int height = view.getMeasuredHeight();
                 view.layout(0, 0, width, height);
                 Bitmap frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
                 frame.eraseColor(Color.WHITE); view.draw(new Canvas(frame));
-                assertEquals(Color.rgb(24, 121, 104), frame.getPixel(Math.round(width * .8f), Math.round(39 * density)));
+                boolean compact = state.startsWith("connected:");
+                int x = compact ? Math.round(54 * density * .8f) : Math.round(width * .8f);
+                int y = compact ? Math.round(54 * density * .78f) : Math.round(39 * density);
+                assertEquals(Color.rgb(24, 121, 104), frame.getPixel(x,y));
                 String description = view.getContentDescription().toString();
                 assertTrue(description.contains(name));
                 assertTrue(description.contains("identity not verified"));

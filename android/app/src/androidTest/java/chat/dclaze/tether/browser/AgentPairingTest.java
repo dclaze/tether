@@ -171,7 +171,7 @@ public final class AgentPairingTest extends ActivityInstrumentationTestCase2<Mai
         try {
             trustFixture();
             context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
-                .putBoolean("joltPromptShown", true).putBoolean("agentBackgroundAttention", false)
+                .remove("agentAskEachTime").putBoolean("joltPromptShown", true).putBoolean("agentBackgroundAttention", false)
                 .putBoolean("agentRestoreJolt", false).putBoolean("joltSoundEnabled", false)
                 .putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
             String pkg = context.getPackageName();
@@ -187,7 +187,6 @@ public final class AgentPairingTest extends ActivityInstrumentationTestCase2<Mai
             click("Set up background Jolt");
             click("Allow restore");
             waitFor(() -> context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).getBoolean("agentBackgroundAttention", false), "Background attention opt-in completed", 30_000);
-            click("Ask each time");
             click("Keep this pairing until I revoke it");
             click("Connect");
             waitFor(() -> state(activity).startsWith("connected:"), "Persistent grant connects", 60_000);

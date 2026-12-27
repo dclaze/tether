@@ -131,13 +131,23 @@ final class LocalSurface {
                 output = file.startWrite();
                 output.write(doc.toString().getBytes(StandardCharsets.UTF_8));
                 file.finishWrite(output);
+                activity.runOnUiThread(activity::refreshApps);
             } catch (Exception failure) {
                 if (output != null) file.failWrite(output);
                 activity.runOnUiThread(() -> Toast.makeText(activity,"Could not save app", Toast.LENGTH_SHORT).show());
             }
         });
     }
-    static void library(MainActivity activity) {
+    static void open(MainActivity activity, File file) {
+        IO.execute(() -> {
+            try {
+                JSONObject doc = read(file);
+                activity.runOnUiThread(() -> activity.showSurface(doc,false));
+            } catch (Exception ignored) { activity.runOnUiThread(activity::refreshApps); }
+        });
+    }
+
+    static void listApps(MainActivity activity, java.util.function.BiConsumer<List<String>,List<File>> result) {
         IO.execute(() -> {
             File[] entries = directory(activity).listFiles((dir,name) -> name.endsWith(".json"));
             List<String> names = new ArrayList<>();
@@ -151,6 +161,13 @@ final class LocalSurface {
             }
             activity.runOnUiThread(() -> {
                 if (activity.isDestroyed() || activity.isFinishing()) return;
+                result.accept(names,apps);
+            });
+        });
+    }
+
+    static void library(MainActivity activity) {
+        listApps(activity,(names, apps) -> {
                 AlertDialog.Builder menu = new AlertDialog.Builder(activity).setTitle("Apps");
                 if (apps.isEmpty()) menu.setMessage("Apps you accept from your agent will appear here.");
                 else menu.setItems(names.toArray(new String[0]), (dialog,index) -> {
@@ -163,11 +180,10 @@ final class LocalSurface {
                             } catch (Exception ignored) {}
                         })).setNeutralButton("Remove", (d,i) -> {
                             WebStorage.getInstance().deleteOrigin("https://" + file.getName().replace(".json",""));
-                            IO.execute(() -> new AtomicFile(file).delete());
+                            IO.execute(() -> { new AtomicFile(file).delete(); activity.runOnUiThread(activity::refreshApps); });
                         }).setNegativeButton("Cancel",null).show();
                 });
                 menu.show();
-            });
         });
     }
     private static JSONObject read(File file) throws Exception {
