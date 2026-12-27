@@ -30,8 +30,8 @@ android {
         minSdk 26
         targetSdk 35
         testInstrumentationRunner 'android.test.InstrumentationTestRunner'
-        versionCode 34
-        versionName '0.34.0-jolt-preview'
+        versionCode 35
+        versionName '0.35.0-surfaces-preview'
         ndk { abiFilters 'arm64-v8a' }
     }
     signingConfigs {

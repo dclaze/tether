@@ -195,7 +195,7 @@ final class JoltView extends View {
         float glance = glance(elapsed);
         float tilt = Math.max(0f, 1f - (now - tiltedAt) / 850f);
         float ease = 1f - (float)Math.exp(-dt / 55f);
-        gazeX += (.014f * glance + .3f * frame[POINTS*2] * tilt - gazeX) * ease;
+        gazeX += (.010f * glance + .3f * frame[POINTS*2] * tilt - gazeX) * ease;
         gazeY += (-.005f * Math.abs(glance) + .3f * frame[POINTS*2+1] * tilt - gazeY) * ease;
         if (!motionAllowed) gazeX = gazeY = 0;
         float joy = Math.min(1f, energy / .75f);
@@ -206,10 +206,10 @@ final class JoltView extends View {
         for (int side = -1; side <= 1; side += 2) {
             canvas.save();
             canvas.scale(side, 1);
-            float lift = -.151f - .016f * joy - .009f * side * glance;
+            float lift = -.143f - .012f * joy - .009f * side * glance;
             brows.reset();
             brows.moveTo(.079f, lift);
-            brows.quadTo(.114f, lift - .027f - .009f * joy, .15f, lift + .008f);
+            brows.quadTo(.114f, lift - .011f - .008f * joy, .15f, lift - .009f);
             paint.setStyle(Paint.Style.STROKE); paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setColor(0xff7b428b); paint.setStrokeWidth(.014f);
             canvas.drawPath(brows, paint);
@@ -242,10 +242,10 @@ final class JoltView extends View {
         }
         removeCallbacks(tick);
         if (awake && motionAllowed) {
-            long phase = elapsed % 5400;
-            boolean moving = active || wave > 0 || phase < 300 || (phase >= 2700 && phase < 4150);
+            long blinkPhase = elapsed % 5400;
+            boolean moving = active || wave > 0 || blinkPhase < 300 || (blinkPhase >= 2700 && blinkPhase < 4150);
             if (moving) postInvalidateOnAnimation();
-            else postDelayed(tick, (phase < 2700 ? 2700 : 5400) - phase);
+            else postDelayed(tick, (blinkPhase < 2700 ? 2700 : 5400) - blinkPhase);
         }
     }
 
@@ -274,10 +274,10 @@ final class JoltView extends View {
     private void drawSmile(Canvas c, float joy, float beat, float glance) {
         c.save();
         c.translate(0, .057f - .007f * joy);
-        c.rotate(-5f * glance);
+        c.rotate(-8f - 3f * glance);
         float width = .067f + .014f * joy;
-        float depth = .034f + .067f * joy + .012f * beat;
-        float curve = .036f - .031f * joy;
+        float depth = .025f + .041f * joy + .006f * beat;
+        float curve = .023f - .018f * joy;
         mouth.reset();
         mouth.moveTo(-width, 0);
         mouth.quadTo(0, curve, width, 0);
@@ -300,7 +300,7 @@ final class JoltView extends View {
 
     private void drawEye(Canvas c, float x, float y, float dx, float dy, float blink) {
         // The eye remains round behind a closing aperture: it never scales flat.
-        float opening = Math.max(.04f, Math.min(1f, blink));
+        float opening = Math.max(.04f, Math.min(.88f, blink));
         c.save(); c.translate(x, y);
         paint.setColor(Color.argb(78, 75, 44, 93));
         c.drawOval(-.059f, -.052f * opening - .008f, .059f, .052f * opening + .012f, paint);
@@ -312,7 +312,7 @@ final class JoltView extends View {
         c.save();
         c.translate(Math.max(-.018f, Math.min(.018f, dx)), Math.max(-.014f, Math.min(.014f, dy)));
         paint.setColor(Color.WHITE); paint.setShader(pupil);
-        c.drawCircle(0, 0, .025f, paint); paint.setShader(null);
+        c.drawCircle(0, 0, .029f, paint); paint.setShader(null);
         paint.setColor(Color.argb(240, 255, 255, 255)); c.drawCircle(-.007f, -.009f, .0065f, paint);
         paint.setColor(Color.argb(125, 226, 204, 216)); c.drawCircle(.008f, .011f, .003f, paint);
         c.restore(); c.restore();

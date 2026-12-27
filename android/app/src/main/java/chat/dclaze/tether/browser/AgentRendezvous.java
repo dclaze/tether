@@ -30,6 +30,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         void onState(String state);
         void onInviteReady();
         boolean onOpenUi(String source);
+        default boolean onSurface(JSONObject surface) { return false; }
         default boolean onDecision(String source, JSONArray options) { return false; }
         default android.view.View canvas() { return null; }
         default boolean browserVisible() { return true; }
@@ -814,6 +815,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     }
 
     @Override public void onAnswer(String ignored) { }
+    @Override public boolean onSurface(JSONObject surface) { return listener != null && listener.onSurface(surface); }
     @Override public boolean onOpenUi(String source) { return listener != null && listener.onOpenUi(source); }
     @Override public boolean onDecision(String source, JSONArray options) { return listener != null && listener.onDecision(source, options); }
     @Override public android.view.View canvas() { return listener == null ? null : listener.canvas(); }

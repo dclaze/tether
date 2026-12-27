@@ -38,6 +38,7 @@ public final class AgentPeer {
         void onAnswer(String privateAnswerJson);
         void onState(String state);
         boolean onOpenUi(String source);
+        default boolean onSurface(JSONObject surface) { return false; }
         default boolean onDecision(String source, org.json.JSONArray options) { return false; }
         default View canvas() { return null; }
         default boolean browserVisible() { return true; }
@@ -119,6 +120,7 @@ public final class AgentPeer {
         this.activity = activity;
         this.browser = browser;
         uiEpoch++;
+        transfer = null;
         frame = frameUrl = null;
         if (transport != null && transport.getParent() == null) activity.addContentView(transport, new FrameLayout.LayoutParams(1, 1));
     }
@@ -415,6 +417,7 @@ public final class AgentPeer {
         if (updating != null) { updating.cancel(); updating = null; }
         paused = false;
         generation++;
+        transfer = null;
         connected = false;
         sessionControl = false;
         keepOnSwitch = false;
@@ -551,11 +554,25 @@ public final class AgentPeer {
         } catch (Exception invalid) { stop(); }
     }
 
+    private SurfaceTransfer transfer;
     private void requestOperation(String raw, long requestGeneration) {
         try {
             JSONObject request = new JSONObject(raw);
             String id = request.getString("id");
             String type = request.getString("type");
+            if ("render_part".equals(type)) {
+                if (!connected || viewerMode || !active(requestGeneration) || !id.matches("[A-Za-z0-9._-]{1,80}")) {
+                    transfer = null; return;
+                }
+                if (request.optInt("offset", -1) == 0) transfer = new SurfaceTransfer(id, uiEpoch);
+                if (transfer == null || !transfer.add(request, uiEpoch)) { transfer = null; sendResult(id,false,null); return; }
+                if (!request.optBoolean("last")) return;
+                String source = transfer.buffer.toString();
+                transfer = null;
+                if (source.getBytes(StandardCharsets.UTF_8).length > 4194304) { sendResult(id,false,null); return; }
+                requestOperation(new JSONObject().put("id", id).put("type", "render").put("source",source).toString(), requestGeneration);
+                return;
+            }
             if ("update-ready".equals(type)) {
                 if (connected && sessionControl && updating != null) updating.acknowledge(id, request.optString("room"));
                 return;
@@ -595,15 +612,18 @@ public final class AgentPeer {
                 return;
             }
             long requestUiEpoch = uiEpoch;
-            if ("present_openui".equals(type) || "present_decision".equals(type) || "view_canvas".equals(type) || "jolt_message".equals(type)
+            if ("render".equals(type) || "present_openui".equals(type) || "present_decision".equals(type) || "view_canvas".equals(type) || "jolt_message".equals(type)
                     || "jolt_react".equals(type) || "jolt_sound".equals(type) || "show_jolt".equals(type) || "jolt_status".equals(type) || "close_openui".equals(type) || "show_home".equals(type)) {
                 String source = "present_decision".equals(type) ? decisionSource(request) : request.optString("source");
                 String message = request.optString("text");
                 if ("present_decision".equals(type) && source == null) { sendResult(id, false, null); return; }
                 if ("present_openui".equals(type) && (source.isEmpty() || source.getBytes(StandardCharsets.UTF_8).length > 16384)) { sendResult(id, false, null); return; }
                 if ("jolt_message".equals(type) && !validText(message)) { sendResult(id, false, null); return; }
+                JSONObject surface = "render".equals(type) ? new JSONObject(source) : null;
+                boolean app = surface != null && "app".equals(surface.optString("format"));
                 String description;
                 switch (type) {
+                    case "render": description = app ? "Save and run “" + LocalSurface.title(surface) + "”? This app runs its own scripts and stores data on this device. Only accept apps you trust." : "Show agent content in Tether?"; break;
                     case "present_openui": description = "Allow the agent to present a UI in Tether?"; break;
                     case "present_decision": description = "Allow the agent to present a decision card in Tether?"; break;
                     case "view_canvas": description = "Share the visible Tether app canvas?"; break;
@@ -619,13 +639,14 @@ public final class AgentPeer {
                     if (!uiActive(requestGeneration, requestUiEpoch) || !connected || ("view_canvas".equals(type) && !activity.hasWindowFocus())) { sendResult(id, false, null); return; }
                     try {
                         if ("view_canvas".equals(type)) captureCanvas(id, requestGeneration, requestUiEpoch);
+                        else if (surface != null) sendResult(id, listener.onSurface(surface), null);
                         else if ("present_openui".equals(type)) sendResult(id, listener.onOpenUi(source), null);
                         else if ("present_decision".equals(type)) sendResult(id, listener.onDecision(source, request.optJSONArray("options")), null);
                         else if ("jolt_status".equals(type)) sendResult(id, true, listener.onCanvasState());
                         else sendResult(id, listener.onCanvasAction(type, message), null);
                     } catch (RuntimeException failure) { sendResult(id, false, null); }
                 };
-                approveOperation(id, description, sessionControl, operation);
+                approveOperation(id, description, sessionControl && !app, operation);
                 return;
             }
             if (!listener.browserVisible() || !browser.isShown() || browser.getWidth() <= 0 || browser.getHeight() <= 0) { sendResult(id, false, null); return; }
@@ -703,7 +724,7 @@ public final class AgentPeer {
         if (preapproved) { operation.run(); return; }
         dialog = new AlertDialog.Builder(activity).setTitle("Agent request").setMessage(description)
             .setNegativeButton("Deny", (ignored, which) -> { dialog = null; sendResult(id, false, null); })
-            .setPositiveButton("Allow once", (ignored, which) -> { dialog = null; handler.postDelayed(operation, 200); })
+            .setPositiveButton(description.startsWith("Save and run") ? "Save and open" : "Allow once", (ignored, which) -> { dialog = null; handler.postDelayed(operation, 200); })
             .setOnCancelListener(ignored -> { dialog = null; sendResult(id, false, null); }).create();
         dialog.show();
     }

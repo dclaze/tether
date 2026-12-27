@@ -98,6 +98,7 @@ public final class MainActivity extends Activity {
     private FrameLayout browserSurface;
     private LinearLayout interactiveSurface;
     private TetherOpenUI interactiveRenderer;
+    private LocalSurface localSurface;
     private java.util.Set<String> currentDecisionOptions;
     private long currentDecisionEpoch;
     private static final String INVITATION_HINT = "Paste in a trusted chat. Approve here.";
@@ -459,6 +460,7 @@ public final class MainActivity extends Activity {
                 if (shown) onAgentContent(signalSummary(source, true));
                 return shown;
             }
+            @Override public boolean onSurface(JSONObject doc) { return showSurface(doc, true); }
             @Override public boolean onOpenUi(String source) {
                 long epoch = agentSessionEpoch;
                 boolean shown = showInteractiveContent(source, suggestion -> {
@@ -474,7 +476,7 @@ public final class MainActivity extends Activity {
         if (!BuildConfig.AGENT_SIGNALING_ORIGIN.isEmpty()) {
             SharedBrowsing.PointerOverlay viewerPointers = new SharedBrowsing.PointerOverlay(this);
             appSurface.addView(viewerPointers, new FrameLayout.LayoutParams(-1, -1));
-            directViewer = new DirectViewerHost(this, appSurface, web, () -> interactiveRenderer != null ? (WebView) interactiveRenderer.getView() : web, () -> currentDecisionOptions, this::sendGuestChoice, shareButton, viewers, viewerPointers, sharing);
+            directViewer = new DirectViewerHost(this, appSurface, web, () -> localSurface != null ? localSurface.view : interactiveRenderer != null ? (WebView) interactiveRenderer.getView() : web, () -> currentDecisionOptions, this::sendGuestChoice, shareButton, viewers, viewerPointers, sharing);
         }
         setContentView(appSurface);
         IntentFilter stateFilter = new IntentFilter(JoltService.STATE_CHANGED);
@@ -645,11 +647,12 @@ public final class MainActivity extends Activity {
 
     private void showHomeMenu() {
         new AlertDialog.Builder(this).setTitle("Tether")
-            .setItems(new String[]{"Browse web", "Jolt settings", "Check for updates", "Agent updates"}, (dialog, which) -> {
+            .setItems(new String[]{"Browse web", "Jolt settings", "Check for updates", "Agent updates", "Apps"}, (dialog, which) -> {
                 if (which == 0) openBrowser();
                 else if (which == 1) showJoltSettings();
                 else if (which == 2) TetherUpdates.check(this);
-                else AgentSelfUpdate.settings(this);
+                else if (which == 3) AgentSelfUpdate.settings(this);
+                else LocalSurface.library(this);
             }).show();
     }
 
@@ -1015,7 +1018,38 @@ public final class MainActivity extends Activity {
             return false;
         }
     }
+    boolean showSurface(JSONObject doc, boolean agentRequest) {
+        if (!foreground || isFinishing() || isDestroyed()) return false;
+        try {
+            if ("patch".equals(doc.optString("format"))) {
+                return localSurface != null && currentDecisionEpoch == agentSessionEpoch && localSurface.patch(doc);
+            }
+            LocalSurface next = new LocalSurface(this, doc);
+            closeInteractiveContent();
+            localSurface = next;
+            currentDecisionEpoch = agentSessionEpoch;
+            interactiveSurface = new LinearLayout(this);
+            interactiveSurface.setOrientation(LinearLayout.VERTICAL);
+            cardTitle.setText(next.title);
+            interactiveSurface.addView(next.view, new LinearLayout.LayoutParams(-1,-1));
+            browserSurface.addView(interactiveSurface,new FrameLayout.LayoutParams(-1,-1));
+            updateMode();
+            signalIn(interactiveSurface,18);
+            if (agentRequest && next.app) next.save(this, doc);
+            if (directViewer != null) directViewer.pageChanged();
+            return true;
+        } catch (Exception invalid) {
+            Toast.makeText(this, "Could not open this content", Toast.LENGTH_SHORT).show();
+            return false;
+        }
+    }
     private void closeInteractiveContent() {
+        if (localSurface != null) {
+            interactiveSurface.removeView(localSurface.view);
+            localSurface.view.stopLoading();
+            localSurface.view.destroy();
+            localSurface = null;
+        }
         boolean hadInteractiveContent = interactiveSurface != null;
         currentDecisionOptions = null;
         if (interactiveRenderer != null) {

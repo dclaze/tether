@@ -180,7 +180,7 @@ test('MCP exposes only implemented phone actions and preserves approval', async 
   const [left, right] = InMemoryTransport.createLinkedPair();
   await server.connect(left); await client.connect(right);
   t.after(async () => { await close(); await client.close(); await server.close(); });
-  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), ['tether_close_openui', 'tether_connect', 'tether_connect_link', 'tether_connect_persistent', 'tether_disconnect', 'tether_events', 'tether_jolt_message', 'tether_jolt_react', 'tether_jolt_sound', 'tether_jolt_status', 'tether_key', 'tether_navigate', 'tether_present_decision', 'tether_present_openui', 'tether_request_update', 'tether_resume_persistent', 'tether_revoke_persistent', 'tether_scroll', 'tether_show_home', 'tether_show_jolt', 'tether_status', 'tether_tap', 'tether_type_text', 'tether_update_status', 'tether_view', 'tether_view_canvas']);
+  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), ['tether_close_openui', 'tether_connect', 'tether_connect_link', 'tether_connect_persistent', 'tether_disconnect', 'tether_events', 'tether_jolt_message', 'tether_jolt_react', 'tether_jolt_sound', 'tether_jolt_status', 'tether_key', 'tether_navigate', 'tether_present_decision', 'tether_present_openui', 'tether_render', 'tether_request_update', 'tether_resume_persistent', 'tether_revoke_persistent', 'tether_scroll', 'tether_show_home', 'tether_show_jolt', 'tether_status', 'tether_tap', 'tether_type_text', 'tether_update_status', 'tether_view', 'tether_view_canvas']);
   assert.equal((await client.callTool({ name: 'tether_connect', arguments: {} })).structuredContent.state, 'joining');
   assert.equal(calls[0].input.stun, 'stun:stun.l.google.com:19302');
   const link = await client.callTool({ name: 'tether_connect_link', arguments: {} });
@@ -203,7 +203,10 @@ test('MCP exposes only implemented phone actions and preserves approval', async 
   assert.equal((await client.callTool({ name: 'tether_events', arguments: {} })).structuredContent.events[0].text, 'Review');
   assert.equal((await client.callTool({ name: 'tether_request_update', arguments: {} })).structuredContent.allowed, false);
   assert.equal((await client.callTool({ name: 'tether_update_status', arguments: {} })).structuredContent.state, 'unavailable');
-  assert.deepEqual(calls.map(call => call.type), ['connect', 'view', 'tap', 'scroll', 'navigate', 'type_text', 'key', 'request_update', 'update_status']);
+  assert.equal((await client.callTool({name:'tether_render', arguments:{format:'html',source:'<h1>Hi</h1>'}})).structuredContent.allowed, false);
+  assert.equal((await client.callTool({name:'tether_render', arguments:{format:'patch',source:'{}'}})).isError,true);
+  assert.equal((await client.callTool({name:'tether_render', arguments:{format:'exe',source:'x'}})).isError,true);
+  assert.deepEqual(calls.map(call => call.type), ['connect', 'view', 'tap', 'scroll', 'navigate', 'type_text', 'key', 'request_update', 'update_status', 'render']);
 });
 
 test('MCP connection accepts bounded harness metadata without passing bytes in process arguments', async t => {

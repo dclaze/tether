@@ -416,10 +416,12 @@ async function main() {
           command.text = JSON.stringify(operation);
         }
         const leaseUntil = pairApproved ? performance.timeOrigin + lastPairCheck + pairLeaseMilliseconds : null;
-        await page.evaluate(({ text, leaseUntil }) => {
-          if (leaseUntil !== null && performance.timeOrigin + performance.now() >= leaseUntil) throw new Error('Authorization lease expired');
-          window.proof.send(text);
-        }, { text: command.text, leaseUntil });
+        await page.evaluate(async ({ text, leaseUntil, render }) => {
+          const authorized = () => leaseUntil === null || performance.timeOrigin + performance.now() < leaseUntil;
+          if (!authorized()) throw new Error('Authorization lease expired');
+          if (render) await window.proof.sendSurface(JSON.parse(text), authorized);
+          else window.proof.send(text);
+        }, { text: command.text, leaseUntil, render: operation.type === 'render' });
         emit({ type: 'sent' });
       } else if (command.type === 'stop' || command.type === 'revoke') {
         emit({ type: 'stopped' }); await shutdown(command.type === 'revoke');
