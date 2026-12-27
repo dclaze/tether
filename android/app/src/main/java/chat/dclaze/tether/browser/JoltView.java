@@ -137,6 +137,25 @@ final class JoltView extends View {
         JoltCore.frame(frame, motionAllowed ? elapsed / 1000f : .5f, motionAllowed ? tiltX : 0f, motionAllowed ? tiltY : 0f, energy);
         float w = getWidth(), h = getHeight();
         canvas.save(); canvas.scale(w, h);
+        float phase = !motionAllowed ? 1f : now < sparkUntil ? 1f - (sparkUntil - now) / 560f
+                : updating ? Math.min(1f, (elapsed % 1450) / 560f) : 1f;
+        float charge = pulse(phase, .14f, .14f);
+        float shock = pulse(phase, .36f, .19f) + .48f * pulse(phase, .66f, .16f);
+        float recoil = pulse(phase, .56f, .16f) + .32f * pulse(phase, .81f, .19f);
+        if (phase < 1f) {
+            // Stretch the face and body together. The connection badge stays still.
+            float stretch = .09f * shock - .13f * charge - .045f * recoil;
+            canvas.rotate(-8 * shock + 5 * recoil, .5f, .5f);
+            canvas.scale(1f - stretch * .56f, 1f + stretch, .5f, .5f);
+            for (int i = 0; i < 2 * POINTS; i += 2) {
+                float dx = frame[i] - .5f, dy = frame[i+1] - .5f;
+                double angle = Math.atan2(dy, dx);
+                float ripple = (float)Math.sin(5 * angle - phase * 18);
+                float radius = 1 + shock * (.10f * ripple - .048f);
+                frame[i] = .5f + dx * radius;
+                frame[i+1] = .5f + dy * radius;
+            }
+        }
         body.reset();
         body.moveTo((frame[2*(POINTS-1)] + frame[0]) * .5f, (frame[2*(POINTS-1)+1] + frame[1]) * .5f);
         for (int i = 0; i < POINTS; i++) {
@@ -163,6 +182,15 @@ final class JoltView extends View {
             canvas.drawCircle(grains[i], grains[i+1], .0023f, paint);
         }
         canvas.restore();
+        if (shock > 0) {
+            paint.setColor(Color.argb((int)(116 * shock), 188, 250, 255));
+            canvas.drawPath(body, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(.014f);
+            paint.setColor(Color.argb((int)(248 * shock), 234, 255, 255));
+            canvas.drawPath(body, paint);
+            paint.setStyle(Paint.Style.FILL);
+        }
         float blink = frame[POINTS*2+2];
         float glance = glance(elapsed);
         float tilt = Math.max(0f, 1f - (now - tiltedAt) / 850f);
@@ -219,6 +247,11 @@ final class JoltView extends View {
             if (moving) postInvalidateOnAnimation();
             else postDelayed(tick, (phase < 2700 ? 2700 : 5400) - phase);
         }
+    }
+
+    private static float pulse(float phase, float peak, float width) {
+        float t = Math.max(0, 1 - Math.abs(phase - peak) / width);
+        return t * t * (3 - 2 * t);
     }
 
     private void drawElectricity(Canvas canvas, long elapsed) {
