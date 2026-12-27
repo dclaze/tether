@@ -21,6 +21,9 @@ final class JoltView extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path body = new Path();
     private final Path mouth = new Path();
+    private final Path brows = new Path();
+    private final Shader blush = new RadialGradient(0, 0, .072f, 0x91ff8cae, 0x00ff8cae, Shader.TileMode.CLAMP);
+    private final Shader smile = new RadialGradient(0, .085f, .11f, 0xffa53b72, 0xff3c203f, Shader.TileMode.CLAMP);
     private final Path eyeAperture = new Path();
     private final Path electricity = new Path();
     private final Shader clay = new RadialGradient(.46f, .33f, .68f, new int[]{Color.rgb(225,174,236), Color.rgb(190,126,210), Color.rgb(122,76,151)}, new float[]{0, .55f, 1}, Shader.TileMode.CLAMP);
@@ -168,17 +171,36 @@ final class JoltView extends View {
         gazeX += (.014f * glance + .3f * frame[POINTS*2] * tilt - gazeX) * ease;
         gazeY += (-.005f * Math.abs(glance) + .3f * frame[POINTS*2+1] * tilt - gazeY) * ease;
         if (!motionAllowed) gazeX = gazeY = 0;
-        drawEye(canvas, .39f, .43f, gazeX, gazeY, blink);
-        drawEye(canvas, .61f, .405f, gazeX, gazeY, blink);
-        float mouthDepth = frame[POINTS*2+3];
-        paint.setColor(Color.rgb(72,34,76)); mouth.reset();
-        mouth.moveTo(.44f,.57f); mouth.quadTo(.5f,.60f,.56f,.55f);
-        mouth.quadTo(.545f,.61f+mouthDepth,.49f,.605f+mouthDepth); mouth.quadTo(.455f,.60f+mouthDepth,.44f,.57f); mouth.close();
-        canvas.drawPath(mouth,paint);
-        paint.setColor(Color.rgb(222,111,157)); canvas.drawOval(.475f,.58f+mouthDepth,.527f,.60f+mouthDepth,paint);
-        paint.setColor(Color.rgb(142,83,163)); paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(.012f); paint.setStrokeCap(Paint.Cap.ROUND);
-        canvas.drawArc(.33f,.31f,.41f,.37f,190,100,false,paint); canvas.drawArc(.57f,.285f,.65f,.345f,250,100,false,paint);
-        paint.setStyle(Paint.Style.FILL);
+        float joy = Math.min(1f, energy / .75f);
+        float beat = (float) Math.sin(elapsed * .009) * joy;
+        canvas.save();
+        canvas.translate(.5f + gazeX * .55f, .50f + gazeY * .6f - .012f * joy);
+        canvas.rotate(3f * beat + 1.7f * glance);
+        for (int side = -1; side <= 1; side += 2) {
+            canvas.save();
+            canvas.translate(side * .137f, .026f - .011f * joy);
+            canvas.scale(1, .62f);
+            paint.setColor(Color.WHITE);
+            paint.setShader(blush);
+            canvas.drawCircle(0, 0, .072f, paint);
+            paint.setShader(null);
+            canvas.restore();
+            canvas.save();
+            canvas.scale(side, 1);
+            float lift = -.151f - .016f * joy - .009f * side * glance;
+            brows.reset();
+            brows.moveTo(.079f, lift);
+            brows.quadTo(.114f, lift - .027f - .009f * joy, .15f, lift + .008f);
+            paint.setStyle(Paint.Style.STROKE); paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setColor(0xff7b428b); paint.setStrokeWidth(.014f);
+            canvas.drawPath(brows, paint);
+            paint.setStyle(Paint.Style.FILL);
+            canvas.restore();
+        }
+        drawEye(canvas, -.111f, -.063f, gazeX, gazeY, blink);
+        drawEye(canvas, .111f, -.063f, gazeX, gazeY, blink);
+        drawSmile(canvas, joy, beat, glance);
+        canvas.restore();
         if (updating || (motionAllowed && now < sparkUntil)) drawElectricity(canvas, elapsed);
         canvas.restore();
         if (connected) {
@@ -223,6 +245,33 @@ final class JoltView extends View {
         paint.setStrokeWidth(.012f); paint.setColor(Color.rgb(235, 255, 255));
         canvas.drawPath(electricity, paint);
         paint.setStyle(Paint.Style.FILL);
+    }
+
+    private void drawSmile(Canvas c, float joy, float beat, float glance) {
+        c.save();
+        c.translate(0, .057f - .007f * joy);
+        c.rotate(-5f * glance);
+        float width = .067f + .014f * joy;
+        float depth = .034f + .067f * joy + .012f * beat;
+        float curve = .036f - .031f * joy;
+        mouth.reset();
+        mouth.moveTo(-width, 0);
+        mouth.quadTo(0, curve, width, 0);
+        mouth.cubicTo(width * .85f, depth, -width * .85f, depth, -width, 0);
+        mouth.close();
+        paint.setStyle(Paint.Style.FILL_AND_STROKE);
+        paint.setStrokeJoin(Paint.Join.ROUND); paint.setStrokeWidth(.013f);
+        paint.setShader(smile); c.drawPath(mouth, paint); paint.setShader(null);
+        paint.setStyle(Paint.Style.FILL);
+        if (joy > .1f) {
+            c.clipPath(mouth);
+            float lip = depth * .75f;
+            paint.setColor(Color.argb((int)(255 * (joy - .1f) / .9f), 255, 136, 168));
+            c.drawOval(-.055f, lip - .035f * joy, .049f, lip + .022f, paint);
+            paint.setColor(Color.argb((int)(205 * joy), 255, 204, 216));
+            c.drawOval(-.027f, lip - .027f * joy, .006f, lip - .020f * joy, paint);
+        }
+        c.restore();
     }
 
     private void drawEye(Canvas c, float x, float y, float dx, float dy, float blink) {
