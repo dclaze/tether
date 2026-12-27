@@ -260,7 +260,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         // The room deadline still bounds its lifetime, and no transport is
         // created until the owner returns to approve it.
         boolean awaitingOwner = (waitingForPeer || pendingPeer) && !approved && BrokerDeadline.live(expires);
-        if (!peer.retainsBackground() && pairing == null && !peer.isPairingSetup() && !awaitingOwner && attachedActivity == null) close();
+        if (!peer.retainsBackground() && !peer.pausedForReturn() && pairing == null && !peer.isPairingSetup() && !awaitingOwner && attachedActivity == null) close();
     }
 
     @Override public HarnessProfile harnessProfile() { return harnessProfile; }
@@ -521,7 +521,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         diagnostic("background");
         foreground = false;
         peer.onBackground();
-        if (approved && !peer.retainsBackground() && pairing == null) stop();
+        if (approved && !peer.retainsBackground() && !peer.pausedForReturn() && pairing == null) stop();
     }
 
     void reviewPendingConnection() {

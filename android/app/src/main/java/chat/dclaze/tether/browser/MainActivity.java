@@ -752,7 +752,7 @@ public final class MainActivity extends Activity {
                 .setMessage(agentState.startsWith("connected:")
                     ? (agentState.endsWith(":session") ? "Session control granted. " : "Ask each time enabled. ")
                         + (agent.hasPairing() ? "Paired until revoked. Leaving Tether pauses page control. Disconnect revokes pairing."
-                            : agent.backgroundAllowed() ? "Leaving Tether pauses page control; approved Jolt attention stays connected. Disconnect ends access." : "Leaving Tether or choosing Disconnect ends access.")
+                            : agent.backgroundAllowed() ? "Leaving Tether pauses page control; approved Jolt attention stays connected. Disconnect ends access." : agentState.endsWith(":session") ? "Switch apps for up to 2 minutes. Control pauses until you return." : "Leaving Tether ends access.")
                     : agent.hasPairing() ? "Paired with the approved agent. Reconnecting when available. Disconnect revokes pairing."
                     : "creating-room".equals(agentState) ? "Preparing a private invitation."
                     : "Establishing the approved connection.")

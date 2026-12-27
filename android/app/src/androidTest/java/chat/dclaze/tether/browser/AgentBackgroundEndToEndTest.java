@@ -26,7 +26,7 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
 
     public void testEnabledRestoresAfterHomeAndDismissal() throws Exception { exercise(true, false, true); }
     public void testEnabledNotificationStop() throws Exception { exercise(true, true, true); }
-    public void testDisabledDisconnectsOnHome() throws Exception { exercise(false, false, true); }
+    public void testSessionPausesOnHome() throws Exception { exercise(false, false, true); }
 
     public void testAskEachTimeDisconnectsOnHome() throws Exception { exercise(true, false, false); }
 
@@ -117,6 +117,15 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
                 assertTrue("Dismissal should preserve approved session", agent.backgroundAllowed());
             } else waitFor(() -> !agent.backgroundAllowed(), "No background grant");
             assertTrue(ready.createNewFile());
+            if (!enabled && grantSession) {
+                waitFor(acknowledged::exists, "Agent confirmed background actions blocked");
+                shell("am start -f 0x10020000 -n " + pkg + "/chat.dclaze.tether.browser.MainActivity");
+                SystemClock.sleep(1000);
+                assertTrue(restored.createNewFile());
+                waitFor(done::exists, "Agent verified foreground view");
+                instrumentation.runOnMainSync(agent::stopByOwner);
+                return;
+            }
             if (background) {
                 waitFor(floating::get, "MCP restore reattaches the actual overlay");
                 assertTrue(agent.backgroundAllowed());

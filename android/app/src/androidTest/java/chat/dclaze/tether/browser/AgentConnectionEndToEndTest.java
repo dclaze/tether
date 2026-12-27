@@ -313,10 +313,11 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             instrumentation.runOnMainSync(() -> gatherLabels(consent, labels));
             int askIndex = labels.indexOf("Ask each time"), grantIndex = labels.indexOf("Grant session");
             assertTrue(askIndex >= 0 && grantIndex > askIndex);
-            assertTrue(labels.indexOf("Control Tether and Jolt until disconnect. Sensitive actions may still ask.") >= 0);
-            assertTrue(labels.indexOf("Control Tether and Jolt until disconnect. Sensitive actions may still ask.") < grantIndex);
-            assertTrue(labels.indexOf("Leaving ends access unless background Jolt is on. Pages pause.") > askIndex);
-            assertTrue(labels.indexOf("Leaving ends access unless background Jolt is on. Pages pause.") < grantIndex);
+            assertTrue(labels.contains("Review each action · Recommended"));
+            int scope = labels.indexOf("Control Tether and Jolt until disconnect.");
+            assertTrue(scope > askIndex && scope < grantIndex);
+            assertTrue(labels.contains("Pauses for 2 min when you leave."));
+            assertTrue(labels.contains("How access works"));
             if (!BuildConfig.AGENT_STUN_SERVER.isEmpty()) {
                 int ipIndex = labels.indexOf("stun:stun.l.google.com:19302".equals(BuildConfig.AGENT_STUN_SERVER) ? "Google sees your IP to connect you." : "The connection service sees your IP.");
                 assertTrue(ipIndex >= 0 && ipIndex < askIndex);

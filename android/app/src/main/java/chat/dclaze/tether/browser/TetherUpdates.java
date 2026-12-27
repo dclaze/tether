@@ -115,7 +115,7 @@ public final class TetherUpdates {
                             .putLong("updatePromptTime", System.currentTimeMillis()).apply();
                         new AlertDialog.Builder(activity)
                             .setTitle("Update available")
-                            .setMessage("Tether " + candidate.versionName + " is ready. Android will ask you to confirm installation.")
+                            .setMessage("Install Tether preview " + versionCode(candidate) + "?")
                             .setNegativeButton("Later", (dialog, which) -> verified.delete())
                             .setOnCancelListener(dialog -> verified.delete())
                             .setPositiveButton("Update", (dialog, which) -> openInstaller(activity, verified))

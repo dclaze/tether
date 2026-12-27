@@ -73,6 +73,12 @@ public final class AgentPeer {
     private boolean connected;
     private boolean sessionControl;
     private boolean backgroundRestore;
+    private long pausedUntil;
+    private final Runnable expirePause = () -> {
+        if (pausedUntil != 0 && !foreground) stop();
+    };
+
+    boolean pausedForReturn() { return pausedUntil != 0; }
     private boolean viewerRetention;
     private long uiEpoch;
     private long expires;
@@ -116,6 +122,9 @@ public final class AgentPeer {
 
     public void onForeground() {
         requireMainThread();
+        handler.removeCallbacks(expirePause);
+        if (pausedUntil != 0 && android.os.SystemClock.elapsedRealtime() >= pausedUntil) stop();
+        pausedUntil = 0;
         foreground = true;
         if (pendingOffer != null) showPendingOffer(generation);
     }
@@ -127,7 +136,15 @@ public final class AgentPeer {
         frame = frameUrl = null;
         if (dialog != null) { AlertDialog previous = dialog; dialog = null; previous.dismiss(); }
         if (pendingOffer != null && transport == null) listener.onState("approval-pending");
-        else if (!retainsBackground()) stop();
+        else if (!retainsBackground()) {
+            // Keep the channel only. Background actions still require a separate grant.
+            if (!viewerMode && sessionControl && connected && transport != null) {
+                if (pausedUntil == 0) {
+                    pausedUntil = android.os.SystemClock.elapsedRealtime() + 120_000L;
+                    handler.postDelayed(expirePause, 120_000L);
+                }
+            } else stop();
+        }
         if (transport != null && transport.getParent() instanceof ViewGroup) ((ViewGroup) transport.getParent()).removeView(transport);
     }
 
@@ -224,14 +241,14 @@ public final class AgentPeer {
         if (profile != null) consentText(options, profile.name + " · Unverified name");
         if (stunServer != null) consentText(options, "stun:stun.l.google.com:19302".equals(stunServer)
             ? "Google sees your IP to connect you." : "The connection service sees your IP.");
-        consentChoice(options, "Ask each time", "Review each action. Leaving ends access.", () -> {
+        consentChoice(options, "Ask each time", "Review each action · Recommended", () -> {
             dismissConnectionDialog();
             allowConnection(requestGeneration, false);
         });
         android.widget.CheckBox persistent = new android.widget.CheckBox(activity);
         persistent.setText("Keep this pairing until I revoke it");
-        consentText(options, "Control Tether and Jolt until disconnect. Sensitive actions may still ask.");
-        consentText(options, "Leaving ends access unless background Jolt is on. Pages pause.");
+        consentText(options, "Control Tether and Jolt until disconnect.");
+        consentText(options, "Pauses for 2 min when you leave.");
         if (offered) {
             consentText(options, "Persistent pairing applies only to Grant session.");
             options.addView(persistent);
@@ -251,6 +268,20 @@ public final class AgentPeer {
         consentChoice(options, "Grant session", null, () -> {
             dismissConnectionDialog();
             allowConnection(requestGeneration, true, offered && persistent.isChecked());
+        });
+        android.widget.Button details = new android.widget.Button(activity, null, android.R.attr.borderlessButtonStyle);
+        details.setAllCaps(false);
+        details.setText("How access works");
+        options.addView(details);
+        android.widget.TextView explanation = new android.widget.TextView(activity);
+        explanation.setText("Ask each time ends when you leave. With a session, sensitive actions may still ask. Background Jolt requires separate permission. Only accept requests you started.");
+        explanation.setVisibility(View.GONE);
+        options.addView(explanation);
+        details.setOnClickListener(view -> {
+            boolean open = explanation.getVisibility() == View.VISIBLE;
+            explanation.setVisibility(open ? View.GONE : View.VISIBLE);
+            details.setText(open ? "How access works" : "Hide details");
+            if (!open) scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
         });
         AlertDialog.Builder consent = new AlertDialog.Builder(activity);
         if (profile != null && profile.avatar != null) {
@@ -288,9 +319,10 @@ public final class AgentPeer {
         button.setText(title);
         button.setAllCaps(false);
         button.setMinHeight(consentDp(48));
-        button.setTextColor(android.graphics.Color.rgb(66, 39, 83));
+        boolean recommended = detail != null;
+        button.setTextColor(recommended ? android.graphics.Color.WHITE : android.graphics.Color.rgb(66, 39, 83));
         android.graphics.drawable.GradientDrawable shape = new android.graphics.drawable.GradientDrawable();
-        shape.setColor(android.graphics.Color.rgb(239, 224, 247));
+        shape.setColor(recommended ? android.graphics.Color.rgb(93, 51, 125) : android.graphics.Color.rgb(239, 224, 247));
         shape.setCornerRadius(consentDp(18));
         button.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x22000000), shape, null));
         button.setOnClickListener(view -> action.run());
@@ -330,6 +362,8 @@ public final class AgentPeer {
 
     public void stop() {
         requireMainThread();
+        handler.removeCallbacks(expirePause);
+        pausedUntil = 0;
         generation++;
         connected = false;
         sessionControl = false;
