@@ -73,7 +73,9 @@ public final class AgentPeer {
     private boolean connected;
     private boolean sessionControl;
     private boolean backgroundRestore;
-    private long pausedUntil;
+    private boolean paused;
+    private boolean keepOnSwitch;
+    boolean keepsSession() { return keepOnSwitch; }
     private String endNotice;
     String endNotice() { return endNotice; }
     void clearEndNotice() { endNotice = null; }
@@ -82,11 +84,7 @@ public final class AgentPeer {
         stop();
     }
 
-    private final Runnable expirePause = () -> {
-        if (pausedUntil != 0 && !foreground) endWithNotice("Session ended after 2 minutes away.");
-    };
-
-    boolean pausedForReturn() { return pausedUntil != 0; }
+    boolean pausedForReturn() { return paused; }
     private boolean viewerRetention;
     private long uiEpoch;
     private long expires;
@@ -130,9 +128,7 @@ public final class AgentPeer {
 
     public void onForeground() {
         requireMainThread();
-        handler.removeCallbacks(expirePause);
-        if (pausedUntil != 0 && android.os.SystemClock.elapsedRealtime() >= pausedUntil) endWithNotice("Session ended after 2 minutes away.");
-        pausedUntil = 0;
+        paused = false;
         foreground = true;
         if (pendingOffer != null) showPendingOffer(generation);
     }
@@ -146,11 +142,10 @@ public final class AgentPeer {
         if (pendingOffer != null && transport == null) listener.onState("approval-pending");
         else if (!retainsBackground()) {
             // Keep the channel only. Background actions still require a separate grant.
-            if (!viewerMode && sessionControl && connected && transport != null) {
-                if (pausedUntil == 0) {
-                    pausedUntil = android.os.SystemClock.elapsedRealtime() + 120_000L;
-                    handler.postDelayed(expirePause, 120_000L);
-                }
+            if (!viewerMode && sessionControl && keepOnSwitch && connected && transport != null) {
+                paused = true;
+            } else if (connected && !viewerMode && sessionControl) {
+                endWithNotice("Disconnected when you left Tether.");
             } else if (connected && !viewerMode && !sessionControl) {
                 endWithNotice("Ask each time ended when you left Tether.");
             } else stop();
@@ -253,13 +248,16 @@ public final class AgentPeer {
         if (profile != null) consentText(options, profile.name + " · Unverified name");
         if (stunServer != null) consentText(options, "stun:stun.l.google.com:19302".equals(stunServer)
             ? "Google sees your IP to connect you." : "The connection service sees your IP.");
-        android.widget.LinearLayout modes = new android.widget.LinearLayout(activity);
-        options.addView(modes);
-        android.widget.Button review = modeButton(modes, "Ask each time");
-        android.widget.Button grant = modeButton(modes, "Grant session");
+        android.widget.CheckBox review = new android.widget.CheckBox(activity);
+        review.setText("Ask each time");
+        review.setChecked(true);
+        review.setMinHeight(consentDp(48));
+        review.setTextColor(0xff442754);
+        review.setButtonTintList(android.content.res.ColorStateList.valueOf(0xff5b386f));
+        options.addView(review);
         android.widget.TextView scope = new android.widget.TextView(activity);
         scope.setTextColor(0xff442754);
-        scope.setPadding(0, consentDp(12), 0, consentDp(6));
+        scope.setPadding(0, 0, 0, consentDp(6));
         options.addView(scope);
         android.widget.LinearLayout sessionOptions = new android.widget.LinearLayout(activity);
         sessionOptions.setOrientation(android.widget.LinearLayout.VERTICAL);
@@ -267,16 +265,21 @@ public final class AgentPeer {
         android.widget.CheckBox persistent = new android.widget.CheckBox(activity);
         persistent.setText("Keep this pairing until I revoke it");
         android.content.SharedPreferences preferences = activity.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE);
+        android.widget.CheckBox stay = new android.widget.CheckBox(activity);
+        stay.setText("Stay connected when I switch apps");
+        stay.setChecked(preferences.getBoolean("keepSessionOnSwitch", true));
+        if (!offered) sessionOptions.addView(stay);
         android.widget.CheckBox background = new android.widget.CheckBox(activity);
-        background.setText("Keep Jolt active when I leave");
+        background.setText("Allow Jolt messages and sounds");
         background.setChecked(preferences.getBoolean("agentBackgroundAttention",
             preferences.getBoolean("agentRestoreJolt", true)));
         boolean ready = android.provider.Settings.canDrawOverlays(activity)
             && AgentSessionService.notificationsVisible(activity);
         if (!offered && ready) {
             sessionOptions.addView(background);
-            consentText(sessionOptions, "Messages and sounds only. Browsing pauses.");
-        } else if (!offered) consentText(sessionOptions, "Switch apps for up to 2 min. Browsing pauses.");
+            background.setVisibility(stay.isChecked() ? View.VISIBLE : View.GONE);
+            stay.setOnCheckedChangeListener((button, checked) -> background.setVisibility(checked ? View.VISIBLE : View.GONE));
+        }
         if (offered) {
             sessionOptions.addView(persistent);
             if (!listener.durablePairAvailable()) {
@@ -293,21 +296,19 @@ public final class AgentPeer {
             }
         }
         java.util.function.Consumer<Boolean> select = session -> {
-            styleMode(review, !session);
-            styleMode(grant, session);
-            scope.setText(session ? "Control Tether and Jolt until disconnect." : "You approve each action. Leaving ends access.");
+            scope.setText(session ? "Control pauses when you leave Tether." : "Uncheck for control until disconnect.");
             sessionOptions.setVisibility(session ? View.VISIBLE : View.GONE);
         };
-        review.setOnClickListener(v -> select.accept(false));
-        grant.setOnClickListener(v -> select.accept(true));
+        review.setOnCheckedChangeListener((button, checked) -> select.accept(!checked));
         select.accept(false);
         Runnable connect = () -> {
             dismissConnectionDialog();
-            if (!grant.isSelected()) {
+            if (review.isChecked()) {
                 allowConnection(requestGeneration, false);
                 return;
             }
-            if (!offered && ready) {
+            if (!offered) preferences.edit().putBoolean("keepSessionOnSwitch", stay.isChecked()).apply();
+            if (!offered && ready && stay.isChecked()) {
                 boolean enabled = background.isChecked();
                 preferences.edit().putBoolean("agentBackgroundAttention", enabled)
                     .putBoolean("agentRestoreJolt", enabled).apply();
@@ -319,7 +320,7 @@ public final class AgentPeer {
         details.setText("How access works");
         options.addView(details);
         android.widget.TextView explanation = new android.widget.TextView(activity);
-        explanation.setText("Ask each time ends when you leave. With a session, sensitive actions may still ask. With background Jolt, the agent can restore Jolt, send messages and play unmuted sounds. Without it, return within 2 minutes. Only accept requests you started.");
+        explanation.setText("Ask each time ends when you leave. With a session, sensitive actions may still ask. With background Jolt, the agent can restore Jolt, send messages and play unmuted sounds. Page control resumes when you return. Only accept requests you started.");
         explanation.setVisibility(View.GONE);
         options.addView(explanation);
         details.setOnClickListener(view -> {
@@ -369,19 +370,6 @@ public final class AgentPeer {
         parent.addView(text, new android.widget.LinearLayout.LayoutParams(-1, -2));
     }
 
-    private android.widget.Button modeButton(android.widget.LinearLayout row, String label) {
-        android.widget.Button button = new android.widget.Button(activity);
-        button.setText(label);
-        button.setTextSize(14);
-        button.setAllCaps(false);
-        button.setMinHeight(consentDp(50));
-        button.setPadding(consentDp(4),consentDp(6),consentDp(4),consentDp(6));
-        android.widget.LinearLayout.LayoutParams lp = new android.widget.LinearLayout.LayoutParams(0,-2,1);
-        lp.setMargins(consentDp(2),0,consentDp(2),0);
-        row.addView(button, lp);
-        return button;
-    }
-
     private void styleMode(android.widget.Button button, boolean selected) {
         button.setSelected(selected);
         button.setTextColor(selected ? 0xffffffff : 0xff422753);
@@ -407,7 +395,9 @@ public final class AgentPeer {
         dialog = null;
         if (!active(requestGeneration)) { stop(); return; }
         sessionControl = !viewerMode && grantSession;
-        backgroundRestore = !viewerMode && grantSession && listener.prepareBackgroundRestore();
+        keepOnSwitch = sessionControl && (persistent || listener.durablePairOffered()
+            || context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).getBoolean("keepSessionOnSwitch", true));
+        backgroundRestore = keepOnSwitch && listener.prepareBackgroundRestore();
         if (persistent && (!backgroundRestore || !listener.onDurableGrant())) {
             android.widget.Toast.makeText(context, "Persistent pairing requires background Jolt attention and permissions.", android.widget.Toast.LENGTH_LONG).show();
             stop();
@@ -421,11 +411,11 @@ public final class AgentPeer {
 
     public void stop() {
         requireMainThread();
-        handler.removeCallbacks(expirePause);
-        pausedUntil = 0;
+        paused = false;
         generation++;
         connected = false;
         sessionControl = false;
+        keepOnSwitch = false;
         backgroundRestore = false;
         viewerRetention = false;
         session = frame = frameUrl = null;
@@ -454,7 +444,7 @@ public final class AgentPeer {
         session = roomId;
         stunServer = stunUrl;
         expires = expiresAt;
-        pendingHost = sessionControl = backgroundRestore = true;
+        pendingHost = sessionControl = keepOnSwitch = backgroundRestore = true;
         long requestGeneration = ++generation;
         listener.onHostApproved();
         startTransport(new JSONObject(), requestGeneration);

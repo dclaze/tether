@@ -56,6 +56,9 @@ public final class MainActivity extends Activity {
     private LinearLayout hero;
     private JoltSound joltSound;
     private Button connectAgent;
+    private LinearLayout workspace;
+    private EditText taskInput;
+    private TextView lastRequest;
     private TextView connectionNotice;
     private TextView invitationExpiry;
     private Button cancelInvitation;
@@ -262,6 +265,62 @@ public final class MainActivity extends Activity {
         connectAgent.setMinHeight(dp(48));
         connectAgent.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         LinearLayout.LayoutParams connectLayout = new LinearLayout.LayoutParams(dp(232), -2); connectLayout.gravity = Gravity.CENTER_HORIZONTAL; connectLayout.setMargins(0, dp(4), 0, dp(4));
+        workspace = new LinearLayout(this);
+        workspace.setOrientation(LinearLayout.VERTICAL);
+        workspace.setPadding(dp(18), dp(14), dp(18), dp(12));
+        workspace.setBackground(rounded(Color.rgb(252,247,254), 24));
+        workspace.setVisibility(View.GONE);
+        LinearLayout.LayoutParams workspaceLayout = new LinearLayout.LayoutParams(-1,-2);
+        workspaceLayout.setMargins(dp(18), dp(12), dp(18), dp(16));
+        homeContent.addView(workspace, workspaceLayout);
+        lastRequest = new TextView(this);
+        lastRequest.setTextSize(17);
+        lastRequest.setTextColor(Color.rgb(65,39,82));
+        lastRequest.setVisibility(View.GONE);
+        lastRequest.setMaxLines(3);
+        lastRequest.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        workspace.addView(lastRequest);
+        taskInput = new EditText(this);
+        taskInput.setHint("Ask your agent…");
+        taskInput.setTextSize(18);
+        taskInput.setMaxLines(3);
+        taskInput.setMinHeight(dp(62));
+        taskInput.setBackgroundColor(Color.TRANSPARENT);
+        taskInput.setTextColor(Color.rgb(60,35,72));
+        taskInput.setHintTextColor(Color.rgb(112,83,128));
+        taskInput.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(1000)});
+        taskInput.setSaveEnabled(false);
+        workspace.addView(taskInput);
+        LinearLayout actions = new LinearLayout(this);
+        workspace.addView(actions);
+        Button browse = new Button(this);
+        browse.setText("Browse web");
+        browse.setAllCaps(false);
+        browse.setBackground(rounded(Color.rgb(238,222,247), 24));
+        browse.setTextColor(Color.rgb(65,39,82));
+        browse.setOnClickListener(v -> openBrowser());
+        actions.addView(browse, new LinearLayout.LayoutParams(0, dp(48), 1));
+        Button send = new Button(this);
+        send.setText("Send");
+        send.setAllCaps(false);
+        send.setTextColor(Color.WHITE);
+        send.setBackground(rounded(Color.rgb(91,56,111),24));
+        LinearLayout.LayoutParams sendLayout = new LinearLayout.LayoutParams(0, dp(48), 1);
+        sendLayout.setMarginStart(dp(10));
+        actions.addView(send, sendLayout);
+        send.setOnClickListener(v -> {
+            String text = taskInput.getText().toString().trim();
+            if (text.isEmpty()) { taskInput.requestFocus(); return; }
+            if (!foreground || !agentState.startsWith("connected:") || agent == null || !agent.sendSuggestion(text)) {
+                Toast.makeText(this, "Couldn’t send. Check the connection.", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            lastRequest.setText("You · " + text);
+            lastRequest.setVisibility(View.VISIBLE);
+            taskInput.setText("");
+            ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(v.getWindowToken(), 0);
+            taskInput.clearFocus();
+        });
         homeContent.addView(connectAgent, connectLayout);
         connectionNotice = new TextView(this);
         connectionNotice.setTextSize(14);
@@ -365,6 +424,7 @@ public final class MainActivity extends Activity {
             }
             @Override public void onHarnessProfile(HarnessProfile profile) {
                 harnessProfile = profile;
+                joltButton.setAgentIcon(profile == null ? null : profile.avatar);
                 updateHarnessConnection();
             }
             @Override public void onInviteReady() { if (foreground) showAgentMenu(); }
@@ -623,7 +683,7 @@ public final class MainActivity extends Activity {
     private void agentJoltSettings() {
         boolean enabled = getPreferences(MODE_PRIVATE).getBoolean("agentBackgroundAttention", false);
         new AlertDialog.Builder(this).setTitle("Background Jolt attention")
-            .setMessage("Allow a connected agent to restore Jolt, show one-line messages, react, and play attention sounds when already unmuted, even while Tether is backgrounded? This requires Grant session at connection approval. The connection cannot access your offscreen page. Messages appear on your screen. Android overlay and notifications permissions are required. This setting is " + (enabled ? "on." : "off."))
+            .setMessage("Allow a connected agent to restore Jolt, show one-line messages, react, and play attention sounds when already unmuted, even while Tether is backgrounded? Uncheck Ask each time and keep the session connected to allow this. The connection cannot access your offscreen page. Messages appear on your screen. Android overlay and notifications permissions are required. This setting is " + (enabled ? "on." : "off."))
             .setNegativeButton("Cancel", null)
             .setPositiveButton(enabled ? "Disable restore" : "Allow restore", (dialog, which) -> {
                 if (!enabled && Build.VERSION.SDK_INT >= 33
@@ -733,8 +793,15 @@ public final class MainActivity extends Activity {
         boolean connected = agentState.startsWith("connected:");
         connectAgent.setContentDescription(connected ? "Assistant connected. Open connection details" : homeLabel);
         animateConnectionWidth(connected, newlyConnected);
+        workspace.setVisibility(connected ? View.VISIBLE : View.GONE);
+        homeTitle.setText(connected ? "What’s next?" : "tether");
+        if (!connected) {
+            taskInput.setText("");
+            lastRequest.setText("");
+            lastRequest.setVisibility(View.GONE);
+        } else if (newlyConnected) signalIn(workspace, 14);
         joltButton.setConnected(connected);
-        joltButton.setContentDescription("Jolt menu · " + toolbarLabel);
+        joltButton.setContentDescription("Jolt menu · " + toolbarLabel + (connected && harnessProfile != null ? " · " + harnessProfile.name + " (unverified)" : ""));
         connectionNotice.setText(connectionNoticeText);
         connectionNotice.setVisibility(homeMode && interactiveSurface == null && connectionNoticeText != null ? View.VISIBLE : View.GONE);
         homeWelcome.setVisibility(homeMode && interactiveSurface == null && !assistantConnectedOnce ? View.VISIBLE : View.GONE);
@@ -835,7 +902,7 @@ public final class MainActivity extends Activity {
                 .setMessage(agentState.startsWith("connected:")
                     ? (agentState.endsWith(":session") ? "Session control granted. " : "Ask each time enabled. ")
                         + (agent.hasPairing() ? "Paired until revoked. Leaving Tether pauses page control. Disconnect revokes pairing."
-                            : agent.backgroundAllowed() ? "Leaving Tether pauses page control; approved Jolt attention stays connected. Disconnect ends access." : agentState.endsWith(":session") ? "Switch apps for up to 2 minutes. Control pauses until you return." : "Leaving Tether ends access.")
+                            : agent.backgroundAllowed() ? "Leaving pauses page control. Jolt stays connected." : agent.keepsSession() ? "Control pauses while you’re away and resumes when you return." : "Leaving Tether ends access.")
                     : agent.hasPairing() ? "Paired with the approved agent. Reconnecting when available. Disconnect revokes pairing."
                     : "creating-room".equals(agentState) ? "Preparing a private invitation."
                     : "Establishing the approved connection.")

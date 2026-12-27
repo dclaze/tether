@@ -21,7 +21,6 @@ import { pairLeaseMilliseconds, pairTransportAuthorized, reconnectDelay, roomPol
 
 const emit = value => process.stdout.write(`${JSON.stringify(value)}\n`);
 const require = createRequire(import.meta.url);
-const { chromium } = require('playwright-core');
 const root = dirname(fileURLToPath(import.meta.url));
 const abort = new AbortController();
 let browser, server, temporary, page, stopped = false, eventCounter = 0;
@@ -185,6 +184,26 @@ async function checkPair() {
 
 async function runRoom(invitation, stun, mode, failures = 0) {
   let opened = null, lost = false;
+  stage('joining-room');
+  const profile = await readHarnessProfile();
+  const joinBody = profile ? { harness: await sealHarnessProfile(invitation.key, invitation.id, invitation.expiresAt, profile) } : {};
+  let joined;
+  try { joined = await request(invitation, 'POST', `/${invitation.id}/join`, invitation.inviteToken, joinBody); }
+  catch (error) {
+    // Older brokers reject extra join fields with 403 before consuming the invite.
+    // Never retry an uncertain network failure or a successful claim.
+    if (!profile || error.status !== 403) throw error;
+    joined = await request(invitation, 'POST', `/${invitation.id}/join`, invitation.inviteToken, {});
+  }
+  if (!/^[A-Za-z0-9_-]{43}$/.test(joined.peerToken)) throw new Error('Invalid join');
+  invitation.inviteToken = null;
+  // Let the owner review a copied invitation while the local WebRTC engine starts.
+  // Only the broker's approved offer may progress to an answer.
+  if (mode === 'join') {
+    emit({ type: 'awaiting-owner-approval' });
+    await ensureBrowser();
+    abort.signal.throwIfAborted();
+  }
   stage('opening-local-page');
   const currentPage = await browser.newPage();
   if (stopped) { await currentPage.close().catch(() => {}); throw new Error('Agent stopped'); }
@@ -209,19 +228,6 @@ async function runRoom(invitation, stun, mode, failures = 0) {
   page.once('close', () => { lost = true; readyToSend = false; });
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   abort.signal.throwIfAborted();
-  stage('joining-room');
-  const profile = await readHarnessProfile();
-  const joinBody = profile ? { harness: await sealHarnessProfile(invitation.key, invitation.id, invitation.expiresAt, profile) } : {};
-  let joined;
-  try { joined = await request(invitation, 'POST', `/${invitation.id}/join`, invitation.inviteToken, joinBody); }
-  catch (error) {
-    // Older brokers reject extra join fields with 403 before consuming the invite.
-    // Never retry an uncertain network failure or a successful claim.
-    if (!profile || error.status !== 403) throw error;
-    joined = await request(invitation, 'POST', `/${invitation.id}/join`, invitation.inviteToken, {});
-  }
-  if (!/^[A-Za-z0-9_-]{43}$/.test(joined.peerToken)) throw new Error('Invalid join');
-  invitation.inviteToken = null;
   if (mode !== 'join') {
     const payload = { role: 'agent-host', origin: invitation.origin, id: invitation.id, hostToken: ownedRoom.hostToken, key: invitation.key, expiresAt: invitation.expiresAt };
     if (mode === 'create-persistent') Object.assign(payload, await createPair(invitation, joined.peerToken));
@@ -235,7 +241,7 @@ async function runRoom(invitation, stun, mode, failures = 0) {
     }
   }
   stage('awaiting-owner-approval');
-  emit({ type: 'awaiting-owner-approval' });
+  if (mode !== 'join') emit({ type: 'awaiting-owner-approval' });
   let received;
   let lastDiagnostics = '';
   // A phone may close just before the deadline while the next poll races it.
@@ -311,6 +317,7 @@ async function runRoom(invitation, stun, mode, failures = 0) {
 async function ensureBrowser() {
   if (browser?.isConnected()) return;
   stage('starting-browser');
+  const { chromium } = require("playwright-core");
   const candidate = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}) });
   if (stopped) { await candidate.close().catch(() => {}); throw new Error('Agent stopped'); }
   browser = candidate;
@@ -366,7 +373,7 @@ async function main() {
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   abort.signal.throwIfAborted();
-  await ensureBrowser();
+  if (!invitation) await ensureBrowser();
   abort.signal.throwIfAborted();
   lines = createInterface({ input: process.stdin });
   lines.on('line', async line => {

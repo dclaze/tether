@@ -206,7 +206,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             // accepts pointer input. Settle the window before the single consent tap.
             instrumentation.waitForIdleSync();
             SystemClock.sleep(500);
-            click("Ask each time"); click("Connect");
+            click("Connect");
             boolean offered = false;
             boolean brokerApproved = false;
             for (int attempt = 0; attempt < 45; attempt++) {
@@ -311,8 +311,8 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             java.util.ArrayList<String> labels = new java.util.ArrayList<>();
             instrumentation.runOnMainSync(() -> gatherLabels(consent, labels));
             int askIndex = labels.indexOf("Ask each time"), grantIndex = labels.indexOf("Grant session");
-            assertTrue(askIndex >= 0 && grantIndex > askIndex);
-            assertTrue(labels.contains("You approve each action. Leaving ends access."));
+            assertTrue(askIndex >= 0 && grantIndex == -1);
+            assertTrue(labels.contains("Uncheck for control until disconnect."));
             assertTrue(labels.contains("How access works"));
             if (!BuildConfig.AGENT_STUN_SERVER.isEmpty()) {
                 int ipIndex = labels.indexOf("stun:stun.l.google.com:19302".equals(BuildConfig.AGENT_STUN_SERVER) ? "Google sees your IP to connect you." : "The connection service sees your IP.");
@@ -321,14 +321,13 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             instrumentation.runOnMainSync(() -> {
                 android.widget.ScrollView scroll = findConsentScroll(consent);
                 assertNotNull(scroll);
-                scroll.scrollTo(0, scroll.getChildAt(0).getHeight());
-                Button grant = findButton(consent, "Grant session");
-                assertNotNull(grant);
-                assertFalse(grant.isSelected());
-                grant.performClick();
-                assertTrue(grant.isSelected());
-                android.graphics.Rect visible = new android.graphics.Rect();
-                assertTrue("Grant is reachable after reviewing its terms", grant.getGlobalVisibleRect(visible) && visible.height() > 0);
+                android.widget.CheckBox ask = (android.widget.CheckBox) findButton(consent, "Ask each time");
+                assertTrue(ask.isChecked());
+                ask.performClick();
+                assertFalse(ask.isChecked());
+                assertTrue(consent.isShown());
+                ask.performClick();
+                assertTrue(ask.isChecked());
             });
             SystemClock.sleep(300);
             captureHarness(activity, "harness-consent-bottom");
@@ -381,7 +380,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             awaitVisible("Approve assistant?");
             SystemClock.sleep(500);
             captureHarness(target, "harness-consent");
-            click("Ask each time"); click("Connect");
+            click("Connect");
             JSONObject message = null;
             long timeout = SystemClock.elapsedRealtime() + 20000;
             while (SystemClock.elapsedRealtime() < timeout && message == null) {
@@ -532,7 +531,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
                 output.write(clipboard.getPrimaryClip().getItemAt(0).getText().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
             }
             assertTrue("Invitation must be published atomically", pending.renameTo(invite));
-            click("Grant session"); click("Connect");
+            click("Ask each time"); click("Connect");
             waitForAgentConnected(activity);
             Field browserField = MainActivity.class.getDeclaredField("web");
             browserField.setAccessible(true);
@@ -695,7 +694,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
     }
 
     private android.widget.ScrollView findConsentScroll(View view) {
-        if (view instanceof android.widget.ScrollView && view.getVisibility() == View.VISIBLE && findButton(view, "Grant session") != null) return (android.widget.ScrollView) view;
+        if (view instanceof android.widget.ScrollView && view.getVisibility() == View.VISIBLE && findButton(view, "Ask each time") != null) return (android.widget.ScrollView) view;
         if (view instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) view).getChildCount(); i++) {
             android.widget.ScrollView child = findConsentScroll(((ViewGroup) view).getChildAt(i));
             if (child != null) return child;

@@ -57,7 +57,7 @@ public final class AgentLinkEndToEndTest extends ActivityInstrumentationTestCase
             assertNull(activity.getIntent().getData());
             new File(directory,"agent-link-approve-visible").createNewFile();
             waitFor(() -> new File(directory,"agent-link-approve-now").exists(),"MCP confirmed no authority");
-            click("Grant session"); click("Connect");
+            click("Ask each time"); click("Connect");
             waitFor(() -> state(activity).startsWith("connected:"),"One explicit grant connects the same MCP");
             AgentRendezvous agent=(AgentRendezvous)field(activity,"agent");
             getInstrumentation().runOnMainSync(() -> assertFalse("An active peer cannot be replaced by another link",agent.adoptAgentLink(approved)));

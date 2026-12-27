@@ -26,6 +26,8 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
 
     public void testEnabledRestoresAfterHomeAndDismissal() throws Exception { exercise(true, false, true); }
     public void testEnabledNotificationStop() throws Exception { exercise(true, true, true); }
+    public void testSessionBeyondTwoMinutes() throws Exception { exercise(false, false, true); }
+
     public void testSessionPausesOnHome() throws Exception { exercise(false, false, true); }
 
     public void testAskEachTimeDisconnectsOnHome() throws Exception { exercise(true, false, false); }
@@ -91,7 +93,8 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
             }
             assertTrue(pending.renameTo(invitation));
             assertGrantActionsVisible(context);
-            click(grantSession ? "Grant session" : "Ask each time"); click("Connect");
+            if (grantSession) click("Ask each time");
+            click("Connect");
             Field agentField = MainActivity.class.getDeclaredField("agent");
             agentField.setAccessible(true);
             AgentRendezvous agent = (AgentRendezvous) agentField.get(activity);
@@ -119,6 +122,7 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
             assertTrue(ready.createNewFile());
             if (!enabled && grantSession) {
                 waitFor(acknowledged::exists, "Agent confirmed background actions blocked");
+                if ("testSessionBeyondTwoMinutes".equals(getName())) SystemClock.sleep(125_000);
                 shell("am start -f 0x10020000 -n " + pkg + "/chat.dclaze.tether.browser.MainActivity");
                 SystemClock.sleep(1000);
                 assertTrue(restored.createNewFile());
@@ -194,7 +198,7 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
             AccessibilityNodeInfo root = getInstrumentation().getUiAutomation().getRootInActiveWindow();
             if (root == null) return false;
             android.util.DisplayMetrics metrics = context.getResources().getDisplayMetrics();
-            for (String label : new String[]{"Deny", "Ask each time", "Grant session"}) {
+            for (String label : new String[]{"Deny", "Ask each time", "Connect"}) {
                 boolean visible = false;
                 for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByText(label)) {
                     if (node.getText() == null || !label.equalsIgnoreCase(node.getText().toString()) || !node.isVisibleToUser()) continue;

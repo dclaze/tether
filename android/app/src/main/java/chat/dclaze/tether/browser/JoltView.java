@@ -97,7 +97,7 @@ final class JoltView extends View {
         motionAllowed = android.provider.Settings.Global.getFloat(getContext().getContentResolver(), android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f;
         removeCallbacks(tick); invalidate();
     }
-    void react() { if (awake && motionAllowed) { animateUntil = SystemClock.uptimeMillis() + 1500; removeCallbacks(tick); post(tick); } }
+    void react() { if (awake && motionAllowed) { sparkUntil = SystemClock.uptimeMillis() + 560; animateUntil = SystemClock.uptimeMillis() + 1500; removeCallbacks(tick); post(tick); } }
 
     void setAwake(boolean value) {
         awake = value;
@@ -111,6 +111,11 @@ final class JoltView extends View {
         if (visibilityChanged != null) visibilityChanged.run();
     }
 
+    private android.graphics.Bitmap agentIcon;
+    private final android.graphics.RectF iconBounds = new android.graphics.RectF();
+    private final Path iconClip = new Path();
+    private long sparkUntil;
+    void setAgentIcon(android.graphics.Bitmap icon) { agentIcon = icon; invalidate(); }
     private boolean connected;
     void setConnected(boolean value) {
         if (connected != value) { connected = value; invalidate(); }
@@ -174,14 +179,25 @@ final class JoltView extends View {
         paint.setColor(Color.rgb(142,83,163)); paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(.012f); paint.setStrokeCap(Paint.Cap.ROUND);
         canvas.drawArc(.33f,.31f,.41f,.37f,190,100,false,paint); canvas.drawArc(.57f,.285f,.65f,.345f,250,100,false,paint);
         paint.setStyle(Paint.Style.FILL);
-        if (updating) drawElectricity(canvas, elapsed);
+        if (updating || (motionAllowed && now < sparkUntil)) drawElectricity(canvas, elapsed);
         canvas.restore();
         if (connected) {
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(Color.rgb(66,39,83));
-            canvas.drawCircle(w*.8f, h*.78f, w*.117f, paint);
+            boolean hasIcon = agentIcon != null && !agentIcon.isRecycled();
+            canvas.drawCircle(w*.8f, h*.78f, w*(hasIcon ? .214f : .117f), paint);
             paint.setColor(Color.rgb(149,244,209));
-            canvas.drawCircle(w*.8f, h*.78f, w*.085f, paint);
+            canvas.drawCircle(w*.8f, h*.78f, w*(hasIcon ? .19f : .085f), paint);
+            if (hasIcon) {
+                iconBounds.set(w*.65f,h*.78f-w*.15f,w*.95f,h*.78f+w*.15f);
+                iconClip.reset();
+                iconClip.addOval(iconBounds, Path.Direction.CW);
+                canvas.save();
+                canvas.clipPath(iconClip);
+                paint.setFilterBitmap(true);
+                canvas.drawBitmap(agentIcon, null, iconBounds, paint);
+                canvas.restore();
+            }
         }
         removeCallbacks(tick);
         if (awake && motionAllowed) {

@@ -72,7 +72,7 @@ async function main() {
       }
       const signal = name => exec(adb, ['-s', serial, 'shell', 'run-as', application, 'touch', 'files/background-' + name]);
       await signal('acknowledged');
-      await waitFor(() => privateFile('background-restored'));
+      await waitFor(() => privateFile('background-restored'), 160000);
       assert.equal((await call('view')).data.allowed, true);
       await signal('done');
       await waitFor(async () => (await call('status')).data.state === 'closed');

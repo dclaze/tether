@@ -87,4 +87,32 @@ public final class AgentAttentionUiTest extends ActivityInstrumentationTestCase2
             if (jolt.acceptsMotion()) assertTrue("Visible Jolt must schedule its procedural reaction", field.getLong(jolt) > SystemClock.uptimeMillis());
         } catch (IllegalAccessException failure) { throw new AssertionError(failure); }
     }
+
+    public void testConnectedWorkspaceClearsDraftOnDisconnect() throws Exception {
+        Context context = getInstrumentation().getTargetContext();
+        context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
+            .putBoolean("joltPromptShown", true).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
+        MainActivity activity = getActivity();
+        AgentRendezvous.Listener listener = (AgentRendezvous.Listener) field(activity, "agentListener");
+        View workspace = (View) field(activity, "workspace");
+        TextView task = (TextView) field(activity, "taskInput");
+        getInstrumentation().runOnMainSync(() -> {
+            assertFalse(workspace.isShown());
+            listener.onState("connected:direct:session");
+            assertTrue(workspace.isShown());
+            assertTrue(task.isShown());
+        });
+        getInstrumentation().waitForIdleSync();
+        SystemClock.sleep(600);
+        android.graphics.Bitmap shot = getInstrumentation().getUiAutomation().takeScreenshot();
+        try (java.io.FileOutputStream output = activity.openFileOutput("workspace.png", Context.MODE_PRIVATE)) {
+            shot.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output);
+        } finally { shot.recycle(); }
+        getInstrumentation().runOnMainSync(() -> {
+            task.setText("draft");
+            listener.onState("stopped");
+            assertFalse(workspace.isShown());
+            assertEquals("", task.getText().toString());
+        });
+    }
 }

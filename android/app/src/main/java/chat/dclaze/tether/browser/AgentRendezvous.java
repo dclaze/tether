@@ -149,6 +149,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         return shared;
     }
 
+    boolean keepsSession() { return peer.keepsSession(); }
     public boolean backgroundAllowed() { return peer.retainsBackground() && authorizationActive(); }
     boolean hasPendingRevocation() { return !viewerMode && pairingStore.hasPendingRevocation(); }
     boolean revocationUnresolved() { return hasPendingRevocation() && (pairingStore.hasUnresolvedRevocation() || pairingStore.readPendingRevocation() == null); }
