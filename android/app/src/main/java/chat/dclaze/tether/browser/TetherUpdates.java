@@ -135,6 +135,10 @@ public final class TetherUpdates {
 
     /** Start one verified release check using the same source and signing rules as manual updates. */
     static boolean requestAgentUpdate(Context context, java.util.function.BooleanSupplier authorized) {
+        return requestAgentUpdate(context, authorized, null);
+    }
+
+    static boolean requestAgentUpdate(Context context, java.util.function.BooleanSupplier authorized, UpdateContinuation resume) {
         Context app = context.getApplicationContext();
         if (!AgentSelfUpdate.enabled(app) || AgentSelfUpdate.inProgress(app)
             || !CHECKING.compareAndSet(false, true)) return false;
@@ -161,7 +165,7 @@ public final class TetherUpdates {
                     if (version <= versionCode(installedPackage(app))) {
                         AgentSelfUpdate.record(app, "up_to_date", -1, -1);
                     } else {
-                        AgentSelfUpdate.install(app, apk, version, authorized);
+                        AgentSelfUpdate.install(app, apk, version, authorized, resume);
                     }
                 } finally {
                     JoltOverlayControl.setUpdating(app, false);

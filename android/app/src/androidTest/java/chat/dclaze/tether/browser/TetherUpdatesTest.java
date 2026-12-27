@@ -7,6 +7,36 @@ import java.io.File;
 import java.io.FileOutputStream;
 
 public final class TetherUpdatesTest extends AndroidTestCase {
+    public void testUpdateContinuationIsBoundToVersionAndConsumedOnce() throws Exception {
+        if (!BuildConfig.SHARE_RELAY_FIXTURE || BuildConfig.AGENT_SIGNALING_ORIGIN.isEmpty()) return;
+        PendingAgentInvitationStore vault = new PendingAgentInvitationStore(getContext(), true);
+        JSONObject saved = new JSONObject().put("id","aaaaaaaaaaaaaaaaaaaaaa")
+            .put("hostToken","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+            .put("key","ccccccccccccccccccccccccccccccccccccccccccc")
+            .put("origin", BuildConfig.AGENT_SIGNALING_ORIGIN.replaceFirst("/$", ""))
+            .put("target", BuildConfig.VERSION_CODE).put("expiresAt", System.currentTimeMillis()+60000);
+        try {
+            AgentSelfUpdate.setEnabled(getContext(), true);
+            AgentSelfUpdate.record(getContext(), "verifying", BuildConfig.VERSION_CODE, -1);
+            getContext().getSharedPreferences(MainActivity.class.getName(), 0).edit().putBoolean("keepSessionOnSwitch",true).commit();
+            assertTrue(vault.write(saved));
+            assertNotNull(UpdateContinuation.take(getContext()));
+            assertNull(UpdateContinuation.take(getContext()));
+            assertTrue(vault.write(saved.put("target", BuildConfig.VERSION_CODE - 1)));
+            assertNull(UpdateContinuation.take(getContext()));
+            assertTrue(vault.write(saved.put("target", BuildConfig.VERSION_CODE).put("expiresAt", 1)));
+            assertNull(UpdateContinuation.take(getContext()));
+            assertTrue(vault.write(saved.put("expiresAt", System.currentTimeMillis()+60000)));
+            AgentSelfUpdate.cancelOnRevocation(getContext());
+            assertNull(UpdateContinuation.take(getContext()));
+            assertTrue(vault.write(saved));
+            AgentSelfUpdate.setEnabled(getContext(), false);
+            assertNull(UpdateContinuation.take(getContext()));
+        } finally {
+            vault.clear();
+            AgentSelfUpdate.setEnabled(getContext(), false);
+        }
+    }
     public void testAgentUpdateRequiresExplicitOptIn() throws Exception {
         AgentSelfUpdate.setEnabled(getContext(), false);
         assertFalse(TetherUpdates.requestAgentUpdate(getContext(), () -> true));

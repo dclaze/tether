@@ -52,6 +52,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     }
 
     private static AgentRendezvous shared;
+    private boolean resumingUpdate;
     private final Context context;
     private final BackgroundLifecycle background;
     private final boolean viewerMode;
@@ -209,6 +210,33 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         return true;
     }
 
+    static JSONObject createUpdateRoom(String origin) throws Exception {
+        return request(origin, "POST", "/v1/rooms", null, new JSONObject().put("lifetimeSeconds", 600));
+    }
+
+    static AgentRendezvous resumeAfterUpdate(Context context) {
+        requireMain();
+        if (shared == null || shared.closed) shared = new AgentRendezvous(context, AgentSessionService.backgroundLifecycle());
+        return !shared.foreground && shared.restoreUpdate() ? shared : null;
+    }
+
+    private boolean restoreUpdate() {
+        if (viewerMode || pairing != null || base != null || !"stopped".equals(currentState)
+            || !UpdateContinuation.pending(context) || hasPendingRevocation() || pairingStore.read() != null) return false;
+        JSONObject saved = UpdateContinuation.take(context);
+        if (saved == null) return false;
+        base = saved.optString("origin");
+        room = saved.optString("id");
+        key = saved.optString("key");
+        hostToken = saved.optString("hostToken");
+        expires = saved.optLong("expiresAt");
+        stunServer = BuildConfig.AGENT_STUN_SERVER.isEmpty() ? null : BuildConfig.AGENT_STUN_SERVER;
+        resumingUpdate = waitingForPeer = true;
+        publishState("connecting");
+        poll(++generation);
+        return true;
+    }
+
     static AgentRendezvous restoreFromService(Context context, BackgroundLifecycle background) {
         requireMain();
         if (shared == null || shared.closed) shared = new AgentRendezvous(context, background);
@@ -261,7 +289,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         // The room deadline still bounds its lifetime, and no transport is
         // created until the owner returns to approve it.
         boolean awaitingOwner = (waitingForPeer || pendingPeer) && !approved && BrokerDeadline.live(expires);
-        if (!peer.retainsBackground() && !peer.pausedForReturn() && pairing == null && !peer.isPairingSetup() && !awaitingOwner && attachedActivity == null) close();
+        if (!resumingUpdate && !peer.retainsBackground() && !peer.pausedForReturn() && pairing == null && !peer.isPairingSetup() && !awaitingOwner && attachedActivity == null) close();
     }
 
     @Override public HarnessProfile harnessProfile() { return harnessProfile; }
@@ -500,11 +528,12 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         foreground = true;
         PendingAgentRequestService.clearAlert(this);
         peer.onForeground();
+        UpdateResumeService.release(this);
         if (hasPendingRevocation()) {
             background.retryRevocation(context);
             if ("stopped".equals(currentState)) publishState("pairing-revoking");
         } else if (!viewerMode && pairing == null && "stopped".equals(currentState) && attachedActivity != null) {
-            if (!loadPairing() && base == null && "stopped".equals(currentState)) restoreCopiedInvitation();
+            if (!loadPairing() && base == null && "stopped".equals(currentState) && !restoreUpdate()) restoreCopiedInvitation();
         }
         if (pairing != null) {
             if (!pairingPermissions()) stop();
@@ -585,6 +614,8 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     private void resetTransport() { resetTransport(null); }
 
     private void resetTransport(String closeReason) {
+        UpdateResumeService.release(this);
+        resumingUpdate = false;
         ++generation;
         if (!viewerMode) pendingInvitationStore.clear();
         String origin = base, id = room, token = hostToken;
@@ -798,6 +829,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
             if (pendingPeer || approved) transportFailed();
         } else if (state.startsWith("connected:")) {
             if (currentState.startsWith("connected:")) { publishState(state); return; }
+            resumingUpdate = false;
             generation++;
             String origin = base, id = room, token = hostToken;
             base = room = hostToken = inviteToken = key = null;
@@ -844,7 +876,11 @@ public final class AgentRendezvous implements AgentPeer.Listener {
                     if (joined && waitingForPeer) {
                         waitingForPeer = false; pendingPeer = true; inviteToken = null;
                         updateHarnessProfile(profile);
-                        if (!peer.requestHostConnection(id, deadline, stunServer)) { transportFailed(); return; }
+                        if (resumingUpdate) {
+                            if (!UpdateContinuation.live(deadline) || !peer.resumeHost(id, deadline, stunServer, false)) {
+                                transportFailed(); return;
+                            }
+                        } else if (!peer.requestHostConnection(id, deadline, stunServer)) { transportFailed(); return; }
                     }
                     if (finalAnswer != null && !peer.applyAnswer(finalAnswer)) { transportFailed(); return; }
                     viewerBackoff = 3500;

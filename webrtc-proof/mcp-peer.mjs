@@ -11,7 +11,7 @@ import { markRevocationPending, pairFileStatus, readPair, revokeStoredPair, veri
 
 const joinScript = fileURLToPath(new URL('./agent-join.mjs', import.meta.url));
 const safeStages = new Set(['starting-helper', 'starting-browser', 'creating-room', 'opening-local-page',
-  'joining-room', 'enrolling-pair', 'storing-pair', 'awaiting-owner-approval', 'negotiating-webrtc']);
+  'joining-room', 'resuming-update', 'enrolling-pair', 'storing-pair', 'awaiting-owner-approval', 'negotiating-webrtc']);
 const diagnosticEvents = new Set(['ready', 'copied', 'foreground', 'background', 'pending', 'connecting', 'failed', 'stopped']);
 const maximumDiagnosticRetention = 10 * 60 * 1000;
 
@@ -285,6 +285,9 @@ export class AgentPeerBridge {
       clearTimeout(pending.timer);
       this.state = 'awaiting-owner-approval';
       pending.resolve({ state: this.state, link: event.link, expiresAt: event.expiresAt });
+    } else if (event.type === 'update-reconnecting' && !this.persistent && this.state === 'connected') {
+      this.state = 'reconnecting'; this.path = null;
+      this.rejectPending('Connection ended for update; action outcome may be unknown');
     } else if (event.type === 'reconnecting' && this.persistent) {
       this.state = 'reconnecting'; this.path = null;
       this.rejectPending('Connection ended; action outcome may be unknown');

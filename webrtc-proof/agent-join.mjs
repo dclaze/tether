@@ -24,6 +24,7 @@ const require = createRequire(import.meta.url);
 const root = dirname(fileURLToPath(import.meta.url));
 const abort = new AbortController();
 let browser, server, temporary, page, stopped = false, eventCounter = 0;
+let updateRequest, updateResume;
 let lines, ownedRoom, shutdownPromise, pair, pairFile, pairApproved = false, lastPairCheck = 0, readyToSend = false;
 const transportAuthorized = () => pairTransportAuthorized({
   ready: readyToSend && (!pairApproved || (existsSync(pairFile) && !existsSync(pairFile + '.revoking'))),
@@ -199,8 +200,8 @@ async function runRoom(invitation, stun, mode, failures = 0) {
   invitation.inviteToken = null;
   // Let the owner review a copied invitation while the local WebRTC engine starts.
   // Only the broker's approved offer may progress to an answer.
-  if (mode === 'join') {
-    emit({ type: 'awaiting-owner-approval' });
+  if (mode === 'join' || mode === 'update') {
+    if (mode === 'join') emit({ type: 'awaiting-owner-approval' });
     await ensureBrowser();
     abort.signal.throwIfAborted();
   }
@@ -216,9 +217,36 @@ async function runRoom(invitation, stun, mode, failures = 0) {
     } else if (event.type === 'closed') {
       lost = true;
       readyToSend = false;
-      if (!pairFile) emit(event);
+      const resume = updateResume;
+      updateRequest = updateResume = undefined;
+      if (!pairFile && resume && resume.expiresAt > Date.now()) {
+        // Only the phone's authenticated channel may supply a replacement room.
+        // A new channel starts empty. Never replay an in-flight request.
+        page = null;
+        emit({ type: 'update-reconnecting' });
+        void (async () => {
+          await currentPage.close().catch(() => {});
+          if (!stopped) await runRoom(resume, stun, 'update');
+        })().catch(async error => { reportFailure('failed', error); await shutdown(); });
+      } else if (!pairFile) emit(event);
       else emit({ type: 'reconnecting' });
     } else if (event.type === 'message' && transportAuthorized()) {
+      let packet;
+      try { packet = JSON.parse(event.text); } catch { return; }
+      if (packet?.type === 'update-resume') {
+        if (pairFile || !updateRequest || packet.id !== updateRequest || updateResume) return;
+        const next = parseInvite(JSON.stringify(packet.invitation));
+        if (next.origin !== invitation.origin || next.id === invitation.id) return;
+        updateResume = next;
+        updateRequest = undefined;
+        await currentPage.evaluate(text => window.proof.send(text),
+          JSON.stringify({ type: 'update-ready', id: packet.id, room: next.id }));
+        return;
+      }
+      if (packet?.type === 'update-cancel' && packet.room === updateResume?.id) {
+        updateResume = undefined;
+        return;
+      }
       const path = join(temporary, `message-${++eventCounter}.json`);
       await writeFile(path, event.text, { mode: 0o600 });
       if (page === currentPage && transportAuthorized()) emit({ type: 'message', path });
@@ -228,7 +256,7 @@ async function runRoom(invitation, stun, mode, failures = 0) {
   page.once('close', () => { lost = true; readyToSend = false; });
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   abort.signal.throwIfAborted();
-  if (mode !== 'join') {
+  if (mode !== 'join' && mode !== 'update') {
     const payload = { role: 'agent-host', origin: invitation.origin, id: invitation.id, hostToken: ownedRoom.hostToken, key: invitation.key, expiresAt: invitation.expiresAt };
     if (mode === 'create-persistent') Object.assign(payload, await createPair(invitation, joined.peerToken));
     if (mode === 'resume') {
@@ -240,8 +268,8 @@ async function runRoom(invitation, stun, mode, failures = 0) {
       emit({ type: 'invitation', link: `${invitation.origin}/connect#invite=${fragment}`, expiresAt: invitation.expiresAt });
     }
   }
-  stage('awaiting-owner-approval');
-  if (mode !== 'join') emit({ type: 'awaiting-owner-approval' });
+  stage(mode === 'update' ? 'resuming-update' : 'awaiting-owner-approval');
+  if (mode !== 'join' && mode !== 'update') emit({ type: 'awaiting-owner-approval' });
   let received;
   let lastDiagnostics = '';
   // A phone may close just before the deadline while the next poll races it.
@@ -381,6 +409,12 @@ async function main() {
       const command = JSON.parse(line);
       if (command.type === 'send') {
         if (!transportAuthorized()) throw new Error('No current connection');
+        const operation = JSON.parse(command.text);
+        if (!pairFile && operation.type === 'request_update') {
+          updateRequest = operation.id;
+          operation.resumeUpdate = true;
+          command.text = JSON.stringify(operation);
+        }
         const leaseUntil = pairApproved ? performance.timeOrigin + lastPairCheck + pairLeaseMilliseconds : null;
         await page.evaluate(({ text, leaseUntil }) => {
           if (leaseUntil !== null && performance.timeOrigin + performance.now() >= leaseUntil) throw new Error('Authorization lease expired');

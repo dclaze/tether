@@ -75,6 +75,7 @@ public final class AgentPeer {
     private boolean backgroundRestore;
     private boolean paused;
     private boolean keepOnSwitch;
+    private UpdateContinuation updating;
     boolean keepsSession() { return keepOnSwitch; }
     private String endNotice;
     String endNotice() { return endNotice; }
@@ -266,7 +267,7 @@ public final class AgentPeer {
         persistent.setText("Keep this pairing until I revoke it");
         android.content.SharedPreferences preferences = activity.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE);
         android.widget.CheckBox stay = new android.widget.CheckBox(activity);
-        stay.setText("Stay connected when I switch apps");
+        stay.setText("Stay connected across apps and updates");
         stay.setChecked(preferences.getBoolean("keepSessionOnSwitch", true));
         if (!offered) options.addView(stay, options.indexOfChild(sessionOptions));
         android.widget.CheckBox background = new android.widget.CheckBox(activity);
@@ -320,7 +321,7 @@ public final class AgentPeer {
         details.setText("How access works");
         options.addView(details);
         android.widget.TextView explanation = new android.widget.TextView(activity);
-        explanation.setText("Staying connected pauses page access while you’re away. Ask each time still requires your approval. Background Jolt can show messages and play unmuted sounds only if enabled. Only accept requests you started.");
+        explanation.setText("Page access pauses while you’re away. With session control and Agent updates enabled, the same agent can reconnect once after each signed update it starts. Disconnect cancels this. Ask each time still requires approval. Background Jolt needs separate permission.");
         explanation.setVisibility(View.GONE);
         options.addView(explanation);
         details.setOnClickListener(view -> {
@@ -411,6 +412,7 @@ public final class AgentPeer {
 
     public void stop() {
         requireMainThread();
+        if (updating != null) { updating.cancel(); updating = null; }
         paused = false;
         generation++;
         connected = false;
@@ -436,6 +438,10 @@ public final class AgentPeer {
     }
 
     boolean resumePairedHost(String roomId, long expiresAt, String stunUrl) {
+        return resumeHost(roomId, expiresAt, stunUrl, true);
+    }
+
+    boolean resumeHost(String roomId, long expiresAt, String stunUrl, boolean paired) {
         requireMainThread();
         if (viewerMode || pendingOffer != null || transport != null || dialog != null
             || !validStun(stunUrl) || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
@@ -444,7 +450,9 @@ public final class AgentPeer {
         session = roomId;
         stunServer = stunUrl;
         expires = expiresAt;
-        pendingHost = sessionControl = keepOnSwitch = backgroundRestore = true;
+        pendingHost = sessionControl = keepOnSwitch = true;
+        backgroundRestore = paired;
+        paused = !foreground;
         long requestGeneration = ++generation;
         listener.onHostApproved();
         startTransport(new JSONObject(), requestGeneration);
@@ -548,6 +556,10 @@ public final class AgentPeer {
             JSONObject request = new JSONObject(raw);
             String id = request.getString("id");
             String type = request.getString("type");
+            if ("update-ready".equals(type)) {
+                if (connected && sessionControl && updating != null) updating.acknowledge(id, request.optString("room"));
+                return;
+            }
             if (!id.matches("[A-Za-z0-9._-]{1,80}") || !requestIds.add(id)) return;
             if (requestIds.size() > 1024) requestIds.remove(requestIds.iterator().next());
             if (dialog != null || SystemClock.elapsedRealtime() - lastRequestAt < 750) { sendResult(id, false, null); return; }
@@ -562,9 +574,12 @@ public final class AgentPeer {
                 if ("update_status".equals(type)) {
                     sendResult(id, true, AgentSelfUpdate.status(context));
                 } else {
+                    UpdateContinuation handoff = keepOnSwitch && request.optBoolean("resumeUpdate")
+                        ? new UpdateContinuation(context, id, this::sendUpdatePacket) : null;
                     boolean scheduled = TetherUpdates.requestAgentUpdate(context, () ->
                         connected && sessionControl && sessionActive(requestGeneration)
-                            && (active(requestGeneration) || retainsBackground()));
+                            && (active(requestGeneration) || retainsBackground()), handoff);
+                    if (scheduled) updating = handoff;
                     sendResult(id, scheduled, AgentSelfUpdate.status(context));
                 }
                 return;
@@ -828,6 +843,11 @@ public final class AgentPeer {
             transport.evaluateJavascript("window.tetherAgent.send(" + JSONObject.quote(message.toString()) + ")",null);
             return true;
         } catch (Exception ignored) { return false; }
+    }
+
+    private void sendUpdatePacket(JSONObject packet) {
+        if (!sessionControl || !connected || transport == null || !listener.authorizationActive()) return;
+        transport.evaluateJavascript("window.tetherAgent.send(" + JSONObject.quote(packet.toString()) + ")", null);
     }
 
     public boolean sendSuggestion(String suggestion) {
