@@ -224,7 +224,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             if (!destroy) capture("connecting");
             click("Connecting assistant…");
             click("Disconnect");
-            awaitVisible("Connection closed. Tap Add agent to try again.");
+            awaitVisible("Connection closed.");
             if (!destroy) capture("closed");
         } finally {
             HttpsURLConnection.setDefaultSSLSocketFactory(previous);
@@ -261,7 +261,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             SystemClock.sleep(600);
             instrumentation.runOnMainSync(() -> {
                 try {
-                    expiryField.setLong(connection, System.currentTimeMillis() - 1);
+                    expiryField.setLong(connection, System.currentTimeMillis() - BrokerDeadline.SKEW_GRACE_MS - 1);
                     poll.invoke(connection, generationField.getLong(connection));
                 } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
             });
@@ -275,7 +275,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             click("Copy invitation");
             awaitVisible("Waiting for agent");
             click("Cancel invitation");
-            awaitVisible("Connection closed. Tap Add agent to try again.");
+            awaitVisible("Connection closed.");
         } finally { HttpsURLConnection.setDefaultSSLSocketFactory(previous); }
     }
 
