@@ -632,7 +632,7 @@ public final class MainActivity extends Activity {
         switch (agentState) {
             case "creating-room": homeLabel = "Preparing invitation…"; toolbarLabel = "Preparing"; break;
             case "invite-ready": homeLabel = "Invitation ready"; toolbarLabel = "Invite"; break;
-            case "invite-copied": homeLabel = "Waiting for assistant"; toolbarLabel = "Waiting"; break;
+            case "invite-copied": homeLabel = "Waiting for agent"; toolbarLabel = "Waiting"; break;
             case "approval-pending": homeLabel = "Review connection"; toolbarLabel = "Review"; break;
             case "connecting": case "pairing-connecting": homeLabel = "Connecting assistant…"; toolbarLabel = "Connecting"; break;
             case "pairing-waiting": homeLabel = "Assistant paired · waiting"; toolbarLabel = "Paired"; break;
@@ -715,7 +715,7 @@ public final class MainActivity extends Activity {
             boolean copied = "invite-copied".equals(agentState);
             String expiry = invitationExpiryLabel();
             if (!expiry.isEmpty()) expiry = "\n\n" + expiry + ".";
-            agentMenu = new AlertDialog.Builder(this).setTitle(copied ? "Waiting for assistant" : "Invite assistant")
+            agentMenu = new AlertDialog.Builder(this).setTitle(copied ? "Waiting for agent" : "Invite assistant")
                 .setMessage((copied ? INVITATION_HINT : "Copy this invitation to a trusted chat. Approve here.") + expiry)
                 .setNegativeButton("Cancel connection", (dialog, which) -> agent.stopByOwner())
                 .setNeutralButton("Jolt settings", (dialog, which) -> new Handler(Looper.getMainLooper()).post(this::agentJoltSettings))

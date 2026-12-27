@@ -73,7 +73,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             click("+ Add agent");
             awaitVisible("Invite assistant");
             click("Copy invitation");
-            awaitVisible("Waiting for assistant");
+            awaitVisible("Waiting for agent");
             JSONObject invite = copiedInvitation(clipboard);
             String room = invite.getString("id"), inviteToken = invite.getString("inviteToken");
             long remaining = invite.getLong("expiresAt") - System.currentTimeMillis();
@@ -154,7 +154,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             JSONObject pasted = copiedInvitation(clipboard);
             long remaining = pasted.getLong("expiresAt") - System.currentTimeMillis();
             assertTrue("New assistant invitation is approximately ten minutes", remaining > 590_000 && remaining <= 605_000);
-            awaitVisible("Waiting for assistant");
+            awaitVisible("Waiting for agent");
             awaitVisible("Paste in a trusted chat. Approve here.");
             awaitVisible("Cancel invitation");
             Field expiryLabel = MainActivity.class.getDeclaredField("invitationExpiry");
@@ -245,7 +245,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             click("+ Add agent");
             awaitVisible("Invite assistant");
             click("Copy invitation");
-            awaitVisible("Waiting for assistant");
+            awaitVisible("Waiting for agent");
             Field agentField = MainActivity.class.getDeclaredField("agent");
             agentField.setAccessible(true);
             AgentRendezvous connection = (AgentRendezvous) agentField.get(activity);
@@ -274,7 +274,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             click("+ Add agent");
             awaitVisible("Invite assistant");
             click("Copy invitation");
-            awaitVisible("Waiting for assistant");
+            awaitVisible("Waiting for agent");
             click("Cancel invitation");
             awaitVisible("Connection closed. Tap Add agent to try again.");
         } finally { HttpsURLConnection.setDefaultSSLSocketFactory(previous); }

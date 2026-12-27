@@ -234,7 +234,7 @@ async function run() {
     await visible(/Invitation copied\. Open Tether to review requests/);
     await evidence('03-alerts-disabled');
   }
-  await visible('Waiting for assistant');
+  await visible('Waiting for agent');
   await evidence('03-waiting');
   stage = 'open private clipboard receiver';
   await device('shell', 'am', 'start', '-n', `${receiver}/.ClipboardReceiver`);
@@ -446,7 +446,7 @@ async function expireCopiedInvitation() {
   stage = 'copy second invitation for cold expiry';
   await tap('+ Add agent');
   await tap('Copy invitation');
-  await visible('Waiting for assistant');
+  await visible('Waiting for agent');
   stage = 'switch to private clipboard receiver for expiry';
   await device('shell', 'am', 'start', '-n', `${receiver}/.ClipboardReceiver`);
   stage = 'read private expiry invitation';
