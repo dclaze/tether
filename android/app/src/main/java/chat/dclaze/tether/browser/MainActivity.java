@@ -344,13 +344,13 @@ public final class MainActivity extends Activity {
         invitationExpiry.setVisibility(View.GONE);
         homeContent.addView(invitationExpiry, new LinearLayout.LayoutParams(-1, -2));
         cancelInvitation = new Button(this);
-        cancelInvitation.setText("Cancel invitation");
+        cancelInvitation.setText("Cancel and start over");
         cancelInvitation.setAllCaps(false);
         cancelInvitation.setTextSize(14);
         cancelInvitation.setTextColor(Color.rgb(91, 56, 111));
         cancelInvitation.setBackgroundColor(Color.TRANSPARENT);
         cancelInvitation.setMinHeight(dp(48));
-        cancelInvitation.setOnClickListener(view -> { if (agent != null) agent.stopByOwner(); });
+        cancelInvitation.setOnClickListener(view -> { if (agent != null) agent.cancelPendingInvitation(); });
         cancelInvitation.setVisibility(View.GONE);
         LinearLayout.LayoutParams cancelLayout = new LinearLayout.LayoutParams(-2, -2);
         cancelLayout.gravity = Gravity.CENTER_HORIZONTAL;

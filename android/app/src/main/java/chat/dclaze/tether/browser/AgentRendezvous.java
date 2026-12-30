@@ -563,6 +563,16 @@ public final class AgentRendezvous implements AgentPeer.Listener {
 
     String endNotice() { return peer.endNotice(); }
 
+    /** Cancel only the unapproved room. Persistent pairing and its permissions remain intact. */
+    public void cancelPendingInvitation() {
+        requireMain();
+        if (viewerMode || approved || (!waitingForPeer && !pendingPeer)) return;
+        pendingCloseReason = "cancelled";
+        resetTransport("cancelled");
+        background.release(this);
+        publishState(pairing == null ? "stopped" : "pairing-paused");
+    }
+
     public void stopByOwner() {
         requireMain();
         peer.clearEndNotice();

@@ -125,6 +125,23 @@ test('app requires title, nonempty index and string files', () => {
   }
 });
 
+test('synthetic hello-world app uses the stable tether-app-v1 file map', () => {
+  const input = {
+    format: 'app', title: 'Hello World', surface: 'hello-world',
+    source: json({
+      'index.html': '<main><h1>Hello, Tether</h1><button id="hello">Hello</button><output id="out"></output><script src="app.js"></script></main>',
+      'app.js': "hello.onclick=()=>out.textContent='Hello from a Tether app'",
+      'styles.css': 'body{font:20px system-ui;padding:24px}',
+    }),
+  };
+  const prepared = prepareSurface(input);
+  assert.equal(prepared.format, 'app');
+  assert.equal(prepared.surface, 'hello-world');
+  const files = JSON.parse(prepared.source);
+  assert.deepEqual(Object.keys(files).sort(), ['app.js', 'index.html', 'styles.css']);
+  assert.match(files['index.html'], /Hello, Tether/);
+});
+
 test('rejects malformed JSON and unknown formats', () => {
   for (const format of ['app', 'patch', 'json', 'table', 'chart']) {
     assert.throws(() => prepareSurface({ ...meta, format, source: '{' }), SyntaxError);
