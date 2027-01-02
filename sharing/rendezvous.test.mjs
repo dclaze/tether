@@ -72,6 +72,9 @@ test('temporary room diagnostics are host-only, allowlisted, bounded, and visibl
   assert.equal((await f.send(path + '/diagnostics', 'POST', peer, event)).status, 403);
   assert.deepEqual((await f.send(path + '/state', 'GET', room.hostToken)).body.diagnostics, undefined);
   assert.deepEqual((await f.send(path + '/state', 'GET', peer)).body.diagnostics, ['ready']);
+  assert.equal((await f.send(path + '/approve', 'POST', room.hostToken, {})).status, 200);
+  assert.equal((await f.send(path + '/diagnostics', 'POST', room.hostToken, {event:'approval-ack'})).status, 200);
+  assert.deepEqual((await f.send(path + '/state', 'GET', peer)).body.diagnostics, ['ready', 'approval-ack']);
   for (let i=0; i<19; i++) { f.advance(1000); await f.send(path + '/diagnostics', 'POST', room.hostToken, {event:'background'}); }
   assert.equal((await f.send(path + '/state', 'GET', peer)).body.diagnostics.length, 16);
   f.advance(120001);

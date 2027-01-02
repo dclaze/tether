@@ -68,6 +68,11 @@ async function main() {
     if (process.env.TETHER_TEST_DIAGNOSTICS === 'true') {
       assert.ok(status.pairingDiagnostics?.includes('ready'), 'Expected opt-in lifecycle diagnostics through the authenticated peer');
       assert.ok(status.pairingDiagnostics.every(event => !event.includes('://')), 'Diagnostics must not contain URLs');
+      const trace = (await call('trace')).data.events;
+      assert.ok(trace.some(event => event.source === 'phone' && event.event === 'ready'), 'Phone lifecycle must reach the trace');
+      assert.ok(trace.some(event => event.source === 'broker' && event.event === 'approval-observed'), 'Broker approval must reach the trace');
+      assert.ok(trace.some(event => event.source === 'agent' && event.event === 'channel-open'), 'Connected channel must reach the trace');
+      assert.ok(!JSON.stringify(trace).includes(copied), 'Trace must never expose the invitation');
       process.stdout.write('Opt-in bounded pairing diagnostics reached MCP status.\n');
     }
     assert.equal(status.path, 'direct'); process.stdout.write('Direct authenticated fixture connected.\n');

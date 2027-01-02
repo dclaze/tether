@@ -100,6 +100,38 @@ test('temporary diagnostics outlive room expiry briefly, reject arbitrary data, 
   await waitFor(() => bridge.status().pairingDiagnostics === undefined);
 });
 
+test('connection trace captures phone and agent phases without content and expires after closure', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'tether-trace-'));
+  const child = new FakeChild();
+  const bridge = new AgentPeerBridge({ start: () => child, diagnosticRetention: 150 });
+  t.after(async () => { if (bridge.child) bridge.fail(bridge.child); await rm(directory, { recursive: true, force: true }); });
+  bridge.connect();
+  child.send({ type: 'stage', stage: 'awaiting-owner-approval' });
+  child.send({ type: 'pairing-diagnostics', events: ['pending', 'approval-selected', 'approval-ack'], expiresAt: Date.now() + 5000 });
+  child.send({ type: 'approval-observed' });
+  await waitFor(() => bridge.status().state === 'waiting-for-offer');
+  child.send({ type: 'open', path: 'direct' });
+  await waitFor(() => bridge.status().state === 'connected');
+  const request = bridge.request('jolt_message', { text: 'private payload' });
+  const [wire] = await once(child.stdin, 'data');
+  const id = JSON.parse(JSON.parse(wire.toString()).text).id;
+  const responseFile = join(directory, 'response');
+  await writeFile(responseFile, JSON.stringify({ type: 'result', id, allowed: true, data: { text: 'private response' } }), { mode: 0o600 });
+  child.send({ type: 'message', path: responseFile });
+  assert.equal((await request).allowed, true);
+  const trace = bridge.connectionTrace();
+  assert.ok(trace.events.some(entry => entry.source === 'phone' && entry.event === 'approval-ack'));
+  assert.ok(trace.events.some(entry => entry.source === 'broker' && entry.event === 'approval-observed'));
+  assert.ok(trace.events.some(entry => entry.event === 'channel-open'));
+  assert.ok(trace.events.some(entry => entry.event === 'action-allowed'));
+  assert.ok(!JSON.stringify(trace).includes('private'));
+  assert.ok(trace.events.every(entry => Number.isSafeInteger(entry.elapsedMs) && entry.elapsedMs >= 0));
+  trace.events[0].event = 'tampered';
+  assert.notEqual(bridge.connectionTrace().events[0].event, 'tampered');
+  bridge.fail(child);
+  await waitFor(() => bridge.connectionTrace().events.length === 0);
+});
+
 test('a new connection resets old diagnostics and old events cannot corrupt it', async t => {
   let child = new FakeChild();
   const bridge = new AgentPeerBridge({ start: () => child, diagnosticRetention: 160 });
@@ -151,6 +183,7 @@ test('MCP exposes only implemented phone actions and preserves approval', async 
   const peer = {
     state: 'closed',
     status() { return { state: this.state, path: null }; },
+    connectionTrace() { return { events: [] }; },
     connect(input) { calls.push({ type: 'connect', input }); this.state = 'joining'; return this.status(); },
     async createLink(input) { assert.equal(input.stun,'stun:stun.l.google.com:19302'); return { state: 'awaiting-owner-approval', link: 'https://fixture.invalid/connect#invite=synthetic', expiresAt: Date.now()+120000 }; },
     async request(type, input) {
@@ -166,7 +199,7 @@ test('MCP exposes only implemented phone actions and preserves approval', async 
   const [left, right] = InMemoryTransport.createLinkedPair();
   await server.connect(left); await client.connect(right);
   t.after(async () => { await close(); await client.close(); await server.close(); });
-  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), ['tether_close_openui', 'tether_connect', 'tether_connect_link', 'tether_connect_persistent', 'tether_disconnect', 'tether_events', 'tether_jolt_message', 'tether_jolt_react', 'tether_jolt_sound', 'tether_jolt_status', 'tether_key', 'tether_navigate', 'tether_present_decision', 'tether_present_openui', 'tether_request_update', 'tether_resume_persistent', 'tether_revoke_persistent', 'tether_scroll', 'tether_show_home', 'tether_show_jolt', 'tether_status', 'tether_tap', 'tether_type_text', 'tether_update_status', 'tether_view', 'tether_view_canvas']);
+  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), ['tether_close_openui', 'tether_connect', 'tether_connect_link', 'tether_connect_persistent', 'tether_disconnect', 'tether_events', 'tether_jolt_message', 'tether_jolt_react', 'tether_jolt_sound', 'tether_jolt_status', 'tether_key', 'tether_navigate', 'tether_present_decision', 'tether_present_openui', 'tether_request_update', 'tether_resume_persistent', 'tether_revoke_persistent', 'tether_scroll', 'tether_show_home', 'tether_show_jolt', 'tether_status', 'tether_tap', 'tether_trace', 'tether_type_text', 'tether_update_status', 'tether_view', 'tether_view_canvas']);
   assert.equal((await client.callTool({ name: 'tether_connect', arguments: {} })).structuredContent.state, 'joining');
   assert.equal(calls[0].input.stun, 'stun:stun.l.google.com:19302');
   const link = await client.callTool({ name: 'tether_connect_link', arguments: {} });

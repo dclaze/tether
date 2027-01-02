@@ -1,3 +1,9 @@
+# Connection trace — 2027-01-02 UTC
+
+IN PROGRESS: Doug requests a privacy-preserving end-to-end connection trace and a review of prior hosted-app plans. Owner: this session, branch `fix/tether-end-to-end-trace`, based on `04b37e0`. The current physical-phone invitation reached `awaiting-owner-approval`; Doug reports approving the previous invitation, but existing status lacks phone-side diagnostics and cannot establish why that attempt did not complete. Do not take phone actions without the requested approval. Next: implement and test bounded, content-free lifecycle tracing across phone, broker and agent; recover and verify the hosted-app scope before deployment. Existing production and other worktrees remain in use.
+
+---
+
 # Tether copied agent invitation prompt — local verified source, 2026-12-20
 
 Branch `android/invitation-prompt` from `ad8ec36`. Copy invitation now copies an explicit assistant connection request, owner approval and privacy reminders, followed by the existing short-lived JSON capability. Android sensitive clipboard flag is retained. Agent-side parser accepts the exact prompt plus JSON or legacy bare JSON, checks the same endpoint/expiry/schema with explicit field types, and rejects arbitrary surrounding prose. The copied text itself cannot grant approval. Viewer URLs and assistant-created/persistent link flows remain unchanged. No secrets were printed.

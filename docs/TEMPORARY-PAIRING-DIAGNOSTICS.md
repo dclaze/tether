@@ -27,3 +27,24 @@ subsequent builds after debugging.
 The MCP status field `pairingDiagnostics` is a list of allowlisted codes when
 the compatible peer has received them; absence means no report was observed,
 not that the phone is healthy. Do not log raw invitation data while triaging.
+
+## Connection trace
+
+`tether_trace` (console command `trace`) returns a bounded in-memory timeline
+of at most 64 fixed lifecycle events with elapsed milliseconds measured by the
+agent. It includes the broker's observed approval, agent negotiation and
+channel state, and whether an action was sent, allowed, denied or timed out.
+On a compatible diagnostics-enabled phone and broker it also includes fixed
+phone-side approval and offer events. The times for phone events are when the
+agent observed them, not when they occurred on the phone. Since phone events
+are asynchronous and the room is deleted after connection, some may not arrive;
+absence does not prove a phase did not happen. A broker approval with no offer
+appears as `waiting-for-offer`, distinct from a request awaiting approval.
+
+The trace never includes invitation fields, URLs, page content, action
+arguments, device identifiers or arbitrary error strings. It is cleared when a
+new attempt starts and at most ten minutes after closure; no trace is written
+to disk by this feature. Existing per-action approval and no-retry rules remain
+in force. Upgrading only one component cannot retroactively recover a previous
+attempt, and an accepted display command still requires a separate rendering
+check.

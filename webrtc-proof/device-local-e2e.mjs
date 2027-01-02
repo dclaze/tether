@@ -10,6 +10,7 @@ const adb = process.env.ADB || `${process.env.HOME}/Library/Android/sdk/platform
 const serial = process.env.ANDROID_SERIAL;
 const app = 'chat.dclaze.tether.browser.jolt2.sharetest';
 const testRunner = `${app}.test/android.test.InstrumentationTestRunner`;
+const traceOnly = process.env.TETHER_TEST_TRACE_ONLY === '1';
 const path = name => fileURLToPath(new URL(name, import.meta.url));
 const children = new Set();
 let reversed = false;
@@ -17,6 +18,7 @@ let installed = false;
 let pairingService;
 let stage = 'preflight';
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+const safeFailure = value => value.replace(/https?:\/\/\S+/g, '[url]').replace(/[A-Za-z0-9_\/-]{22,}/g, '[redacted]').slice(-1000);
 const env = { ...process.env, ADB: adb, ANDROID_SERIAL: serial };
 for (const key of Object.keys(env)) if (/^TETHER_(SIGNALING_ORIGIN|PAIR_ENROLLMENT|HOSTED_FIXTURE|TEST_MACHINE_SCRIPT)/.test(key)) delete env[key];
 
@@ -33,11 +35,12 @@ function child(command, args) {
   const proc = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
   children.add(proc);
   let output = '';
+  let errorOutput = '';
   proc.stdout.on('data', chunk => { output += chunk; });
-  proc.stderr.resume();
+  proc.stderr.on('data', chunk => { errorOutput += chunk; });
   const done = new Promise((resolve, reject) => {
     proc.once('error', reject);
-    proc.once('close', code => { children.delete(proc); resolve({ code, output }); });
+    proc.once('close', code => { children.delete(proc); resolve({ code, output, errorOutput }); });
   });
   // Capture outputs in memory; fixtures may hold private invitations during a failure.
   return { proc, done, output: () => output };
@@ -57,10 +60,13 @@ function instrument(method) {
 
 async function passed(test, count) {
   const result = await test.done;
+  if (result.code !== 0) console.error(`Instrumentation exited ${result.code}: ${safeFailure(result.errorOutput)}`);
   assert.equal(result.code, 0, 'Instrumentation process failed');
   if (!new RegExp(`OK \\(${count} tests?\\)`).test(result.output)) {
     const location = result.output.match(/AgentConnectionEndToEndTest\.java:\d+/)?.[0];
     if (location) console.error(`Instrumented assertion location: ${location}`);
+    const summary = result.output.split('\n').filter(line => /(?:AssertionFailedError|AssertionError|Exception|FAILURES!!!|INSTRUMENTATION_FAILED)/.test(line)).slice(0, 5);
+    for (const line of summary) console.error(line.slice(0, 400));
   }
   assert.match(result.output, new RegExp(`OK \\(${count} tests?\\)`), 'Instrumentation assertion failed');
 }
@@ -76,38 +82,47 @@ async function run() {
   await resetFixtureApp();
   await device('reverse', 'tcp:28765', 'tcp:28765');
   reversed = true;
-  stage = 'connected Jolt rendering';
-  await passed(instrument('HarnessConnectionViewTest'), 3);
-  console.log('PASS connected Jolt animation and rendered harness profile/path');
+  if (!traceOnly) {
+    stage = 'connected Jolt rendering';
+    await passed(instrument('HarnessConnectionViewTest'), 3);
+    console.log('PASS connected Jolt animation and rendered harness profile/path');
+  }
   stage = 'local TLS copy, background return and full agent SDK';
   const broker = child(process.execPath, [path('./android-fixture/rendezvous-server.mjs')]);
   for (let count = 0; count < 50 && !broker.output().includes('fixture ready'); count++) await sleep(100);
   assert.ok(broker.output().includes('fixture ready'), 'Local TLS broker failed to start');
-  await resetFixtureApp();
-  stage = 'copied invitation background return';
-  await passed(instrument('AgentConnectionEndToEndTest#testCopiedInvitationSurvivesHome'), 1);
-  await resetFixtureApp();
-  stage = 'copied invitation activity destruction';
-  await passed(instrument('AgentConnectionEndToEndTest#testCopiedInvitationSurvivesActivityDestruction'), 1);
-  await resetFixtureApp();
-  stage = 'background cancellation receipt';
-  await passed(instrument('AgentConnectionEndToEndTest#testBackClosesWithReceipt'), 1);
-  console.log('PASS synthetic Back cancellation receipt and denied host/invitation access');
+  if (!traceOnly) {
+    await resetFixtureApp();
+    stage = 'copied invitation background return';
+    await passed(instrument('AgentConnectionEndToEndTest#testCopiedInvitationSurvivesHome'), 1);
+    await resetFixtureApp();
+    stage = 'copied invitation activity destruction';
+    await passed(instrument('AgentConnectionEndToEndTest#testCopiedInvitationSurvivesActivityDestruction'), 1);
+    await resetFixtureApp();
+    stage = 'background cancellation receipt';
+    await passed(instrument('AgentConnectionEndToEndTest#testBackClosesWithReceipt'), 1);
+    console.log('PASS synthetic Back cancellation receipt and denied host/invitation access');
+  }
   await resetFixtureApp();
   stage = 'direct agent SDK';
   const phone = instrument('AgentConnectionEndToEndTest#testExternalMcpControlsBrowser');
   const machine = child(process.execPath, [path('./mcp-android-e2e.mjs')]);
-  await Promise.all([passed(phone, 1), machine.done.then(result => assert.equal(result.code, 0, 'Agent SDK failed'))]);
+  await Promise.all([passed(phone, 1), machine.done.then(result => {
+    if (result.code !== 0) console.error(`Agent fixture: ${safeFailure(result.errorOutput)}`);
+    assert.equal(result.code, 0, 'Agent SDK failed');
+  })]);
   broker.proc.kill();
   await broker.done;
   console.log('PASS copied invitation, lifecycle, direct SDK, Jolt message/reply, browser control and decision');
-  stage = 'local durable pairing/reconnect/revocation';
-  await resetFixtureApp();
-  const pairedPhone = instrument('AgentPairingTest#testPersistentPairing');
-  const pairedMachine = child(process.execPath, [path('./mcp-android-pairing-e2e.mjs')]);
-  pairingService = `pairing-${pairedMachine.proc.pid}`;
-  await Promise.all([passed(pairedPhone, 1), pairedMachine.done.then(result => assert.equal(result.code, 0, 'Durable SDK failed'))]);
-  console.log('PASS persistent grant, Jolt and helper recovery, service restart, offline revoke retry and confirmation');
+  if (!traceOnly) {
+    stage = 'local durable pairing/reconnect/revocation';
+    await resetFixtureApp();
+    const pairedPhone = instrument('AgentPairingTest#testPersistentPairing');
+    const pairedMachine = child(process.execPath, [path('./mcp-android-pairing-e2e.mjs')]);
+    pairingService = `pairing-${pairedMachine.proc.pid}`;
+    await Promise.all([passed(pairedPhone, 1), pairedMachine.done.then(result => assert.equal(result.code, 0, 'Durable SDK failed'))]);
+    console.log('PASS persistent grant, Jolt and helper recovery, service restart, offline revoke retry and confirmation');
+  }
 }
 
 const timeout = setTimeout(() => {
@@ -116,7 +131,7 @@ const timeout = setTimeout(() => {
   process.exitCode = 1;
 }, 9 * 60 * 1000);
 try { await run(); }
-catch { console.error(`FAIL during ${stage}`); process.exitCode = 1; }
+catch (error) { console.error(`FAIL during ${stage}: ${error.name}`); process.exitCode = 1; }
 finally {
   clearTimeout(timeout);
   for (const proc of children) proc.kill();

@@ -32,7 +32,7 @@ const transportAuthorized = () => pairTransportAuthorized({
 });
 const sleep = ms => delay(ms, undefined, { signal: abort.signal }).catch(() => {});
 const stage = stage => emit({ type: 'stage', stage });
-const diagnosticEvents = new Set(['ready', 'copied', 'foreground', 'background', 'pending', 'connecting', 'failed', 'stopped']);
+const diagnosticEvents = new Set(['ready', 'copied', 'foreground', 'background', 'pending', 'connecting', 'failed', 'stopped', 'approval-selected', 'approval-sent', 'approval-ack', 'approval-failed', 'offer-sent', 'offer-failed', 'answer-received']);
 
 function reportFailure(type, error) {
   if (stopped) return;
@@ -238,6 +238,7 @@ async function runRoom(invitation, stun, mode, failures = 0) {
   emit({ type: 'awaiting-owner-approval' });
   let received;
   let lastDiagnostics = '';
+  let approvalObserved = false;
   // A phone may close just before the deadline while the next poll races it.
   // Briefly read the peer-only receipt after the deadline without extending any
   // phone approval or transport authorization.
@@ -252,6 +253,10 @@ async function runRoom(invitation, stun, mode, failures = 0) {
     const closeReason = readCloseReceipt(state, invitation.expiresAt);
     if (closeReason) throw Object.assign(new Error('Phone ended invitation'), { closeReason });
     if (Date.now() >= invitation.expiresAt) { await sleep(1000); continue; }
+    if (state.approved === true && !approvalObserved) {
+      approvalObserved = true;
+      emit({ type: 'approval-observed' });
+    }
     if (Array.isArray(state.diagnostics) && state.diagnostics.length <= 16 && state.diagnostics.every(event => diagnosticEvents.has(event))) {
       const encoded = JSON.stringify(state.diagnostics);
       if (encoded !== lastDiagnostics) { lastDiagnostics = encoded; emit({ type: 'pairing-diagnostics', events: state.diagnostics, expiresAt: invitation.expiresAt }); }

@@ -6,7 +6,7 @@ const digest = async value => hex(await crypto.subtle.digest('SHA-256', encoder.
 const slots = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const enrollmentPattern = /^(0|[1-9]|1[0-5])-[A-Za-z0-9_-]{1,48}$/;
-const diagnosticEvents = new Set(['ready', 'copied', 'foreground', 'background', 'pending', 'connecting', 'failed', 'stopped']);
+const diagnosticEvents = new Set(['ready', 'copied', 'foreground', 'background', 'pending', 'connecting', 'failed', 'stopped', 'approval-selected', 'approval-sent', 'approval-ack', 'approval-failed', 'offer-sent', 'offer-failed', 'answer-received']);
 const closeReasons = new Set(['denied', 'cancelled', 'expired', 'error', 'ended']);
 const decode = value => Uint8Array.from(atob(value.replaceAll('-', '+').replaceAll('_', '/') + '='.repeat((4 - value.length % 4) % 4)), character => character.charCodeAt(0));
 

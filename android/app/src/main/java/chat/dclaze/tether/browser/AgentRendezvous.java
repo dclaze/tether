@@ -734,12 +734,14 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         if (room == null || !pendingPeer || !BrokerDeadline.live(expires)) { stop(); return; }
         PendingAgentRequestService.release(this);
         if (!viewerMode) pendingInvitationStore.clear();
+        diagnostic("approval-selected");
         approved = true;
         if (!viewerMode) publishState("connecting");
         long current = generation;
         String origin = base, id = room, token = hostToken;
         JSONObject initialPair = pairApprovalPending ? pairing : null;
         long epoch = pairingEpoch;
+        diagnostic("approval-sent");
         network.execute(() -> {
             try {
                 if (initialPair != null) {
@@ -757,7 +759,8 @@ public final class AgentRendezvous implements AgentPeer.Listener {
                 JSONObject result = pacedRequest(origin, "POST", "/v1/rooms/" + id + "/approve", token, new JSONObject());
                 if (!result.optBoolean("approved") || current != generation) throw new IllegalStateException("Approval failed");
                 networkApproved = true;
-            } catch (Exception failure) { fail(current); }
+                main.post(() -> { if (current == generation) diagnostic("approval-ack"); });
+            } catch (Exception failure) { main.post(() -> { if (current == generation) diagnostic("approval-failed"); }); fail(current); }
         });
     }
 
@@ -773,7 +776,8 @@ public final class AgentRendezvous implements AgentPeer.Listener {
                 AgentSignalCrypto.Sealed sealed = AgentSignalCrypto.seal(signalKey, id, deadline, "offer", offer.toString());
                 JSONObject body = new JSONObject().put("type", "offer").put("iv", sealed.iv).put("ciphertext", sealed.ciphertext);
                 pacedRequest(origin, "POST", "/v1/rooms/" + id + "/messages", token, body);
-            } catch (Exception failure) { fail(current); }
+                main.post(() -> { if (current == generation) diagnostic("offer-sent"); });
+            } catch (Exception failure) { main.post(() -> { if (current == generation) diagnostic("offer-failed"); }); fail(current); }
         });
     }
 
@@ -841,7 +845,10 @@ public final class AgentRendezvous implements AgentPeer.Listener {
                         updateHarnessProfile(profile);
                         if (!peer.requestHostConnection(id, deadline, stunServer)) { transportFailed(); return; }
                     }
-                    if (finalAnswer != null && !peer.applyAnswer(finalAnswer)) { transportFailed(); return; }
+                    if (finalAnswer != null) {
+                        diagnostic("answer-received");
+                        if (!peer.applyAnswer(finalAnswer)) { transportFailed(); return; }
+                    }
                     viewerBackoff = 3500;
                     main.postDelayed(() -> poll(current), viewerMode ? 3500 + (long)(Math.random()*500) : 2000);
                 });
@@ -874,7 +881,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
     // Send only fixed lifecycle codes; no exception strings, page content,
     // invitation capabilities, URLs, identifiers, or user-supplied text.
     private void diagnostic(String event) {
-        if (!BuildConfig.TEMPORARY_PAIRING_DIAGNOSTICS || viewerMode || approved || room == null || hostToken == null
+        if (!BuildConfig.TEMPORARY_PAIRING_DIAGNOSTICS || viewerMode || room == null || hostToken == null
                 || base == null || diagnosticsSent >= 16) return;
         diagnosticsSent++;
         String origin = base, id = room, token = hostToken;
