@@ -117,10 +117,14 @@ async function main() {
     assert.equal(scroll.data?.allowed, true, 'MCP scroll was not approved');
     const navigation = await call('navigate', { url: 'https://fixture.invalid/next' });
     assert.equal(navigation.data?.allowed, true, 'MCP navigation was not approved');
+    // A navigation receipt only confirms dispatch. Wait for the fixture page
+    // to load before taking a frame and tapping its input.
+    await waitFor(() => privateFile('mcp-fixture-navigation-ready'));
     const fieldView = await call('view');
     assert.equal(fieldView.data?.allowed, true, 'Text-field screenshot was not approved');
     const fieldTap = await call('tap', { frame: fieldView.data.frame, x: 0.5, y: 0.5 });
     assert.equal(fieldTap.data?.allowed, true, 'Text-field tap was not approved');
+    await waitFor(() => privateFile('mcp-fixture-field-ready'));
     const focusedView = await call('view');
     assert.equal(focusedView.data?.allowed, true, 'Focused-field screenshot was not approved');
     const typing = await call('type_text', { frame: focusedView.data.frame, text: 'hello tether' });

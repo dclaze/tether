@@ -622,10 +622,12 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
         java.io.File ready = new java.io.File(app.getFilesDir(), "mcp-fixture-ready");
         java.io.File joltReady = new java.io.File(app.getFilesDir(), "mcp-fixture-jolt-ready");
         java.io.File bubbleReady = new java.io.File(app.getFilesDir(), "mcp-fixture-bubble-ready");
+        java.io.File navigationReady = new java.io.File(app.getFilesDir(), "mcp-fixture-navigation-ready");
+        java.io.File fieldReady = new java.io.File(app.getFilesDir(), "mcp-fixture-field-ready");
         java.io.File cardReady = new java.io.File(app.getFilesDir(), "mcp-fixture-card-ready");
         java.io.File complete = new java.io.File(app.getFilesDir(), "mcp-fixture-complete");
         java.io.File done = new java.io.File(app.getFilesDir(), "mcp-fixture-done");
-        invite.delete(); pending.delete(); ready.delete(); joltReady.delete(); bubbleReady.delete(); cardReady.delete(); complete.delete(); done.delete();
+        invite.delete(); pending.delete(); ready.delete(); joltReady.delete(); bubbleReady.delete(); navigationReady.delete(); fieldReady.delete(); cardReady.delete(); complete.delete(); done.delete();
         try {
             if (ORIGIN.equals(BuildConfig.AGENT_SIGNALING_ORIGIN)) trustFixtureCertificate();
             app.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
@@ -714,7 +716,18 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
                 SystemClock.sleep(100);
             }
             assertTrue("Preapproved MCP navigation must load target", evaluate(browser, "document.title").contains("navigated"));
+            assertTrue(navigationReady.createNewFile());
             assertAgentBubble(activity, "Your agent is opening a page.");
+            int stableHeight = -1, stableSamples = 0;
+            for (int attempt = 0; attempt < 150 && stableSamples < 10; attempt++) {
+                boolean focused = evaluate(browser, "document.activeElement?.id").equals("\"query\"");
+                int height = browser.getHeight();
+                stableSamples = focused && height == stableHeight ? stableSamples + 1 : 0;
+                stableHeight = height;
+                SystemClock.sleep(100);
+            }
+            assertTrue("Focused field and viewport must settle before the next frame", stableSamples >= 10);
+            assertTrue(fieldReady.createNewFile());
             for (int attempt = 0; attempt < 100 && !evaluate(browser, "document.getElementById('query')?.value").equals("\"hello tethe\""); attempt++) SystemClock.sleep(100);
             assertEquals("Preapproved text and Backspace reached field", "\"hello tethe\"", evaluate(browser, "document.getElementById('query').value"));
             click("Allow once"); // Enter still needs review.
