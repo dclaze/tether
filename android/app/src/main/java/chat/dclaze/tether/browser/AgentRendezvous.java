@@ -788,7 +788,7 @@ public final class AgentRendezvous implements AgentPeer.Listener {
         String origin = base, id = room, token = hostToken;
         JSONObject initialPair = pairApprovalPending ? pairing : null;
         long epoch = pairingEpoch;
-        diagnostic("approval-sent");
+        diagnostic("approval-requested");
         network.execute(() -> {
             try {
                 if (initialPair != null) {

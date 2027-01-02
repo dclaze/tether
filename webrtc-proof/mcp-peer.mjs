@@ -12,7 +12,7 @@ import { markRevocationPending, pairFileStatus, readPair, revokeStoredPair, veri
 const joinScript = fileURLToPath(new URL('./agent-join.mjs', import.meta.url));
 const safeStages = new Set(['starting-helper', 'starting-browser', 'creating-room', 'opening-local-page',
   'joining-room', 'resuming-update', 'enrolling-pair', 'storing-pair', 'awaiting-owner-approval', 'negotiating-webrtc']);
-const diagnosticEvents = new Set(['ready', 'copied', 'foreground', 'background', 'pending', 'connecting', 'failed', 'stopped', 'approval-selected', 'approval-sent', 'approval-ack', 'approval-failed', 'offer-sent', 'offer-failed', 'answer-received']);
+const diagnosticEvents = new Set(['ready', 'copied', 'foreground', 'background', 'pending', 'connecting', 'failed', 'stopped', 'approval-selected', 'approval-requested', 'approval-ack', 'approval-failed', 'offer-sent', 'offer-failed', 'answer-received']);
 const maximumDiagnosticRetention = 10 * 60 * 1000;
 
 // Snapshot private invitations before returning to the caller: the file may be

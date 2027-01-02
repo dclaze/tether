@@ -11,6 +11,7 @@ const serial = process.env.ANDROID_SERIAL;
 const app = 'chat.dclaze.tether.browser.jolt2.sharetest';
 const testRunner = `${app}.test/android.test.InstrumentationTestRunner`;
 const traceOnly = process.env.TETHER_TEST_TRACE_ONLY === '1';
+const sdkOnly = traceOnly || process.env.TETHER_TEST_SDK_ONLY === '1';
 const path = name => fileURLToPath(new URL(name, import.meta.url));
 const children = new Set();
 let reversed = false;
@@ -30,9 +31,9 @@ async function resetFixtureApp() {
   await device('shell', 'pm', 'clear', app);
   await device('shell', 'pm', 'grant', app, 'android.permission.POST_NOTIFICATIONS');
   // Android may preserve app-op grants across pm clear on the disposable AVD.
-  // Start the trace fixture without overlay permission, as its owner-choice
-  // assertion requires; the instrumented owner explicitly grants it later.
-  if (traceOnly) await device('shell', 'appops', 'set', app, 'SYSTEM_ALERT_WINDOW', 'ignore');
+  // Start each fixture without overlay permission; instrumented owner
+  // choices explicitly grant it when the scenario needs it.
+  await device('shell', 'appops', 'set', app, 'SYSTEM_ALERT_WINDOW', 'ignore');
 }
 
 function child(command, args) {
@@ -86,7 +87,7 @@ async function run() {
   await resetFixtureApp();
   await device('reverse', 'tcp:28765', 'tcp:28765');
   reversed = true;
-  if (!traceOnly) {
+  if (!sdkOnly) {
     stage = 'connected Jolt rendering';
     await passed(instrument('HarnessConnectionViewTest'), 3);
     console.log('PASS connected Jolt animation and rendered harness profile/path');
@@ -95,7 +96,7 @@ async function run() {
   const broker = child(process.execPath, [path('./android-fixture/rendezvous-server.mjs')]);
   for (let count = 0; count < 50 && !broker.output().includes('fixture ready'); count++) await sleep(100);
   assert.ok(broker.output().includes('fixture ready'), 'Local TLS broker failed to start');
-  if (!traceOnly) {
+  if (!sdkOnly) {
     await resetFixtureApp();
     stage = 'copied invitation background return';
     await passed(instrument('AgentConnectionEndToEndTest#testCopiedInvitationSurvivesHome'), 1);
@@ -124,7 +125,7 @@ async function run() {
   console.log(traceOnly
     ? 'PASS phone-to-broker-to-agent trace and rendered Jolt message'
     : 'PASS copied invitation, lifecycle, direct SDK, Jolt message/reply, browser control and decision');
-  if (!traceOnly) {
+  if (!sdkOnly) {
     stage = 'local durable pairing/reconnect/revocation';
     await resetFixtureApp();
     const pairedPhone = instrument('AgentPairingTest#testPersistentPairing');

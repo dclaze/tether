@@ -32,7 +32,7 @@ const transportAuthorized = () => pairTransportAuthorized({
 });
 const sleep = ms => delay(ms, undefined, { signal: abort.signal }).catch(() => {});
 const stage = stage => emit({ type: 'stage', stage });
-const diagnosticEvents = new Set(['ready', 'copied', 'foreground', 'background', 'pending', 'connecting', 'failed', 'stopped', 'approval-selected', 'approval-sent', 'approval-ack', 'approval-failed', 'offer-sent', 'offer-failed', 'answer-received']);
+const diagnosticEvents = new Set(['ready', 'copied', 'foreground', 'background', 'pending', 'connecting', 'failed', 'stopped', 'approval-selected', 'approval-requested', 'approval-ack', 'approval-failed', 'offer-sent', 'offer-failed', 'answer-received']);
 
 function reportFailure(type, error) {
   if (stopped) return;

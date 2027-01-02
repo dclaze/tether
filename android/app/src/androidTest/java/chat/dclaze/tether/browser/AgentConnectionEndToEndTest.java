@@ -145,7 +145,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
                 assertTrue(button.performClick());
             });
             awaitVisible("Invite assistant");
-            awaitContains("Anyone who sees the invitation may try to connect. You still approve.");
+            awaitContains("Copy this invitation to a trusted chat. Approve here.");
             if (!destroy) capture("invite-ready");
             click("Copy invitation");
             for (int attempt = 0; attempt < 50 && !clipboard.hasPrimaryClip(); attempt++) SystemClock.sleep(100);
@@ -155,7 +155,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             long remaining = pasted.getLong("expiresAt") - System.currentTimeMillis();
             assertTrue("New assistant invitation is approximately ten minutes", remaining > 590_000 && remaining <= 605_000);
             awaitVisible("Waiting for agent");
-            awaitVisible("Cancel invitation");
+            awaitVisible("Cancel and start over");
             Field expiryLabel = MainActivity.class.getDeclaredField("invitationExpiry");
             expiryLabel.setAccessible(true);
             android.widget.TextView expiryText = (android.widget.TextView) expiryLabel.get(activity);
@@ -274,7 +274,7 @@ public final class AgentConnectionEndToEndTest extends ActivityInstrumentationTe
             awaitVisible("Invite assistant");
             click("Copy invitation");
             awaitVisible("Waiting for agent");
-            click("Cancel invitation");
+            click("Cancel and start over");
             awaitVisible("Connection closed.");
         } finally { HttpsURLConnection.setDefaultSSLSocketFactory(previous); }
     }
