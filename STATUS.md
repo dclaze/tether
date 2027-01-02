@@ -1,3 +1,13 @@
+# Tether trace preview — 2027-01-02 UTC
+
+Preview 37 is delivered for installation: https://github.com/dclaze/tether/releases/download/android-preview-20270101-37/tether-browser-preview.apk. Build run https://github.com/dclaze/tether/actions/runs/53236949011 used source `988615a4f0b4cfac1df996c311a7d0cf0d198914`; anonymous download and CI artifact both SHA-256 `31a8aa65e61f08e0a465e59a65740e5235f00fa7292fa740350126bba51ac3f5`. Package `chat.dclaze.tether.browser.jolt2`, versionCode 37, expected signer and signaling endpoint were verified. The exact signed APK installed and cold-launched on an isolated API 35 emulator; installation and behavior on Doug's phone are not yet observed.
+
+The trace's signaling code is live from https://github.com/dclaze/tether/actions/runs/53236595979; a synthetic room confirmed the new allowlisted event reached its authorized peer, owner approval remained required, and room deletion succeeded. Deployment flag was restored to false. The account-guard correction is merged in https://github.com/dclaze/tether/pull/48; it verifies the assumed account explicitly before future signaling deployments. The `trace` named local service is available; a fresh phone invitation and Doug's approval are needed before any device action. The two-section visual architecture is prepared but not delivered to his phone. The earlier user-reported approval did not produce a connection and its cause remains unknown.
+
+A focused emulator trace test verified phone, broker and agent events plus an actually rendered message; CI and core tests passed. The wider SDK fixture passed canvas, ordinary text entry and Backspace on a standard Google APIs emulator after explicit page/viewport synchronization, but its separately approved Enter returned false; physical-device behavior remains unverified. Hosted-app versus hosted-MCP scope is awaiting Doug's choice; prior remote MCP prototype is local-only and needs a host and owner OAuth. App packaging research: `docs/APP-PACKAGING-RESEARCH.md`.
+
+---
+
 # Connection trace — 2027-01-02 UTC
 
 IN PROGRESS: Doug requests a privacy-preserving end-to-end connection trace and hosted-app follow-up. Owner: this session, branch `fix/tether-end-to-end-trace`; integrating Preview 36 source `a5f7f74` plus its pending retry follow-up `9aace68` with main `04b37e0` to avoid losing installed app features. A supplied physical-phone invitation expired while the machine reported awaiting approval; Doug reported approving an earlier attempt, but existing diagnostics do not identify the failure. No phone actions were sent.
