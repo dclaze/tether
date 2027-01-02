@@ -1,3 +1,9 @@
+# Requesting session ID — 2027-01-02 02:10 UTC
+
+Owner: current requesting-session-ID session. Android home shows the full self-reported requesting session ID from explicit harness metadata or a supported conversation URL, and shows unavailable when omitted. The shared daemon cannot infer the requesting conversation; callers must supply the actual ID. Approval and identity verification are unchanged. Local Node tests 20/20, Android fixture build and API 35 instrumentation 3/3 passed. No signed release, deployed agent update, or physical-phone verification yet. Next: review and integrate the change, then prepare a signed preview and update the agent caller to supply the real session ID. Usage reserve: /Users/mv_server/Development/colaizzo-family/data/.openclaw/workspace/USAGE_BUDGET.md.
+
+---
+
 # Tether copied agent invitation prompt — local verified source, 2026-12-20
 
 Branch `android/invitation-prompt` from `ad8ec36`. Copy invitation now copies an explicit assistant connection request, owner approval and privacy reminders, followed by the existing short-lived JSON capability. Android sensitive clipboard flag is retained. Agent-side parser accepts the exact prompt plus JSON or legacy bare JSON, checks the same endpoint/expiry/schema with explicit field types, and rejects arbitrary surrounding prose. The copied text itself cannot grant approval. Viewer URLs and assistant-created/persistent link flows remain unchanged. No secrets were printed.

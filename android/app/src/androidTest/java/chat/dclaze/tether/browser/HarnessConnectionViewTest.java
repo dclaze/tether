@@ -129,6 +129,9 @@ public final class HarnessConnectionViewTest extends ActivityInstrumentationTest
         String url = "codex://threads/01a294d0-dca4-71a1-8a8a-5c70447cd158";
         HarnessProfile profile = HarnessProfile.parse(new JSONObject().put("name", "Codex").put("sessionUrl", url));
         assertEquals(url, profile.sessionUrl);
+        assertEquals("01a294d0-dca4-71a1-8a8a-5c70447cd158", profile.sessionId);
+        assertNull(HarnessProfile.parse(new JSONObject().put("sessionId", "bad-id")).sessionId);
+        assertEquals("01a294d0-dca4-71a1-8a8a-5c70447cd158", HarnessProfile.parse(new JSONObject().put("sessionId", "01a294d0-dca4-71a1-8a8a-5c70447cd158")).sessionId);
         assertNull(HarnessProfile.sessionUrl(url + "?token=secret"));
         assertNull(HarnessProfile.sessionUrl("CODEX://threads/01a294d0-dca4-71a1-8a8a-5c70447cd158"));
         assertNull(HarnessProfile.sessionUrl("https://chatgpt.com.evil.test/c/01a294d0-dca4-71a1-8a8a-5c70447cd158"));
@@ -141,6 +144,11 @@ public final class HarnessConnectionViewTest extends ActivityInstrumentationTest
                 field.setAccessible(true);
                 View action = (View) field.get(view);
                 view.update("approval-pending", profile);
+                Field sessionField = HarnessConnectionView.class.getDeclaredField("sessionIdText");
+                sessionField.setAccessible(true);
+                android.widget.TextView sessionLabel = (android.widget.TextView) sessionField.get(view);
+                assertEquals("Session ID: 01a294d0-dca4-71a1-8a8a-5c70447cd158", sessionLabel.getText().toString());
+                assertTrue(view.getContentDescription().toString().contains("Session ID: 01a294d0-dca4-71a1-8a8a-5c70447cd158"));
                 assertEquals(View.GONE, action.getVisibility());
                 view.update("connected:direct", profile);
                 assertEquals(View.VISIBLE, action.getVisibility());
@@ -148,6 +156,8 @@ public final class HarnessConnectionViewTest extends ActivityInstrumentationTest
                 view.update("stopped", profile);
                 assertEquals(View.GONE, action.getVisibility());
                 view.update("connected:direct", null);
+                assertEquals("Session ID unavailable", sessionLabel.getText().toString());
+                assertTrue(view.getContentDescription().toString().contains("Session ID unavailable"));
                 assertEquals(View.GONE, action.getVisibility());
             } catch (ReflectiveOperationException failure) { throw new AssertionError(failure); }
         });

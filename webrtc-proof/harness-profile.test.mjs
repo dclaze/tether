@@ -41,3 +41,13 @@ test('harness reads only configured bounded local PNG and safe label', async t =
   await writeFile(file, Buffer.alloc(6145));
   assert.equal(await readHarnessProfile({ TETHER_HARNESS_AVATAR_FILE: file }), null);
 });
+
+
+test('requesting session ID is explicit, scoped to each request and bounded', async () => {
+  const id = '01a294d0-dca4-71a1-8a8a-5c70447cd158';
+  const url = `codex://threads/${id}`;
+  assert.deepEqual(await readHarnessProfile(harnessEnvironment({ name: 'Codex', sessionId: id }, {})), { name: 'Codex', sessionId: id });
+  assert.equal(harnessEnvironment({ name: 'Next' }, { TETHER_HARNESS_SESSION_ID: id }).TETHER_HARNESS_SESSION_ID, undefined);
+  assert.throws(() => harnessEnvironment({ sessionId: 'not-an-id' }), /Invalid harness profile/);
+  assert.throws(() => harnessEnvironment({ sessionId: '11111111-1111-1111-1111-111111111111', sessionUrl: url }), /Invalid harness profile/);
+});
