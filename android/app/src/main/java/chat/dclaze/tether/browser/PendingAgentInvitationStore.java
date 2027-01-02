@@ -14,22 +14,27 @@ import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
-/** Only a copied, unapproved invitation, encrypted under a key separate from durable grants. */
+/** Private short-lived records. Pending invitations and update continuations use separate keys. */
 final class PendingAgentInvitationStore {
-    private static final String ALIAS = "tether-agent-pending-invitation-v1";
+    private final String alias;
     private final SharedPreferences preferences;
 
     PendingAgentInvitationStore(Context context) {
-        preferences = context.getSharedPreferences("agentPendingInvitation", Context.MODE_PRIVATE);
+        this(context, false);
+    }
+
+    PendingAgentInvitationStore(Context context, boolean update) {
+        alias = update ? "tether-agent-update-v1" : "tether-agent-pending-invitation-v1";
+        preferences = context.getSharedPreferences(update ? "agentUpdateRoom" : "agentPendingInvitation", Context.MODE_PRIVATE);
     }
 
     private SecretKey key(boolean create) throws Exception {
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);
-        if (store.containsAlias(ALIAS)) return (SecretKey) store.getKey(ALIAS, null);
+        if (store.containsAlias(alias)) return (SecretKey) store.getKey(alias, null);
         if (!create) return null;
         KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
-        generator.init(new KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+        generator.init(new KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setKeySize(256).build());
         return generator.generateKey();
@@ -65,7 +70,7 @@ final class PendingAgentInvitationStore {
 
     void clear() {
         // Either successful deletion invalidates the saved invitation, even across process death.
-        try { KeyStore store = KeyStore.getInstance("AndroidKeyStore"); store.load(null); store.deleteEntry(ALIAS); }
+        try { KeyStore store = KeyStore.getInstance("AndroidKeyStore"); store.load(null); store.deleteEntry(alias); }
         catch (Exception ignored) { }
         preferences.edit().remove("pending").commit();
     }

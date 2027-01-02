@@ -37,7 +37,7 @@ async function readCommand(stream) {
 
 function readSocketCommand(socket) {
   return new Promise((resolve, reject) => {
-    let raw = '';
+    let raw = '', bytes = 0;
     function finish(error, command) {
       socket.off('data', receive);
       socket.off('close', closed);
@@ -47,7 +47,7 @@ function readSocketCommand(socket) {
     function closed() { finish(new Error('Client disconnected')); }
     function receive(chunk) {
       raw += chunk;
-      if (Buffer.byteLength(raw) > maximumCommand) return finish(new Error('Command too large'));
+      if ((bytes += Buffer.byteLength(chunk)) > maximumCommand) return finish(new Error('Command too large'));
       const newline = raw.indexOf('\n');
       if (newline === -1) return;
       try {

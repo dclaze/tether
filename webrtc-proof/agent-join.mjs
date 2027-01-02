@@ -21,10 +21,10 @@ import { pairLeaseMilliseconds, pairTransportAuthorized, reconnectDelay, roomPol
 
 const emit = value => process.stdout.write(`${JSON.stringify(value)}\n`);
 const require = createRequire(import.meta.url);
-const { chromium } = require('playwright-core');
 const root = dirname(fileURLToPath(import.meta.url));
 const abort = new AbortController();
 let browser, server, temporary, page, stopped = false, eventCounter = 0;
+let updateRequest, updateResume;
 let lines, ownedRoom, shutdownPromise, pair, pairFile, pairApproved = false, lastPairCheck = 0, readyToSend = false;
 const transportAuthorized = () => pairTransportAuthorized({
   ready: readyToSend && (!pairApproved || (existsSync(pairFile) && !existsSync(pairFile + '.revoking'))),
@@ -185,30 +185,6 @@ async function checkPair() {
 
 async function runRoom(invitation, stun, mode, failures = 0) {
   let opened = null, lost = false;
-  stage('opening-local-page');
-  const currentPage = await browser.newPage();
-  if (stopped) { await currentPage.close().catch(() => {}); throw new Error('Agent stopped'); }
-  page = currentPage;
-  await page.exposeFunction('proofEvents', async event => {
-    if (page !== currentPage || stopped) return;
-    if (event.type === 'open') {
-      opened = event.path;
-      if (!pairFile) { readyToSend = true; emit(event); }
-    } else if (event.type === 'closed') {
-      lost = true;
-      readyToSend = false;
-      if (!pairFile) emit(event);
-      else emit({ type: 'reconnecting' });
-    } else if (event.type === 'message' && transportAuthorized()) {
-      const path = join(temporary, `message-${++eventCounter}.json`);
-      await writeFile(path, event.text, { mode: 0o600 });
-      if (page === currentPage && transportAuthorized()) emit({ type: 'message', path });
-      else await unlink(path).catch(() => {});
-    }
-  });
-  page.once('close', () => { lost = true; readyToSend = false; });
-  await page.goto(`http://127.0.0.1:${server.address().port}/`);
-  abort.signal.throwIfAborted();
   stage('joining-room');
   const profile = await readHarnessProfile();
   const joinBody = profile ? { harness: await sealHarnessProfile(invitation.key, invitation.id, invitation.expiresAt, profile) } : {};
@@ -222,7 +198,65 @@ async function runRoom(invitation, stun, mode, failures = 0) {
   }
   if (!/^[A-Za-z0-9_-]{43}$/.test(joined.peerToken)) throw new Error('Invalid join');
   invitation.inviteToken = null;
-  if (mode !== 'join') {
+  // Let the owner review a copied invitation while the local WebRTC engine starts.
+  // Only the broker's approved offer may progress to an answer.
+  if (mode === 'join' || mode === 'update') {
+    if (mode === 'join') emit({ type: 'awaiting-owner-approval' });
+    await ensureBrowser();
+    abort.signal.throwIfAborted();
+  }
+  stage('opening-local-page');
+  const currentPage = await browser.newPage();
+  if (stopped) { await currentPage.close().catch(() => {}); throw new Error('Agent stopped'); }
+  page = currentPage;
+  await page.exposeFunction('proofEvents', async event => {
+    if (page !== currentPage || stopped) return;
+    if (event.type === 'open') {
+      opened = event.path;
+      if (!pairFile) { readyToSend = true; emit(event); }
+    } else if (event.type === 'closed') {
+      lost = true;
+      readyToSend = false;
+      const resume = updateResume;
+      updateRequest = updateResume = undefined;
+      if (!pairFile && resume && resume.expiresAt > Date.now()) {
+        // Only the phone's authenticated channel may supply a replacement room.
+        // A new channel starts empty. Never replay an in-flight request.
+        page = null;
+        emit({ type: 'update-reconnecting' });
+        void (async () => {
+          await currentPage.close().catch(() => {});
+          if (!stopped) await runRoom(resume, stun, 'update');
+        })().catch(async error => { reportFailure('failed', error); await shutdown(); });
+      } else if (!pairFile) emit(event);
+      else emit({ type: 'reconnecting' });
+    } else if (event.type === 'message' && transportAuthorized()) {
+      let packet;
+      try { packet = JSON.parse(event.text); } catch { return; }
+      if (packet?.type === 'update-resume') {
+        if (pairFile || !updateRequest || packet.id !== updateRequest || updateResume) return;
+        const next = parseInvite(JSON.stringify(packet.invitation));
+        if (next.origin !== invitation.origin || next.id === invitation.id) return;
+        updateResume = next;
+        updateRequest = undefined;
+        await currentPage.evaluate(text => window.proof.send(text),
+          JSON.stringify({ type: 'update-ready', id: packet.id, room: next.id }));
+        return;
+      }
+      if (packet?.type === 'update-cancel' && packet.room === updateResume?.id) {
+        updateResume = undefined;
+        return;
+      }
+      const path = join(temporary, `message-${++eventCounter}.json`);
+      await writeFile(path, event.text, { mode: 0o600 });
+      if (page === currentPage && transportAuthorized()) emit({ type: 'message', path });
+      else await unlink(path).catch(() => {});
+    }
+  });
+  page.once('close', () => { lost = true; readyToSend = false; });
+  await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  abort.signal.throwIfAborted();
+  if (mode !== 'join' && mode !== 'update') {
     const payload = { role: 'agent-host', origin: invitation.origin, id: invitation.id, hostToken: ownedRoom.hostToken, key: invitation.key, expiresAt: invitation.expiresAt };
     if (mode === 'create-persistent') Object.assign(payload, await createPair(invitation, joined.peerToken));
     if (mode === 'resume') {
@@ -234,8 +268,8 @@ async function runRoom(invitation, stun, mode, failures = 0) {
       emit({ type: 'invitation', link: `${invitation.origin}/connect#invite=${fragment}`, expiresAt: invitation.expiresAt });
     }
   }
-  stage('awaiting-owner-approval');
-  emit({ type: 'awaiting-owner-approval' });
+  stage(mode === 'update' ? 'resuming-update' : 'awaiting-owner-approval');
+  if (mode !== 'join' && mode !== 'update') emit({ type: 'awaiting-owner-approval' });
   let received;
   let lastDiagnostics = '';
   let approvalObserved = false;
@@ -316,6 +350,7 @@ async function runRoom(invitation, stun, mode, failures = 0) {
 async function ensureBrowser() {
   if (browser?.isConnected()) return;
   stage('starting-browser');
+  const { chromium } = require("playwright-core");
   const candidate = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}) });
   if (stopped) { await candidate.close().catch(() => {}); throw new Error('Agent stopped'); }
   browser = candidate;
@@ -371,7 +406,7 @@ async function main() {
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   abort.signal.throwIfAborted();
-  await ensureBrowser();
+  if (!invitation) await ensureBrowser();
   abort.signal.throwIfAborted();
   lines = createInterface({ input: process.stdin });
   lines.on('line', async line => {
@@ -379,11 +414,19 @@ async function main() {
       const command = JSON.parse(line);
       if (command.type === 'send') {
         if (!transportAuthorized()) throw new Error('No current connection');
+        const operation = JSON.parse(command.text);
+        if (!pairFile && operation.type === 'request_update') {
+          updateRequest = operation.id;
+          operation.resumeUpdate = true;
+          command.text = JSON.stringify(operation);
+        }
         const leaseUntil = pairApproved ? performance.timeOrigin + lastPairCheck + pairLeaseMilliseconds : null;
-        await page.evaluate(({ text, leaseUntil }) => {
-          if (leaseUntil !== null && performance.timeOrigin + performance.now() >= leaseUntil) throw new Error('Authorization lease expired');
-          window.proof.send(text);
-        }, { text: command.text, leaseUntil });
+        await page.evaluate(async ({ text, leaseUntil, render }) => {
+          const authorized = () => leaseUntil === null || performance.timeOrigin + performance.now() < leaseUntil;
+          if (!authorized()) throw new Error('Authorization lease expired');
+          if (render) await window.proof.sendSurface(JSON.parse(text), authorized);
+          else window.proof.send(text);
+        }, { text: command.text, leaseUntil, render: operation.type === 'render' });
         emit({ type: 'sent' });
       } else if (command.type === 'stop' || command.type === 'revoke') {
         emit({ type: 'stopped' }); await shutdown(command.type === 'revoke');

@@ -29,6 +29,10 @@ async function device(...args) {
 async function resetFixtureApp() {
   await device('shell', 'pm', 'clear', app);
   await device('shell', 'pm', 'grant', app, 'android.permission.POST_NOTIFICATIONS');
+  // Android may preserve app-op grants across pm clear on the disposable AVD.
+  // Start the trace fixture without overlay permission, as its owner-choice
+  // assertion requires; the instrumented owner explicitly grants it later.
+  if (traceOnly) await device('shell', 'appops', 'set', app, 'SYSTEM_ALERT_WINDOW', 'ignore');
 }
 
 function child(command, args) {
@@ -105,6 +109,10 @@ async function run() {
   }
   await resetFixtureApp();
   stage = 'direct agent SDK';
+  if (traceOnly) {
+    await device('shell', 'run-as', app, 'mkdir', '-p', 'files');
+    await device('shell', 'run-as', app, 'touch', 'files/mcp-fixture-trace-mode');
+  }
   const phone = instrument('AgentConnectionEndToEndTest#testExternalMcpControlsBrowser');
   const machine = child(process.execPath, [path('./mcp-android-e2e.mjs')]);
   await Promise.all([passed(phone, 1), machine.done.then(result => {
@@ -113,7 +121,9 @@ async function run() {
   })]);
   broker.proc.kill();
   await broker.done;
-  console.log('PASS copied invitation, lifecycle, direct SDK, Jolt message/reply, browser control and decision');
+  console.log(traceOnly
+    ? 'PASS phone-to-broker-to-agent trace and rendered Jolt message'
+    : 'PASS copied invitation, lifecycle, direct SDK, Jolt message/reply, browser control and decision');
   if (!traceOnly) {
     stage = 'local durable pairing/reconnect/revocation';
     await resetFixtureApp();

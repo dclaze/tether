@@ -50,6 +50,7 @@ public final class TetherOpenUI {
         }
         this.listener = listener;
         webView = new WebView(context);
+        webView.setBackgroundColor(android.graphics.Color.TRANSPARENT);
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setAllowFileAccess(false);

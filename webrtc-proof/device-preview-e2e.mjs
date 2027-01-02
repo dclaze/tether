@@ -234,7 +234,7 @@ async function run() {
     await visible(/Invitation copied\. Open Tether to review requests/);
     await evidence('03-alerts-disabled');
   }
-  await visible('Waiting for assistant');
+  await visible('Waiting for agent');
   await evidence('03-waiting');
   stage = 'open private clipboard receiver';
   await device('shell', 'am', 'start', '-n', `${receiver}/.ClipboardReceiver`);
@@ -399,7 +399,7 @@ async function run() {
     }
     return;
   }
-  await tap('Grant session');
+  await tap('Ask each time'); await tap('Connect');
   stage = 'connect after explicit approval';
   await waitFor('machine connected', async () => await state() === 'connected', 60000);
   const status = await call('status');
@@ -446,7 +446,7 @@ async function expireCopiedInvitation() {
   stage = 'copy second invitation for cold expiry';
   await tap('+ Add agent');
   await tap('Copy invitation');
-  await visible('Waiting for assistant');
+  await visible('Waiting for agent');
   stage = 'switch to private clipboard receiver for expiry';
   await device('shell', 'am', 'start', '-n', `${receiver}/.ClipboardReceiver`);
   stage = 'read private expiry invitation';
@@ -533,16 +533,18 @@ async function persistent() {
   await openPrivateLink(created.link);
   await visible('Approve assistant?');
   stage = 'persistent background Jolt permission';
+  await consentTap('Ask each time');
   await consentTap('Set up background Jolt');
   await tap('Allow restore');
   await visible('Approve assistant?');
   stage = 'persistent owner opt-in';
+  await consentTap('Ask each time');
   await consentTap('Keep this pairing until I revoke it');
   await evidence('11-persistent-consent');
   stage = 'persistent preapproval consent boundary';
   assert.notEqual(await state(), 'connected', 'Persistent connection opened before consent');
   stage = 'persistent owner grants session';
-  await consentTap('Grant session');
+  await consentTap('Connect');
   stage = 'persistent connection after grant';
   await waitFor('persistent connection', async () => await state() === 'connected', 90000);
   await evidence('12-persistent-connected');

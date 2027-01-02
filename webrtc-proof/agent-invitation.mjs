@@ -1,12 +1,15 @@
 // Match the prompt copied by Android's AgentRendezvous. Only the
 // invitation data is parsed. The explanatory prompt grants no permissions.
-export const invitationPrompt = 'Please connect to my Tether using the private invitation below. Use tether_connect with a private file (mode 0600) containing this text, or the local clipboard if available. Wait for my approval in Tether before taking actions. Keep this invitation private.';
+export const invitationPrompt = 'Please connect to my Tether using the private invitation below. Use tether_connect with the JSON alone in a private file (mode 0600). MCP setup if needed: https://github.com/dclaze/tether/blob/main/webrtc-proof/ANDROID-INTEGRATION.md . Wait for my approval in Tether before taking actions. Keep this invitation private.';
+const legacyPrompt = 'Please connect to my Tether using the private invitation below. Use tether_connect with a private file (mode 0600) containing this text, or the local clipboard if available. Wait for my approval in Tether before taking actions. Keep this invitation private.';
 
 export function parseInvite(raw) {
   if (typeof raw !== 'string' || Buffer.byteLength(raw, 'utf8') > 4096) throw new Error('Invalid invitation');
   let payload = raw.replace(/\r\n/g, '\n').trim();
-  const prefix = invitationPrompt + '\n\n';
-  if (payload.startsWith(prefix)) payload = payload.slice(prefix.length);
+  for (const prompt of [invitationPrompt, legacyPrompt]) {
+    const prefix = prompt + '\n\n';
+    if (payload.startsWith(prefix)) { payload = payload.slice(prefix.length); break; }
+  }
   let value;
   try { value = JSON.parse(payload); }
   catch { throw new Error('Invalid invitation'); }

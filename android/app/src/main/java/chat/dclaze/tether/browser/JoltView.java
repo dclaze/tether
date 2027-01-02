@@ -21,6 +21,8 @@ final class JoltView extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path body = new Path();
     private final Path mouth = new Path();
+    private final Path brows = new Path();
+    private final Shader smile = new RadialGradient(0, .085f, .11f, 0xffa53b72, 0xff3c203f, Shader.TileMode.CLAMP);
     private final Path eyeAperture = new Path();
     private final Path electricity = new Path();
     private final Shader clay = new RadialGradient(.46f, .33f, .68f, new int[]{Color.rgb(225,174,236), Color.rgb(190,126,210), Color.rgb(122,76,151)}, new float[]{0, .55f, 1}, Shader.TileMode.CLAMP);
@@ -43,7 +45,15 @@ final class JoltView extends View {
     private boolean floatingContrast;
     private boolean updating;
     private Runnable visibilityChanged;
-    private float tiltX, tiltY;
+    private float tiltX, tiltY, wave, gazeX, gazeY;
+    private long lastDraw, tiltedAt;
+
+    static float glance(long elapsed) {
+        long phase = elapsed % 5400;
+        if (phase < 2700 || phase >= 3850) return 0;
+        float t = Math.min(1f, Math.min((phase - 2700) / 220f, (3850 - phase) / 340f));
+        return ((elapsed / 5400) % 2 == 0 ? 1 : -1) * t * t * (3 - 2 * t);
+    }
     private final Runnable tick = this::invalidate;
 
     JoltView(Context context) {
@@ -77,6 +87,7 @@ final class JoltView extends View {
     void setTilt(float x, float y) {
         if (!awake || !motionAllowed || Math.abs(x - tiltX) + Math.abs(y - tiltY) < .045f) return;
         tiltX = x; tiltY = y;
+        tiltedAt = SystemClock.uptimeMillis();
         animateUntil = SystemClock.uptimeMillis() + 900;
         removeCallbacks(tick); post(tick);
     }
@@ -88,7 +99,7 @@ final class JoltView extends View {
         motionAllowed = android.provider.Settings.Global.getFloat(getContext().getContentResolver(), android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f;
         removeCallbacks(tick); invalidate();
     }
-    void react() { if (awake && motionAllowed) { animateUntil = SystemClock.uptimeMillis() + 1500; removeCallbacks(tick); post(tick); } }
+    void react() { if (awake && motionAllowed) { sparkUntil = SystemClock.uptimeMillis() + 560; animateUntil = SystemClock.uptimeMillis() + 1500; removeCallbacks(tick); post(tick); } }
 
     void setAwake(boolean value) {
         awake = value;
@@ -102,15 +113,49 @@ final class JoltView extends View {
         if (visibilityChanged != null) visibilityChanged.run();
     }
 
+    private android.graphics.Bitmap agentIcon;
+    private final android.graphics.RectF iconBounds = new android.graphics.RectF();
+    private final Path iconClip = new Path();
+    private long sparkUntil;
+    void setAgentIcon(android.graphics.Bitmap icon) { agentIcon = icon; invalidate(); }
+    private boolean connected;
+    void setConnected(boolean value) {
+        if (connected != value) { connected = value; invalidate(); }
+    }
+
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         if (!awake) return;
         long now = SystemClock.uptimeMillis(), elapsed = now - started;
         boolean active = motionAllowed && (updating || now < animateUntil);
-        float energy = active ? 0.75f : 0f;
+        float dt = Math.min(48, Math.max(1, now - lastDraw));
+        lastDraw = now;
+        float target = active ? .75f : 0f;
+        wave += (target - wave) * (1f - (float)Math.exp(-dt / (active ? 95f : 180f)));
+        if (!motionAllowed || (!active && wave < .003f)) wave = 0;
+        float energy = wave;
         JoltCore.frame(frame, motionAllowed ? elapsed / 1000f : .5f, motionAllowed ? tiltX : 0f, motionAllowed ? tiltY : 0f, energy);
         float w = getWidth(), h = getHeight();
         canvas.save(); canvas.scale(w, h);
+        float phase = !motionAllowed ? 1f : now < sparkUntil ? 1f - (sparkUntil - now) / 560f
+                : updating ? Math.min(1f, (elapsed % 1450) / 560f) : 1f;
+        float charge = pulse(phase, .14f, .14f);
+        float shock = pulse(phase, .36f, .19f) + .48f * pulse(phase, .66f, .16f);
+        float recoil = pulse(phase, .56f, .16f) + .32f * pulse(phase, .81f, .19f);
+        if (phase < 1f) {
+            // Stretch the face and body together. The connection badge stays still.
+            float stretch = .09f * shock - .13f * charge - .045f * recoil;
+            canvas.rotate(-8 * shock + 5 * recoil, .5f, .5f);
+            canvas.scale(1f - stretch * .56f, 1f + stretch, .5f, .5f);
+            for (int i = 0; i < 2 * POINTS; i += 2) {
+                float dx = frame[i] - .5f, dy = frame[i+1] - .5f;
+                double angle = Math.atan2(dy, dx);
+                float ripple = (float)Math.sin(5 * angle - phase * 18);
+                float radius = 1 + shock * (.10f * ripple - .048f);
+                frame[i] = .5f + dx * radius;
+                frame[i+1] = .5f + dy * radius;
+            }
+        }
         body.reset();
         body.moveTo((frame[2*(POINTS-1)] + frame[0]) * .5f, (frame[2*(POINTS-1)+1] + frame[1]) * .5f);
         for (int i = 0; i < POINTS; i++) {
@@ -137,26 +182,76 @@ final class JoltView extends View {
             canvas.drawCircle(grains[i], grains[i+1], .0023f, paint);
         }
         canvas.restore();
-        float gazeX = frame[POINTS*2], gazeY = frame[POINTS*2+1], blink = frame[POINTS*2+2];
-        drawEye(canvas, .39f, .43f, gazeX, gazeY, blink);
-        drawEye(canvas, .61f, .405f, gazeX, gazeY, blink);
-        float mouthDepth = frame[POINTS*2+3];
-        paint.setColor(Color.rgb(72,34,76)); mouth.reset();
-        mouth.moveTo(.44f,.57f); mouth.quadTo(.5f,.60f,.56f,.55f);
-        mouth.quadTo(.545f,.61f+mouthDepth,.49f,.605f+mouthDepth); mouth.quadTo(.455f,.60f+mouthDepth,.44f,.57f); mouth.close();
-        canvas.drawPath(mouth,paint);
-        paint.setColor(Color.rgb(222,111,157)); canvas.drawOval(.475f,.58f+mouthDepth,.527f,.60f+mouthDepth,paint);
-        paint.setColor(Color.rgb(142,83,163)); paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(.012f); paint.setStrokeCap(Paint.Cap.ROUND);
-        canvas.drawArc(.33f,.31f,.41f,.37f,190,100,false,paint); canvas.drawArc(.57f,.285f,.65f,.345f,250,100,false,paint);
-        paint.setStyle(Paint.Style.FILL);
-        if (updating) drawElectricity(canvas, elapsed);
+        if (shock > 0) {
+            paint.setColor(Color.argb((int)(116 * shock), 188, 250, 255));
+            canvas.drawPath(body, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(.014f);
+            paint.setColor(Color.argb((int)(248 * shock), 234, 255, 255));
+            canvas.drawPath(body, paint);
+            paint.setStyle(Paint.Style.FILL);
+        }
+        float blink = frame[POINTS*2+2];
+        float glance = glance(elapsed);
+        float tilt = Math.max(0f, 1f - (now - tiltedAt) / 850f);
+        float ease = 1f - (float)Math.exp(-dt / 55f);
+        gazeX += (.010f * glance + .3f * frame[POINTS*2] * tilt - gazeX) * ease;
+        gazeY += (-.005f * Math.abs(glance) + .3f * frame[POINTS*2+1] * tilt - gazeY) * ease;
+        if (!motionAllowed) gazeX = gazeY = 0;
+        float joy = Math.min(1f, energy / .75f);
+        float beat = (float) Math.sin(elapsed * .009) * joy;
+        canvas.save();
+        canvas.translate(.5f + gazeX * .55f, .50f + gazeY * .6f - .012f * joy);
+        canvas.rotate(3f * beat + 1.7f * glance);
+        for (int side = -1; side <= 1; side += 2) {
+            canvas.save();
+            canvas.scale(side, 1);
+            float lift = -.143f - .012f * joy - .009f * side * glance;
+            brows.reset();
+            brows.moveTo(.079f, lift);
+            brows.quadTo(.114f, lift - .011f - .008f * joy, .15f, lift - .009f);
+            paint.setStyle(Paint.Style.STROKE); paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setColor(0xff7b428b); paint.setStrokeWidth(.014f);
+            canvas.drawPath(brows, paint);
+            paint.setStyle(Paint.Style.FILL);
+            canvas.restore();
+        }
+        drawEye(canvas, -.111f, -.063f, gazeX, gazeY, blink);
+        drawEye(canvas, .111f, -.063f, gazeX, gazeY, blink);
+        drawSmile(canvas, joy, beat, glance);
         canvas.restore();
+        if (updating || (motionAllowed && now < sparkUntil)) drawElectricity(canvas, elapsed);
+        canvas.restore();
+        if (connected) {
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(Color.rgb(66,39,83));
+            boolean hasIcon = agentIcon != null && !agentIcon.isRecycled();
+            canvas.drawCircle(w*.8f, h*.78f, w*(hasIcon ? .214f : .117f), paint);
+            paint.setColor(Color.rgb(149,244,209));
+            canvas.drawCircle(w*.8f, h*.78f, w*(hasIcon ? .19f : .085f), paint);
+            if (hasIcon) {
+                iconBounds.set(w*.65f,h*.78f-w*.15f,w*.95f,h*.78f+w*.15f);
+                iconClip.reset();
+                iconClip.addOval(iconBounds, Path.Direction.CW);
+                canvas.save();
+                canvas.clipPath(iconClip);
+                paint.setFilterBitmap(true);
+                canvas.drawBitmap(agentIcon, null, iconBounds, paint);
+                canvas.restore();
+            }
+        }
         removeCallbacks(tick);
         if (awake && motionAllowed) {
-            long phase = elapsed % 5400;
-            long delay = active || phase < 300 ? 33 : Math.max(33, 5400 - phase);
-            postDelayed(tick, delay);
+            long blinkPhase = elapsed % 5400;
+            boolean moving = active || wave > 0 || blinkPhase < 300 || (blinkPhase >= 2700 && blinkPhase < 4150);
+            if (moving) postInvalidateOnAnimation();
+            else postDelayed(tick, (blinkPhase < 2700 ? 2700 : 5400) - blinkPhase);
         }
+    }
+
+    private static float pulse(float phase, float peak, float width) {
+        float t = Math.max(0, 1 - Math.abs(phase - peak) / width);
+        return t * t * (3 - 2 * t);
     }
 
     private void drawElectricity(Canvas canvas, long elapsed) {
@@ -176,9 +271,36 @@ final class JoltView extends View {
         paint.setStyle(Paint.Style.FILL);
     }
 
+    private void drawSmile(Canvas c, float joy, float beat, float glance) {
+        c.save();
+        c.translate(0, .057f - .007f * joy);
+        c.rotate(-8f - 3f * glance);
+        float width = .067f + .014f * joy;
+        float depth = .025f + .041f * joy + .006f * beat;
+        float curve = .023f - .018f * joy;
+        mouth.reset();
+        mouth.moveTo(-width, 0);
+        mouth.quadTo(0, curve, width, 0);
+        mouth.cubicTo(width * .85f, depth, -width * .85f, depth, -width, 0);
+        mouth.close();
+        paint.setStyle(Paint.Style.FILL_AND_STROKE);
+        paint.setStrokeJoin(Paint.Join.ROUND); paint.setStrokeWidth(.013f);
+        paint.setShader(smile); c.drawPath(mouth, paint); paint.setShader(null);
+        paint.setStyle(Paint.Style.FILL);
+        if (joy > .1f) {
+            c.clipPath(mouth);
+            float lip = depth * .75f;
+            paint.setColor(Color.argb((int)(255 * (joy - .1f) / .9f), 255, 136, 168));
+            c.drawOval(-.055f, lip - .035f * joy, .049f, lip + .022f, paint);
+            paint.setColor(Color.argb((int)(205 * joy), 255, 204, 216));
+            c.drawOval(-.027f, lip - .027f * joy, .006f, lip - .020f * joy, paint);
+        }
+        c.restore();
+    }
+
     private void drawEye(Canvas c, float x, float y, float dx, float dy, float blink) {
         // The eye remains round behind a closing aperture: it never scales flat.
-        float opening = Math.max(.04f, Math.min(1f, blink));
+        float opening = Math.max(.04f, Math.min(.88f, blink));
         c.save(); c.translate(x, y);
         paint.setColor(Color.argb(78, 75, 44, 93));
         c.drawOval(-.059f, -.052f * opening - .008f, .059f, .052f * opening + .012f, paint);
@@ -188,9 +310,9 @@ final class JoltView extends View {
         paint.setColor(Color.WHITE); paint.setShader(eye);
         c.drawCircle(0, 0, .051f, paint); paint.setShader(null);
         c.save();
-        c.translate(.010f + Math.max(-.018f, Math.min(.018f, dx)), -.018f + Math.max(-.014f, Math.min(.014f, dy)));
+        c.translate(Math.max(-.018f, Math.min(.018f, dx)), Math.max(-.014f, Math.min(.014f, dy)));
         paint.setColor(Color.WHITE); paint.setShader(pupil);
-        c.drawCircle(0, 0, .025f, paint); paint.setShader(null);
+        c.drawCircle(0, 0, .029f, paint); paint.setShader(null);
         paint.setColor(Color.argb(240, 255, 255, 255)); c.drawCircle(-.007f, -.009f, .0065f, paint);
         paint.setColor(Color.argb(125, 226, 204, 216)); c.drawCircle(.008f, .011f, .003f, paint);
         c.restore(); c.restore();

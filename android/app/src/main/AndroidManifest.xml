@@ -35,6 +35,9 @@
             </intent-filter>
         </receiver>
         <service android:name=".AgentRevocationJobService" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service android:name=".UpdateResumeService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Resume a user-approved Tether session after a signed update until the owner returns" />
+        </service>
         <service android:name=".AgentSessionService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Approved active agent attention connection" />
         </service>

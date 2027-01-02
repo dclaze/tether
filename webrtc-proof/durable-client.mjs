@@ -4,7 +4,7 @@ import { createConnection } from 'node:net';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const maximumCommand = 128 * 1024;
+export const maximumCommand = 4 * 1024 * 1024 + 4096;
 export const maximumResponse = 256 * 1024;
 export const serviceRoot = `/tmp/tether-agent-${process.getuid()}`;
 const serviceScript = fileURLToPath(new URL('./durable-agent.mjs', import.meta.url));

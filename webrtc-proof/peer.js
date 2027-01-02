@@ -101,6 +101,16 @@ window.proof = {
     await gather(peer);
     return { version: 1, type: 'answer', session: signal.session, expires: signal.expires, sdp: peer.localDescription.sdp };
   },
+  async sendSurface({id, source}, authorized) {
+    const owner = channel, deadline = performance.now() + 20000;
+    for (let offset = 0; offset < source.length; offset += 12000) {
+      while (owner?.bufferedAmount > 262144 && performance.now() < deadline && owner === channel && authorized())
+        await new Promise(resolve => setTimeout(resolve, 20));
+      if (!authorized() || owner !== channel || performance.now() >= deadline) throw new Error('Transfer interrupted');
+      this.send(JSON.stringify({type:'render_part', id, offset, part:source.slice(offset, offset + 12000),
+        last:offset + 12000 >= source.length}));
+    }
+  },
   send(text) {
     if (!reviewed || channel?.readyState !== 'open' || typeof text !== 'string' || !text || text.length > MAX_MESSAGE) throw new Error('Connection unavailable or invalid message');
     channel.send(text);

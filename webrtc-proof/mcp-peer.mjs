@@ -11,7 +11,7 @@ import { markRevocationPending, pairFileStatus, readPair, revokeStoredPair, veri
 
 const joinScript = fileURLToPath(new URL('./agent-join.mjs', import.meta.url));
 const safeStages = new Set(['starting-helper', 'starting-browser', 'creating-room', 'opening-local-page',
-  'joining-room', 'enrolling-pair', 'storing-pair', 'awaiting-owner-approval', 'negotiating-webrtc']);
+  'joining-room', 'resuming-update', 'enrolling-pair', 'storing-pair', 'awaiting-owner-approval', 'negotiating-webrtc']);
 const diagnosticEvents = new Set(['ready', 'copied', 'foreground', 'background', 'pending', 'connecting', 'failed', 'stopped', 'approval-selected', 'approval-sent', 'approval-ack', 'approval-failed', 'offer-sent', 'offer-failed', 'answer-received']);
 const maximumDiagnosticRetention = 10 * 60 * 1000;
 
@@ -312,6 +312,9 @@ export class AgentPeerBridge {
       clearTimeout(pending.timer);
       this.state = 'awaiting-owner-approval';
       pending.resolve({ state: this.state, link: event.link, expiresAt: event.expiresAt });
+    } else if (event.type === 'update-reconnecting' && !this.persistent && this.state === 'connected') {
+      this.state = 'reconnecting'; this.path = null;
+      this.rejectPending('Connection ended for update; action outcome may be unknown');
     } else if (event.type === 'reconnecting' && this.persistent) {
       this.state = 'reconnecting'; this.path = null;
       this.rejectPending('Connection ended; action outcome may be unknown');
@@ -352,17 +355,21 @@ export class AgentPeerBridge {
         if (this.events.length > 64) this.events.shift();
       }
     } else if (event.type === 'closed' || event.type === 'failed' || event.type === 'error') {
-      this.fail(child, false, event.type === 'failed' ? event : null);
+      this.fail(child, false, event.type === 'failed' ? event :
+        event.type === 'closed' && this.state === 'connected' ? { reason: 'channel-closed' } : null);
     }
   }
 
   recordFailure(timedOut, failure) {
-    if (this.state === 'closing' || this.state === 'connected' || !this.stage) return;
-    if (!timedOut && !failure && this.lastFailureStage === this.stage) return;
-    this.lastFailureStage = this.stage;
+    if (this.state === 'closing') return;
+    const connected = this.state === 'connected';
+    if (!connected && !this.stage) return;
+    if (!connected && !timedOut && !failure && this.lastFailureStage === this.stage) return;
+    this.lastFailureStage = connected ? 'connected' : this.stage;
     this.lastFailureReason = timedOut ? 'invitation-timeout' : 'helper-failed';
     this.lastFailureHttpStatus = null;
     if (failure?.reason === 'invitation-expired') this.lastFailureReason = 'invitation-expired';
+    if (connected && failure?.reason === 'channel-closed') this.lastFailureReason = 'channel-closed';
     if (['phone-denied', 'phone-cancelled', 'phone-expired', 'phone-error', 'phone-ended'].includes(failure?.reason)) this.lastFailureReason = failure.reason;
     if (failure?.reason === 'signaling-http' && Number.isInteger(failure.httpStatus)
       && failure.httpStatus >= 400 && failure.httpStatus <= 599) {

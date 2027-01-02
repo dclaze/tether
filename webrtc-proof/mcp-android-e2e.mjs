@@ -62,7 +62,7 @@ async function main() {
     assert.equal((await call('connect', { inviteFile: invitation, ...(stun ? { stun } : {}) })).data.state, 'joining');
     const status = await waitFor(async () => {
       const result = (await call('status')).data;
-      if (result.state === 'closed') throw new Error('MCP peer disconnected during pairing');
+      if (result.state === 'closed') throw new Error(`MCP peer disconnected during pairing: ${result.lastFailureStage || 'unknown-stage'} / ${result.lastFailureReason || 'unknown-reason'}`);
       return result.state === 'connected' ? result : null;
     });
     if (process.env.TETHER_TEST_DIAGNOSTICS === 'true') {
@@ -77,6 +77,17 @@ async function main() {
     }
     assert.equal(status.path, 'direct'); process.stdout.write('Direct authenticated fixture connected.\n');
     await waitFor(() => privateFile('mcp-fixture-ready'));
+    if (process.env.TETHER_TEST_TRACE_ONLY === '1') {
+      assert.equal((await call('jolt_message', { text: 'Trace fixture' })).data.allowed, true);
+      const trace = (await call('trace')).data.events;
+      assert.ok(trace.some(event => event.event === 'action-sent'));
+      assert.ok(trace.some(event => event.event === 'action-allowed'));
+      await waitFor(() => privateFile('mcp-fixture-trace-ack'));
+      await call('disconnect');
+      await call('stop');
+      process.stdout.write('Trace verified across phone, broker, agent and rendered Jolt action.\n');
+      return;
+    }
     assert.equal((await call('show_jolt')).data.allowed, false, 'Restore must default off');
     assert.equal((await call('jolt_message', { text: 'MCP Jolt fixture' })).data.allowed, true);
     await waitFor(async () => (await call('events')).data.events.some(event => event.text === 'My fixture reply'));
@@ -146,4 +157,8 @@ async function main() {
   }
 }
 
-main().catch(error => { process.stderr.write(`${error.message}\n`); process.exitCode = 1; });
+main().catch(error => {
+  const location = error.stack?.match(/mcp-android-e2e\.mjs:\d+:\d+/)?.[0];
+  process.stderr.write(`${error.message}\n${location ? `Fixture location: ${location}\n` : ''}`);
+  process.exitCode = 1;
+});
