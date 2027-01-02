@@ -75,3 +75,5 @@ The current pairing mechanism has no automatic key rotation. If the owner revoke
 ## Verification
 
 `npm test` exercises named service reuse, private socket and key files, launch configuration and original MCP behavior. The local TLS WebRTC fixture can also run the existing loopback test with `TETHER_TEST_DURABLE=1`; it terminates an individual caller during an action, then reconnects another caller to the same WebRTC peer without repeating that action. See the Android integration fixture for persistent machine/phone re-pairing and explicit revocation tests. A local LaunchAgent configuration test is not evidence of a physical-device login/reboot test.
+
+The `durable-agent.mjs call` client attaches its validated `CODEX_THREAD_ID` to connection requests when present, unless the caller explicitly supplies a session ID or conversation URL. The shared daemon does not infer a caller identity from its own process environment. This metadata is unverified and unavailable when a client does not supply it.

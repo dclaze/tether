@@ -10,11 +10,13 @@ final class HarnessProfile {
     final String name;
     final Bitmap avatar;
     final String sessionUrl;
+    final String sessionId;
 
-    private HarnessProfile(String name, Bitmap avatar, String sessionUrl) {
+    private HarnessProfile(String name, Bitmap avatar, String sessionUrl, String sessionId) {
         this.name = name;
         this.avatar = avatar;
         this.sessionUrl = sessionUrl;
+        this.sessionId = sessionId;
     }
 
     static String sessionUrl(String value) {
@@ -49,6 +51,14 @@ final class HarnessProfile {
                 }
             } catch (RuntimeException malformed) { /* Safe generic avatar. */ }
         }
-        return new HarnessProfile(name, bitmap, sessionUrl(value.optString("sessionUrl", null)));
+        String url = sessionUrl(value.optString("sessionUrl", null));
+        String id = value.optString("sessionId", "");
+        if (!id.matches("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")) id = null;
+        if (url != null) {
+            String urlId = url.substring(url.length() - 36);
+            if (id != null && !urlId.equalsIgnoreCase(id)) id = null;
+            if (id == null) id = urlId;
+        }
+        return new HarnessProfile(name, bitmap, url, id);
     }
 }
