@@ -62,16 +62,32 @@ async function main() {
     assert.equal((await call('connect', { inviteFile: invitation, ...(stun ? { stun } : {}) })).data.state, 'joining');
     const status = await waitFor(async () => {
       const result = (await call('status')).data;
-      if (result.state === 'closed') throw new Error('MCP peer disconnected during pairing');
+      if (result.state === 'closed') throw new Error(`MCP peer disconnected during pairing: ${result.lastFailureStage || 'unknown-stage'} / ${result.lastFailureReason || 'unknown-reason'}`);
       return result.state === 'connected' ? result : null;
     });
     if (process.env.TETHER_TEST_DIAGNOSTICS === 'true') {
       assert.ok(status.pairingDiagnostics?.includes('ready'), 'Expected opt-in lifecycle diagnostics through the authenticated peer');
       assert.ok(status.pairingDiagnostics.every(event => !event.includes('://')), 'Diagnostics must not contain URLs');
+      const trace = (await call('trace')).data.events;
+      assert.ok(trace.some(event => event.source === 'phone' && event.event === 'ready'), 'Phone lifecycle must reach the trace');
+      assert.ok(trace.some(event => event.source === 'broker' && event.event === 'approval-observed'), 'Broker approval must reach the trace');
+      assert.ok(trace.some(event => event.source === 'agent' && event.event === 'channel-open'), 'Connected channel must reach the trace');
+      assert.ok(!JSON.stringify(trace).includes(copied), 'Trace must never expose the invitation');
       process.stdout.write('Opt-in bounded pairing diagnostics reached MCP status.\n');
     }
     assert.equal(status.path, 'direct'); process.stdout.write('Direct authenticated fixture connected.\n');
     await waitFor(() => privateFile('mcp-fixture-ready'));
+    if (process.env.TETHER_TEST_TRACE_ONLY === '1') {
+      assert.equal((await call('jolt_message', { text: 'Trace fixture' })).data.allowed, true);
+      const trace = (await call('trace')).data.events;
+      assert.ok(trace.some(event => event.event === 'action-sent'));
+      assert.ok(trace.some(event => event.event === 'action-allowed'));
+      await waitFor(() => privateFile('mcp-fixture-trace-ack'));
+      await call('disconnect');
+      await call('stop');
+      process.stdout.write('Trace verified across phone, broker, agent and rendered Jolt action.\n');
+      return;
+    }
     assert.equal((await call('show_jolt')).data.allowed, false, 'Restore must default off');
     assert.equal((await call('jolt_message', { text: 'MCP Jolt fixture' })).data.allowed, true);
     await waitFor(async () => (await call('events')).data.events.some(event => event.text === 'My fixture reply'));
@@ -101,10 +117,14 @@ async function main() {
     assert.equal(scroll.data?.allowed, true, 'MCP scroll was not approved');
     const navigation = await call('navigate', { url: 'https://fixture.invalid/next' });
     assert.equal(navigation.data?.allowed, true, 'MCP navigation was not approved');
+    // A navigation receipt only confirms dispatch. Wait for the fixture page
+    // to load before taking a frame and tapping its input.
+    await waitFor(() => privateFile('mcp-fixture-navigation-ready'));
     const fieldView = await call('view');
     assert.equal(fieldView.data?.allowed, true, 'Text-field screenshot was not approved');
     const fieldTap = await call('tap', { frame: fieldView.data.frame, x: 0.5, y: 0.5 });
     assert.equal(fieldTap.data?.allowed, true, 'Text-field tap was not approved');
+    await waitFor(() => privateFile('mcp-fixture-field-ready'));
     const focusedView = await call('view');
     assert.equal(focusedView.data?.allowed, true, 'Focused-field screenshot was not approved');
     const typing = await call('type_text', { frame: focusedView.data.frame, text: 'hello tether' });
@@ -141,4 +161,8 @@ async function main() {
   }
 }
 
-main().catch(error => { process.stderr.write(`${error.message}\n`); process.exitCode = 1; });
+main().catch(error => {
+  const location = error.stack?.match(/mcp-android-e2e\.mjs:\d+:\d+/)?.[0];
+  process.stderr.write(`${error.message}\n${location ? `Fixture location: ${location}\n` : ''}`);
+  process.exitCode = 1;
+});

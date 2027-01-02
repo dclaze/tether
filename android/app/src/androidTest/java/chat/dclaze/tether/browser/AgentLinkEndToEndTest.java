@@ -21,6 +21,27 @@ import javax.net.ssl.TrustManagerFactory;
 public final class AgentLinkEndToEndTest extends ActivityInstrumentationTestCase2<MainActivity> {
     public AgentLinkEndToEndTest() { super(MainActivity.class); }
 
+    public void testUpdateContinuityFixture() throws Exception {
+        Context context = getInstrumentation().getTargetContext();
+        File directory = context.getFilesDir();
+        if (!BuildConfig.SHARE_RELAY_FIXTURE || !new File(directory, "agent-update-fixture.apk").isFile()) return;
+        AgentSelfUpdate.setEnabled(context, true);
+        context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
+            .putBoolean("keepSessionOnSwitch", true).putBoolean("agentBackgroundAttention", false)
+            .remove("agentAskEachTime").putBoolean("joltPromptShown", true).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
+        setActivityIntent(connectIntent(context, readLink(directory, "agent-update-link.txt")));
+        MainActivity activity = getActivity();
+        waitFor(() -> "approval-pending".equals(state(activity)), "Review test update connection");
+        click("Ask each time");
+        click("Connect");
+        waitFor(() -> state(activity).startsWith("connected:"), "Connected before install");
+        waitFor(() -> {
+            String state = AgentSelfUpdate.status(context).optString("state");
+            return "failed".equals(state) || "cancelled".equals(state);
+        }, "Package replacement should restart the app");
+        fail("Installation failed or was cancelled");
+    }
+
     public void testAssistantGeneratedLink() throws Exception {
         if (!BuildConfig.SHARE_RELAY_FIXTURE || BuildConfig.AGENT_SIGNALING_ORIGIN.isEmpty()) return;
         Context context=getInstrumentation().getTargetContext();
@@ -29,7 +50,7 @@ public final class AgentLinkEndToEndTest extends ActivityInstrumentationTestCase
         try {
             if (BuildConfig.AGENT_SIGNALING_ORIGIN.startsWith("https://localhost:")) trustFixture();
             context.getSharedPreferences(MainActivity.class.getName(),Context.MODE_PRIVATE).edit()
-                .putBoolean("joltPromptShown",true).putLong("tetherUpdateLastCheck",System.currentTimeMillis()).commit();
+                .remove("agentAskEachTime").putBoolean("joltPromptShown",true).putLong("tetherUpdateLastCheck",System.currentTimeMillis()).commit();
             new File(directory,"agent-link-ready").createNewFile();
             String denied=readLink(directory,"agent-link-deny.txt");
             Intent cold=connectIntent(context,denied);
@@ -57,7 +78,7 @@ public final class AgentLinkEndToEndTest extends ActivityInstrumentationTestCase
             assertNull(activity.getIntent().getData());
             new File(directory,"agent-link-approve-visible").createNewFile();
             waitFor(() -> new File(directory,"agent-link-approve-now").exists(),"MCP confirmed no authority");
-            click("Grant session");
+            click("Ask each time"); click("Connect");
             waitFor(() -> state(activity).startsWith("connected:"),"One explicit grant connects the same MCP");
             AgentRendezvous agent=(AgentRendezvous)field(activity,"agent");
             getInstrumentation().runOnMainSync(() -> assertFalse("An active peer cannot be replaced by another link",agent.adoptAgentLink(approved)));

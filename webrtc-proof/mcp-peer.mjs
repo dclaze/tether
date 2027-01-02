@@ -11,8 +11,8 @@ import { markRevocationPending, pairFileStatus, readPair, revokeStoredPair, veri
 
 const joinScript = fileURLToPath(new URL('./agent-join.mjs', import.meta.url));
 const safeStages = new Set(['starting-helper', 'starting-browser', 'creating-room', 'opening-local-page',
-  'joining-room', 'enrolling-pair', 'storing-pair', 'awaiting-owner-approval', 'negotiating-webrtc']);
-const diagnosticEvents = new Set(['ready', 'copied', 'foreground', 'background', 'pending', 'connecting', 'failed', 'stopped']);
+  'joining-room', 'resuming-update', 'enrolling-pair', 'storing-pair', 'awaiting-owner-approval', 'negotiating-webrtc']);
+const diagnosticEvents = new Set(['ready', 'copied', 'foreground', 'background', 'pending', 'connecting', 'failed', 'stopped', 'approval-selected', 'approval-requested', 'approval-ack', 'approval-failed', 'offer-sent', 'offer-failed', 'answer-received']);
 const maximumDiagnosticRetention = 10 * 60 * 1000;
 
 // Snapshot private invitations before returning to the caller: the file may be
@@ -77,13 +77,32 @@ export class AgentPeerBridge {
     this.pairingDiagnosticsTimer = null;
     this.pairingDiagnosticsExpiry = null;
     this.diagnosticRetention = diagnosticRetention;
+    this.traceStarted = null;
+    this.traceEntries = [];
+    this.traceTimer = null;
+  }
+
+  trace(source, event) {
+    if (this.traceStarted === null) return;
+    this.traceEntries.push({ elapsedMs: Math.max(0, Math.round(performance.now() - this.traceStarted)), source, event });
+    if (this.traceEntries.length > 64) this.traceEntries.shift();
+  }
+
+  connectionTrace() {
+    return { events: this.traceEntries.map(entry => ({ ...entry })) };
+  }
+
+  expireTrace() {
+    clearTimeout(this.traceTimer);
+    this.traceTimer = setTimeout(() => { this.traceStarted = null; this.traceEntries = []; }, this.diagnosticRetention);
+    this.traceTimer.unref();
   }
 
   status() {
     return {
       state: this.state, path: this.path,
       ...(this.pairingDiagnostics ? { pairingDiagnostics: this.pairingDiagnostics.slice() } : {}),
-      ...(this.stage && ['joining', 'awaiting-owner-approval', 'answer-sent', 'reconnecting'].includes(this.state) ? { stage: this.stage } : {}),
+      ...(this.stage && ['joining', 'awaiting-owner-approval', 'waiting-for-offer', 'answer-sent', 'reconnecting'].includes(this.state) ? { stage: this.stage } : {}),
       ...(this.lastFailureStage && this.state !== 'connected' ? {
         lastFailureStage: this.lastFailureStage,
         lastFailureReason: this.lastFailureReason,
@@ -233,6 +252,9 @@ export class AgentPeerBridge {
     const child = this.start(process.execPath, args, { stdio: invitation ? ['pipe', 'pipe', 'ignore', 'pipe'] : ['pipe', 'pipe', 'ignore'], env });
     this.child = child;
     this.state = 'joining';
+    clearTimeout(this.traceTimer);
+    if (!preserveEvents) { this.traceStarted = performance.now(); this.traceEntries = []; }
+    this.trace('agent', 'starting-helper');
     this.path = null;
     this.stage = 'starting-helper';
     this.pairingDiagnostics = null;
@@ -265,6 +287,10 @@ export class AgentPeerBridge {
         && (this.pairingDiagnosticsExpiry === null || this.pairingDiagnosticsExpiry === event.expiresAt)
         && Array.isArray(event.events) && event.events.length <= 16
         && event.events.every(value => diagnosticEvents.has(value))) {
+      const previous = this.pairingDiagnostics || [];
+      let common = 0;
+      while (common < previous.length && common < event.events.length && previous[common] === event.events[common]) common++;
+      for (const value of event.events.slice(common)) this.trace('phone', value);
       this.pairingDiagnostics = event.events.slice();
       this.pairingDiagnosticsExpiry = event.expiresAt;
       clearTimeout(this.pairingDiagnosticsTimer);
@@ -274,6 +300,7 @@ export class AgentPeerBridge {
     }
     if (event.type === 'stage' && safeStages.has(event.stage)) {
       this.stage = event.stage;
+      this.trace('agent', event.stage);
       return;
     }
     if (this.state === 'closing' && event.type !== 'closed' && event.type !== 'failed') return;
@@ -285,6 +312,9 @@ export class AgentPeerBridge {
       clearTimeout(pending.timer);
       this.state = 'awaiting-owner-approval';
       pending.resolve({ state: this.state, link: event.link, expiresAt: event.expiresAt });
+    } else if (event.type === 'update-reconnecting' && !this.persistent && this.state === 'connected') {
+      this.state = 'reconnecting'; this.path = null;
+      this.rejectPending('Connection ended for update; action outcome may be unknown');
     } else if (event.type === 'reconnecting' && this.persistent) {
       this.state = 'reconnecting'; this.path = null;
       this.rejectPending('Connection ended; action outcome may be unknown');
@@ -292,9 +322,14 @@ export class AgentPeerBridge {
       this.recordFailure(false, event);
     } else if (event.type === 'action-error' && this.persistent) {
       this.rejectPending('Connection ended; action outcome may be unknown');
+    } else if (event.type === 'approval-observed') {
+      if (this.state !== 'connected') { this.state = 'waiting-for-offer'; this.stage = 'waiting-for-offer'; }
+      this.trace('broker', 'approval-observed');
     } else if (event.type === 'joining' || event.type === 'awaiting-owner-approval' || event.type === 'answer-sent') {
       if (this.state !== 'connected') this.state = event.type;
+      this.trace('agent', event.type);
     } else if (event.type === 'open') {
+      this.trace('agent', 'channel-open');
       this.state = 'connected';
       this.stage = null;
       this.lastFailureStage = this.lastFailureReason = this.lastFailureHttpStatus = null;
@@ -307,6 +342,7 @@ export class AgentPeerBridge {
       if (this.child !== child || raw.length > 100000) return;
       const message = JSON.parse(raw);
       if (message.type === 'result' && this.pending?.id === message.id && typeof message.allowed === 'boolean') {
+        this.trace('agent', message.allowed ? 'action-allowed' : 'action-denied');
         const pending = this.pending;
         this.pending = null;
         clearTimeout(pending.timer);
@@ -319,17 +355,21 @@ export class AgentPeerBridge {
         if (this.events.length > 64) this.events.shift();
       }
     } else if (event.type === 'closed' || event.type === 'failed' || event.type === 'error') {
-      this.fail(child, false, event.type === 'failed' ? event : null);
+      this.fail(child, false, event.type === 'failed' ? event :
+        event.type === 'closed' && this.state === 'connected' ? { reason: 'channel-closed' } : null);
     }
   }
 
   recordFailure(timedOut, failure) {
-    if (this.state === 'closing' || this.state === 'connected' || !this.stage) return;
-    if (!timedOut && !failure && this.lastFailureStage === this.stage) return;
-    this.lastFailureStage = this.stage;
+    if (this.state === 'closing') return;
+    const connected = this.state === 'connected';
+    if (!connected && !this.stage) return;
+    if (!connected && !timedOut && !failure && this.lastFailureStage === this.stage) return;
+    this.lastFailureStage = connected ? 'connected' : this.stage;
     this.lastFailureReason = timedOut ? 'invitation-timeout' : 'helper-failed';
     this.lastFailureHttpStatus = null;
     if (failure?.reason === 'invitation-expired') this.lastFailureReason = 'invitation-expired';
+    if (connected && failure?.reason === 'channel-closed') this.lastFailureReason = 'channel-closed';
     if (['phone-denied', 'phone-cancelled', 'phone-expired', 'phone-error', 'phone-ended'].includes(failure?.reason)) this.lastFailureReason = failure.reason;
     if (failure?.reason === 'signaling-http' && Number.isInteger(failure.httpStatus)
       && failure.httpStatus >= 400 && failure.httpStatus <= 599) {
@@ -345,6 +385,8 @@ export class AgentPeerBridge {
 
   fail(child, timedOut = false, failure = null) {
     if (this.child !== child) return;
+    this.trace('agent', timedOut ? 'helper-timeout' : 'connection-ended');
+    this.expireTrace();
     this.recordFailure(timedOut, failure);
     this.child = null;
     this.state = 'closed';
@@ -392,6 +434,7 @@ export class AgentPeerBridge {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         if (this.pending?.id === id) this.pending = null;
+        this.trace('agent', 'action-timeout');
         reject(new Error('Action timed out; outcome may be unknown, do not automatically retry'));
       }, this.responseTimeout);
       this.pending = { id, resolve, reject, timer };
@@ -399,6 +442,7 @@ export class AgentPeerBridge {
       setTimeout(() => {
         if (this.child !== child || this.pending?.id !== id) return;
         this.lastRequest = Date.now();
+        this.trace('agent', 'action-sent');
         child.stdin.write(`${JSON.stringify({ type: 'send', text: JSON.stringify({ type, id, ...fields }) })}\n`);
       }, delay);
     });
@@ -433,6 +477,8 @@ export class AgentPeerBridge {
     }
     await this.processing;
     this.state = 'closed'; this.path = null;
+    this.trace('agent', 'closed');
+    this.expireTrace();
     if (revoke && pairFile) {
       this.suspended = false;
       if (markerError) throw markerError;

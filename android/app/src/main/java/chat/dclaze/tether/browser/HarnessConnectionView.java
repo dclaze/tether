@@ -50,7 +50,9 @@ final class HarnessConnectionView extends LinearLayout {
             @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
                 super.onLayout(changed, left, top, right, bottom);
                 int size = Math.round(54 * density);
-                int centerX = Math.round(getWidth() * .20f), centerY = Math.round(39 * density);
+                boolean compact = state.startsWith("connected:");
+                int centerX = compact ? size/2 : Math.round(getWidth() * .20f);
+                int centerY = compact ? size/2 : Math.round(39 * density);
                 jolt.layout(centerX-size/2, centerY-size/2, centerX+size/2, centerY+size/2);
             }
         };
@@ -115,6 +117,14 @@ final class HarnessConnectionView extends LinearLayout {
         harnessName.setText(name);
         statusText.setText(status());
         setContentDescription("Jolt. " + name + ", identity not verified. " + status());
+        boolean connected = state.startsWith("connected:");
+        topology.setVisibility(connected ? GONE : VISIBLE);
+        getChildAt(0).getLayoutParams().height = Math.round((connected ? 54 : 74) * density);
+        getChildAt(1).setVisibility(connected ? GONE : VISIBLE);
+        statusText.setVisibility(connected ? GONE : VISIBLE);
+        jolt.setAgentIcon(profile == null ? null : profile.avatar);
+        jolt.setConnected(connected);
+        requestLayout();
         topology.invalidate();
     }
 

@@ -36,7 +36,6 @@ public final class TetherHomeUiTest extends ActivityInstrumentationTestCase2<Mai
             int target = Math.round(48 * activity.getResources().getDisplayMetrics().density);
             assertTrue(share.getWidth() >= target && share.getHeight() >= target);
             assertTrue(menu.getWidth() >= target && menu.getHeight() >= target);
-            assertFalse(((View) field(activity, "agentStatus")).isShown());
             menu.performClick();
         });
         clickNode("Browse web");
@@ -44,15 +43,21 @@ public final class TetherHomeUiTest extends ActivityInstrumentationTestCase2<Mai
         getInstrumentation().runOnMainSync(() -> {
             assertTrue(address.isShown());
             assertFalse(menu.isShown());
+            assertFalse(share.isShown());
+            assertEquals(0, ((View) share.getParent()).getHeight());
             web.loadDataWithBaseURL("https://fixture.invalid/page", "<html>Browser fixture</html>", "text/html", "UTF-8", "https://fixture.invalid/page");
         });
         waitForUrl(web, "https://fixture.invalid/page");
+        getInstrumentation().runOnMainSync(() -> ((View) field(activity, "joltButton")).performClick());
+        clickNode("Share");
+        assertNotNull(findNode("Invite viewer"));
+        clickNode("Cancel");
         getInstrumentation().runOnMainSync(() -> {
             assertTrue(address.isShown());
             assertTrue(activity.showInteractiveContent("root = Card([text])\ntext = TextContent(\"Fixture decision\")", ignored -> {}));
             assertFalse(address.isShown());
             assertFalse(menu.isShown());
-            ((LinearLayout) field(activity, "interactiveSurface")).getChildAt(0).performClick();
+            ((View) field(activity, "browserBack")).performClick();
             assertTrue(address.isShown());
         });
         getInstrumentation().runOnMainSync(() -> activity.onBackPressed());
@@ -64,7 +69,7 @@ public final class TetherHomeUiTest extends ActivityInstrumentationTestCase2<Mai
             assertFullyVisible(menu);
             assertTrue(activity.showInteractiveContent("root = Card([text])\ntext = TextContent(\"Home decision\")", ignored -> {}));
             assertFalse(address.isShown());
-            ((LinearLayout) field(activity, "interactiveSurface")).getChildAt(0).performClick();
+            ((View) field(activity, "browserBack")).performClick();
             assertFalse(address.isShown());
             assertTrue(menu.isShown());
         });
@@ -72,6 +77,8 @@ public final class TetherHomeUiTest extends ActivityInstrumentationTestCase2<Mai
 
     public void testJoltActionWithPermissionDeniedAndGranted() throws Exception {
         android.content.Context context = getInstrumentation().getTargetContext();
+        context.getSharedPreferences(MainActivity.class.getName(), android.content.Context.MODE_PRIVATE).edit()
+            .putBoolean("joltSoundEnabled", true).putBoolean("agentBackgroundAttention", false).commit();
         setOverlayPermission(context, "ignore");
         MainActivity activity = getActivity();
         View menu = (View) field(activity, "homeMenu");

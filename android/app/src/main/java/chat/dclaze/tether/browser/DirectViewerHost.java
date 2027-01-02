@@ -193,10 +193,20 @@ final class DirectViewerHost {
     private void menu() {
         if (session.pending != null) { inviteDialog(session.pending); return; }
         if (viewers.isEmpty()) {
+            android.widget.CheckBox keep = new android.widget.CheckBox(activity);
+            keep.setText("Pause instead of disconnecting when I switch apps");
+            keep.setMinHeight(Math.round(48 * activity.getResources().getDisplayMetrics().density));
+            int inset = Math.round(20 * activity.getResources().getDisplayMetrics().density);
+            android.widget.FrameLayout option = new android.widget.FrameLayout(activity);
+            option.setPadding(inset, 0, inset, 0);
+            option.addView(keep);
             new AlertDialog.Builder(activity).setTitle("Share Tether")
-                .setMessage("Invite someone to see the visible Tether app over an encrypted peer connection. They start view-only and may point or request browser control. Open private content only if you intend to share it. Keep connected pauses sharing and blocks input when Tether leaves the foreground; otherwise active viewers disconnect.")
-                .setNegativeButton("Cancel", null).setNeutralButton("Invite viewer", (dialog, which) -> invite())
-                .setPositiveButton("Keep connected", (dialog, which) -> requestRetention()).show();
+                .setMessage("They can see Tether. Control requires your approval.")
+                .setView(option)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Invite viewer", (dialog, which) -> {
+                    if (keep.isChecked()) requestRetention(); else invite();
+                }).show();
         } else {
             new AlertDialog.Builder(activity).setTitle("Live viewers")
                 .setItems(new String[]{"Invite another viewer", "Manage viewers", "Stop sharing"}, (dialog, which) -> {
@@ -221,7 +231,7 @@ final class DirectViewerHost {
         String invitation = viewer.connection.viewerLink();
         if (invitation == null) { toast("Waiting for viewer invitation or approval"); return; }
         new AlertDialog.Builder(activity).setTitle("Viewer invitation")
-            .setMessage("Copy the private HTTPS viewer link and send it to your guest in a trusted conversation. Return to Tether to admit them. The link expires in two minutes. " + (session.retained ? "Leaving Tether pauses admitted viewers." : "Leaving Tether ends already active viewers."))
+            .setMessage("Send the link privately. Return here to admit them within 2 minutes.")
             .setNegativeButton("Cancel invitation", (dialog, which) -> remove(viewer))
             .setPositiveButton("Copy viewer link", (dialog, which) -> toast(viewer.connection.copyInvite() ? "Private viewer link copied" : "Invitation unavailable")).show();
     }

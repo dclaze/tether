@@ -26,7 +26,11 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
 
     public void testEnabledRestoresAfterHomeAndDismissal() throws Exception { exercise(true, false, true); }
     public void testEnabledNotificationStop() throws Exception { exercise(true, true, true); }
-    public void testDisabledDisconnectsOnHome() throws Exception { exercise(false, false, true); }
+    public void testSessionBeyondTwoMinutes() throws Exception { exercise(false, false, true); }
+
+    public void testSessionPausesOnHome() throws Exception { exercise(false, false, true); }
+    public void testHomeWhileConnecting() throws Exception { exercise(false, false, true); }
+    public void testAskWhileConnecting() throws Exception { exercise(false, false, false); }
 
     public void testAskEachTimeDisconnectsOnHome() throws Exception { exercise(true, false, false); }
 
@@ -46,7 +50,8 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
         for (File file : new File[]{invitation, pending, ready, restored, done, acknowledged, connected}) file.delete();
 
         context.getSharedPreferences(MainActivity.class.getName(), Context.MODE_PRIVATE).edit()
-            .putBoolean("joltPromptShown", true).putBoolean("agentRestoreJolt", !enabled).putBoolean("agentBackgroundAttention", false)
+            .remove("agentAskEachTime").putBoolean("joltPromptShown", true).putBoolean("agentRestoreJolt", !enabled).putBoolean("agentBackgroundAttention", false)
+            .putBoolean("keepSessionOnSwitch", !"testAskEachTimeDisconnectsOnHome".equals(getName()))
             .putBoolean("joltSoundEnabled", false).putLong("tetherUpdateLastCheck", System.currentTimeMillis()).commit();
         shell("appops set " + pkg + " SYSTEM_ALERT_WINDOW allow");
         context.getSharedPreferences("joltPlacement", Context.MODE_PRIVATE).edit().clear().commit();
@@ -91,20 +96,32 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
             }
             assertTrue(pending.renameTo(invitation));
             assertGrantActionsVisible(context);
-            click(grantSession ? "Grant session" : "Ask each time");
+            if (grantSession) click("Ask each time");
+            click("Connect");
             Field agentField = MainActivity.class.getDeclaredField("agent");
             agentField.setAccessible(true);
             AgentRendezvous agent = (AgentRendezvous) agentField.get(activity);
             Field stateField = MainActivity.class.getDeclaredField("agentState");
             stateField.setAccessible(true);
-            waitFor(() -> {
+            boolean early = "testHomeWhileConnecting".equals(getName()) || "testAskWhileConnecting".equals(getName());
+            if (early) {
+                waitFor(() -> {
+                    try { return "connecting".equals(stateField.get(activity)); }
+                    catch (IllegalAccessException e) { throw new AssertionError(e); }
+                }, "Approved and negotiating");
+                shell("input keyevent KEYCODE_HOME");
+                SystemClock.sleep(700);
+                Field live = AgentRendezvous.class.getDeclaredField("currentState");
+                live.setAccessible(true);
+                assertFalse("Lost the approved negotiation on Home", "stopped".equals(live.get(agent)));
+            } else waitFor(() -> {
                 try { return ((String) stateField.get(activity)).startsWith("connected:"); }
                 catch (IllegalAccessException e) { throw new AssertionError(e); }
             }, "Connected to external MCP");
             if (background) waitFor(agent::backgroundAllowed, "Foreground-service grant active");
             waitFor(connected::exists, "External MCP observed the connected session");
 
-            shell("input keyevent KEYCODE_HOME");
+            if (!early) shell("input keyevent KEYCODE_HOME");
             SystemClock.sleep(1000);
             if (background) {
                 android.util.DisplayMetrics metrics = context.getResources().getDisplayMetrics();
@@ -117,6 +134,17 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
                 assertTrue("Dismissal should preserve approved session", agent.backgroundAllowed());
             } else waitFor(() -> !agent.backgroundAllowed(), "No background grant");
             assertTrue(ready.createNewFile());
+            if (!enabled) {
+                waitFor(acknowledged::exists, "Agent confirmed background actions blocked");
+                if ("testSessionBeyondTwoMinutes".equals(getName())) SystemClock.sleep(125_000);
+                shell("am start -f 0x10020000 -n " + pkg + "/chat.dclaze.tether.browser.MainActivity");
+                SystemClock.sleep(1000);
+                assertTrue(restored.createNewFile());
+                if (!grantSession) click("Allow once");
+                waitFor(done::exists, "Agent verified foreground view");
+                instrumentation.runOnMainSync(agent::stopByOwner);
+                return;
+            }
             if (background) {
                 waitFor(floating::get, "MCP restore reattaches the actual overlay");
                 assertTrue(agent.backgroundAllowed());
@@ -185,7 +213,7 @@ public final class AgentBackgroundEndToEndTest extends ActivityInstrumentationTe
             AccessibilityNodeInfo root = getInstrumentation().getUiAutomation().getRootInActiveWindow();
             if (root == null) return false;
             android.util.DisplayMetrics metrics = context.getResources().getDisplayMetrics();
-            for (String label : new String[]{"Deny", "Ask each time", "Grant session"}) {
+            for (String label : new String[]{"Deny", "Ask each time", "Connect"}) {
                 boolean visible = false;
                 for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByText(label)) {
                     if (node.getText() == null || !label.equalsIgnoreCase(node.getText().toString()) || !node.isVisibleToUser()) continue;

@@ -27,7 +27,7 @@ async function waitFor(check, timeout = 60000) {
 
 async function privateFile(name) {
   try {
-    return await exec(adb, ['-s', serial, 'exec-out', 'run-as', application, 'cat', `files/${name}`], { timeout: 3000, maxBuffer: 4096 });
+    return await exec(adb, ['-s', serial, 'shell', 'run-as', application, 'cat', `files/${name}`], { timeout: 3000, maxBuffer: 4096 });
   } catch { return null; }
 }
 
@@ -66,7 +66,18 @@ async function main() {
     assert.equal(status.path, 'direct'); process.stdout.write('Direct authenticated fixture connected.\n');
     await exec(adb, ['-s', serial, 'shell', 'run-as', application, 'touch', 'files/background-connected']);
     await waitFor(() => privateFile('background-ready'));
-    if (process.env.TETHER_BACKGROUND_DISABLED === '1') {
+    if (process.env.TETHER_SESSION_RETURN === '1') {
+      for (const action of ['view', 'view_canvas', 'show_jolt', 'update_status']) {
+        assert.equal((await call(action)).data.allowed, false, action + ' must be denied while paused');
+      }
+      const signal = name => exec(adb, ['-s', serial, 'shell', 'run-as', application, 'touch', 'files/background-' + name]);
+      await signal('acknowledged');
+      await waitFor(() => privateFile('background-restored'), 160000);
+      assert.equal((await call('view')).data.allowed, true);
+      await signal('done');
+      await waitFor(async () => (await call('status')).data.state === 'closed');
+      process.stdout.write('Session paused, background denied, foreground view restored, owner stop verified.\n');
+    } else if (process.env.TETHER_BACKGROUND_DISABLED === '1') {
       await waitFor(async () => (await call('status')).data.state === 'closed');
       await waitFor(() => privateFile('background-done'));
       process.stdout.write('Disabled background setting disconnects on Home.\n');

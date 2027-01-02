@@ -111,6 +111,7 @@ public final class AgentSelfUpdate extends BroadcastReceiver {
     }
 
     static synchronized void setEnabled(Context context, boolean value) {
+        if (!value) UpdateContinuation.clear(context);
         preferences(context).edit().putBoolean(ALLOWED, value).commit();
         if (!value) {
             String state = preferences(context).getString("state", "idle");
@@ -124,6 +125,7 @@ public final class AgentSelfUpdate extends BroadcastReceiver {
     }
 
     static synchronized void cancelOnRevocation(Context context) {
+        UpdateContinuation.clear(context);
         String state = preferences(context).getString("state", "idle");
         if ("approval_required".equals(state)
             || ("unresolved".equals(state) && preferences(context).getInt("session", -1) >= 0)) {
@@ -141,6 +143,7 @@ public final class AgentSelfUpdate extends BroadcastReceiver {
 
     // Injectable abandon operation for testing the race where an OS commit wins.
     static synchronized void cancelPending(Context context, IntConsumer abandon) {
+        UpdateContinuation.clear(context);
         SharedPreferences prefs = preferences(context);
         int id = prefs.getInt("session", -1);
         long target = prefs.getLong("target", -1);
@@ -176,6 +179,10 @@ public final class AgentSelfUpdate extends BroadcastReceiver {
     }
 
     static void install(Context context, File apk, long version, BooleanSupplier authorized) throws Exception {
+        install(context, apk, version, authorized, null);
+    }
+
+    static void install(Context context, File apk, long version, BooleanSupplier authorized, UpdateContinuation resume) throws Exception {
         // Revalidate immediately before sending the archive to the package installer.
         if (TetherUpdates.versionCode(TetherUpdates.validateApk(context, apk)) != version
             || version <= TetherUpdates.versionCode(TetherUpdates.installedPackage(context))) {
@@ -198,6 +205,7 @@ public final class AgentSelfUpdate extends BroadcastReceiver {
                 while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
                 session.fsync(output);
             }
+            if (resume != null) resume.prepare(version);
             // Serialize the final authorization check with AgentPeer's main-thread
             // connection lifecycle so an expired or revoked session cannot commit.
             FutureTask<Boolean> commit = new FutureTask<>(() -> {
@@ -213,6 +221,7 @@ public final class AgentSelfUpdate extends BroadcastReceiver {
                     Intent receipt = new Intent(context, AgentSelfUpdate.class).setAction(ACTION_RESULT);
                     PendingIntent callback = PendingIntent.getBroadcast(context, id, receipt,
                         PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0));
+                    if (resume != null && !resume.arm()) throw new IllegalStateException("Cannot retain session");
                     record(context, "installing", version, id);
                     session.commit(callback.getIntentSender());
                     return true;
@@ -227,7 +236,10 @@ public final class AgentSelfUpdate extends BroadcastReceiver {
                 throw interrupted;
             }
         } finally {
-            if (!committed) installer.abandonSession(id);
+            if (!committed) {
+                if (resume != null) resume.cancel();
+                installer.abandonSession(id);
+            }
         }
     }
 
@@ -236,6 +248,7 @@ public final class AgentSelfUpdate extends BroadcastReceiver {
             status(context);
             notificationManager(context).cancel(NOTIFICATION_ID);
             AgentSessionService.resumeAfterUpdate(context);
+            UpdateResumeService.start(context);
             return;
         }
         if (!ACTION_RESULT.equals(intent.getAction())) return;
@@ -259,6 +272,7 @@ public final class AgentSelfUpdate extends BroadcastReceiver {
                 notificationManager(context).cancel(NOTIFICATION_ID);
                 pendingApproval = null;
                 String state = result == PackageInstaller.STATUS_SUCCESS ? "verifying" : "failed";
+                if (result != PackageInstaller.STATUS_SUCCESS) UpdateContinuation.clear(context);
                 if (result == PackageInstaller.STATUS_FAILURE_ABORTED && prefs.getBoolean("cancelApproval", false)) {
                     state = "cancelled";
                 }
