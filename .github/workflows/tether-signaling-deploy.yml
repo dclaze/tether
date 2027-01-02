@@ -43,7 +43,12 @@ jobs:
         with:
           role-to-assume: ${{ vars.TETHER_SIGNALING_GITHUB_ROLE_ARN_V2 }}
           aws-region: ${{ vars.TETHER_SIGNALING_AWS_REGION }}
-          allowed-account-ids: ${{ vars.TETHER_SIGNALING_AWS_ACCOUNT_ID }}
+      - name: Verify assumed AWS account
+        env:
+          EXPECTED_ACCOUNT_ID: ${{ vars.TETHER_SIGNALING_AWS_ACCOUNT_ID }}
+        run: |
+          actual_account="$(aws sts get-caller-identity --query Account --output text)"
+          test -n "$EXPECTED_ACCOUNT_ID" && test "$actual_account" = "$EXPECTED_ACCOUNT_ID"
       - run: npm ci --no-audit --no-fund
         working-directory: sharing/aws
       - name: Synthesize and deploy CDK signaling stack
