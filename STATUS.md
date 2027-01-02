@@ -1,3 +1,9 @@
+# Requesting session ID candidate — 2027-01-02 02:14 UTC
+
+Owner: requesting-session-ID session. Candidate builds on preview 36 a5f7f74 and increments Android versionCode to 37; it shows the self-reported session ID while connecting and connected. The durable CLI attaches the current validated CODEX_THREAD_ID when available. Node caller/profile 5/5 and MCP 18/18 passed; Android build and API 35 instrumentation 3/3 passed and connecting/connected fixture renders were inspected. This is an unpublished candidate; no signed update, live daemon restart or physical-phone verification. The existing default daemon was awaiting owner approval and must not be interrupted. Next: verify signed candidate and review release; enable new daemon code only after the current request ends. Usage reserve: /Users/mv_server/Development/colaizzo-family/data/.openclaw/workspace/USAGE_BUDGET.md.
+
+---
+
 # Tether copied agent invitation prompt — local verified source, 2026-12-20
 
 Branch `android/invitation-prompt` from `ad8ec36`. Copy invitation now copies an explicit assistant connection request, owner approval and privacy reminders, followed by the existing short-lived JSON capability. Android sensitive clipboard flag is retained. Agent-side parser accepts the exact prompt plus JSON or legacy bare JSON, checks the same endpoint/expiry/schema with explicit field types, and rejects arbitrary surrounding prose. The copied text itself cannot grant approval. Viewer URLs and assistant-created/persistent link flows remain unchanged. No secrets were printed.

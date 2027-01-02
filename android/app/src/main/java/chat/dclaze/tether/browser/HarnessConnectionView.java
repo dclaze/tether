@@ -29,7 +29,7 @@ final class HarnessConnectionView extends LinearLayout {
     private long connectedAt;
     private boolean active;
     private final View topology;
-    private final TextView harnessName, statusText;
+    private final TextView harnessName, statusText, sessionIdText, connectedSessionIdText;
     private final TextView returnToSession;
 
     HarnessConnectionView(Context context) {
@@ -74,12 +74,17 @@ final class HarnessConnectionView extends LinearLayout {
         TextView selfReported = text(context, 10, false);
         selfReported.setText("Not verified");
         identity.addView(selfReported, new LayoutParams(-1, -2));
+        sessionIdText = text(context, 10, false);
+        identity.addView(sessionIdText, new LayoutParams(-1, -2));
         labels.addView(identity, new LayoutParams(0, -2, 2));
         addView(labels, new LayoutParams(-1, -2));
         statusText = text(context, 12, true);
         statusText.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         statusText.setPadding(Math.round(8*density), Math.round(3*density), Math.round(8*density), Math.round(3*density));
         addView(statusText, new LayoutParams(-1, -2));
+        connectedSessionIdText = text(context, 10, false);
+        connectedSessionIdText.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        addView(connectedSessionIdText, new LayoutParams(-1, -2));
         returnToSession = text(context, 13, true);
         returnToSession.setText("Open assistant conversation");
         returnToSession.setMinHeight(Math.round(48*density));
@@ -115,13 +120,17 @@ final class HarnessConnectionView extends LinearLayout {
         returnToSession.setVisibility(state.startsWith("connected:") && profile != null && profile.sessionUrl != null ? VISIBLE : GONE);
         String name = profile == null ? "Agent" : profile.name;
         harnessName.setText(name);
+        String session = profile == null || profile.sessionId == null ? "Session ID unavailable" : "Session ID: " + profile.sessionId;
+        sessionIdText.setText(session);
+        connectedSessionIdText.setText(session);
         statusText.setText(status());
-        setContentDescription("Jolt. " + name + ", identity not verified. " + status());
+        setContentDescription("Jolt. " + name + ", identity not verified. " + session + ". " + status());
         boolean connected = state.startsWith("connected:");
         topology.setVisibility(connected ? GONE : VISIBLE);
         getChildAt(0).getLayoutParams().height = Math.round((connected ? 54 : 74) * density);
         getChildAt(1).setVisibility(connected ? GONE : VISIBLE);
         statusText.setVisibility(connected ? GONE : VISIBLE);
+        connectedSessionIdText.setVisibility(connected ? VISIBLE : GONE);
         jolt.setAgentIcon(profile == null ? null : profile.avatar);
         jolt.setConnected(connected);
         requestLayout();

@@ -10,6 +10,7 @@ import {
   serviceAvailable, serviceDirectory, serviceRoot
 } from './durable-client.mjs';
 import { pairFileStatus, readPair, verifyPairDirectory } from './pair-store.mjs';
+import { withCallerSession } from './caller-session.mjs';
 
 const script = fileURLToPath(import.meta.url);
 const consoleScript = fileURLToPath(new URL('./mcp-console.mjs', import.meta.url));
@@ -285,7 +286,7 @@ async function launchdService(name, pairFile) {
 try {
   const [mode, path, pairFile] = process.argv.slice(2);
   if (mode === 'start') await start(path);
-  else if (mode === 'call') emit(await callTether(path || 'default', await readCommand(process.stdin)));
+  else if (mode === 'call') emit(await callTether(path || 'default', withCallerSession(await readCommand(process.stdin))));
   else if (mode === 'serve' && path && process.connected) await serve(path);
   else if (mode === 'launchd' && path && pairFile) await launchdService(path, pairFile);
   else throw new Error('Expected start or call');
