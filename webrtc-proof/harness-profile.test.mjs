@@ -48,6 +48,12 @@ test('requesting session ID is explicit, scoped to each request and bounded', as
   const url = `codex://threads/${id}`;
   assert.deepEqual(await readHarnessProfile(harnessEnvironment({ name: 'Codex', sessionId: id }, {})), { name: 'Codex', sessionId: id });
   assert.equal(harnessEnvironment({ name: 'Next' }, { TETHER_HARNESS_SESSION_ID: id }).TETHER_HARNESS_SESSION_ID, undefined);
+  const configured = { TETHER_HARNESS_NAME: 'Codex', TETHER_HARNESS_AVATAR_FILE: '/private/avatar.png', TETHER_HARNESS_SESSION_URL: url };
+  const sessionOnly = harnessEnvironment({ sessionId: id }, configured);
+  assert.equal(sessionOnly.TETHER_HARNESS_NAME, 'Codex');
+  assert.equal(sessionOnly.TETHER_HARNESS_AVATAR_FILE, '/private/avatar.png');
+  assert.equal(sessionOnly.TETHER_HARNESS_SESSION_URL, undefined);
+  assert.equal(sessionOnly.TETHER_HARNESS_SESSION_ID, id);
   assert.throws(() => harnessEnvironment({ sessionId: 'not-an-id' }), /Invalid harness profile/);
   assert.throws(() => harnessEnvironment({ sessionId: '11111111-1111-1111-1111-111111111111', sessionUrl: url }), /Invalid harness profile/);
 });

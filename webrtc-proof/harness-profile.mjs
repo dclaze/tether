@@ -30,9 +30,13 @@ export function harnessEnvironment(harness, env = process.env) {
   const name = harnessDisplayName(harness.name), avatar = harnessAvatarPng(harness.avatarPng), sessionUrl = harnessSessionUrl(harness.sessionUrl), sessionId = harnessSessionId(harness.sessionId);
   if ((harness.name !== undefined && !name) || (harness.avatarPng !== undefined && !avatar) || (harness.sessionUrl !== undefined && !sessionUrl) || (harness.sessionId !== undefined && !sessionId) || (sessionId && sessionUrl && !sessionUrl.toLowerCase().endsWith(sessionId.toLowerCase())) || (!name && !avatar && !sessionUrl && !sessionId)) throw new Error('Invalid harness profile');
   const result = { ...env };
-  delete result.TETHER_HARNESS_NAME;
-  delete result.TETHER_HARNESS_AVATAR_FILE;
-  delete result.TETHER_HARNESS_AVATAR_PNG;
+  // Session metadata alone does not replace the configured assistant identity.
+  // Explicit name or avatar still replaces all machine identity defaults.
+  if (harness.name !== undefined || harness.avatarPng !== undefined) {
+    delete result.TETHER_HARNESS_NAME;
+    delete result.TETHER_HARNESS_AVATAR_FILE;
+    delete result.TETHER_HARNESS_AVATAR_PNG;
+  }
   delete result.TETHER_HARNESS_SESSION_URL;
   delete result.TETHER_HARNESS_SESSION_ID;
   if (name) result.TETHER_HARNESS_NAME = name;
